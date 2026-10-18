@@ -21,6 +21,7 @@ class CreateReleaseArtifactRequest {
     this.canSideload,
     this.podfileLockHash,
     this.packageResolvedHash,
+    this.pluginSwiftPackageHash,
     this.signing,
   });
 
@@ -38,6 +39,7 @@ class CreateReleaseArtifactRequest {
         size: json['size'] as int,
         podfileLockHash: json['podfile_lock_hash'] as String?,
         packageResolvedHash: json['package_resolved_hash'] as String?,
+        pluginSwiftPackageHash: json['plugin_swift_package_hash'] as String?,
         signing: ArtifactSigningRequest.maybeFromJson(
           json['signing'] as Map<String, dynamic>?,
         ),
@@ -82,6 +84,14 @@ class CreateReleaseArtifactRequest {
   /// create the artifact, or `none` if there was no Package.resolved (iOS and
   /// macOS only).
   final String? packageResolvedHash;
+
+  /// sha256 of the Swift package Flutter generates for the app's Swift
+  /// Package Manager plugins
+  /// (FlutterGeneratedPluginSwiftPackage/Package.swift, with each plugin path
+  /// reduced to its last component, which names the plugin and its version),
+  /// or `none` if there was none (iOS and macOS only).
+  final String? pluginSwiftPackageHash;
+
   /// How the CLI signed the artifact's binary. Older CLIs omit it.
   /// In a multipart/form-data body it is one field holding the
   /// JSON-encoded object.
@@ -98,6 +108,7 @@ class CreateReleaseArtifactRequest {
       'size': size,
       'podfile_lock_hash': ?podfileLockHash,
       'package_resolved_hash': ?packageResolvedHash,
+      'plugin_swift_package_hash': ?pluginSwiftPackageHash,
       'signing': ?signing?.toJson(),
     };
   }
@@ -112,6 +123,7 @@ class CreateReleaseArtifactRequest {
     size,
     podfileLockHash,
     packageResolvedHash,
+    pluginSwiftPackageHash,
     signing,
   ]);
 
@@ -127,6 +139,7 @@ class CreateReleaseArtifactRequest {
         size == other.size &&
         podfileLockHash == other.podfileLockHash &&
         packageResolvedHash == other.packageResolvedHash &&
+        pluginSwiftPackageHash == other.pluginSwiftPackageHash &&
         signing == other.signing;
   }
 }

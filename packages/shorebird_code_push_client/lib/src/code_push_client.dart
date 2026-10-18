@@ -394,6 +394,7 @@ class CodePushClient {
     String? hashSignature,
     String? podfileLockHash,
     String? packageResolvedHash,
+    String? pluginSwiftPackageHash,
   }) async {
     final request = http.MultipartRequest(
       'POST',
@@ -408,6 +409,7 @@ class CodePushClient {
       'hash_signature': ?hashSignature,
       'podfile_lock_hash': ?podfileLockHash,
       'package_resolved_hash': ?packageResolvedHash,
+      'plugin_swift_package_hash': ?pluginSwiftPackageHash,
     });
     final response = await _httpClient.send(request);
     final body = await response.stream.bytesToString();
@@ -439,6 +441,7 @@ class CodePushClient {
     required bool canSideload,
     required String? podfileLockHash,
     String? packageResolvedHash,
+    String? pluginSwiftPackageHash,
     ArtifactSigningRequest? signing,
   }) async {
     final request = http.MultipartRequest(
@@ -462,6 +465,7 @@ class CodePushClient {
         filename: p.basename(artifactPath),
         podfileLockHash: podfileLockHash,
         packageResolvedHash: packageResolvedHash,
+        pluginSwiftPackageHash: pluginSwiftPackageHash,
         signing: signing,
       ).toJson().entries)
         if (entry.value case final Map<String, dynamic> value)
