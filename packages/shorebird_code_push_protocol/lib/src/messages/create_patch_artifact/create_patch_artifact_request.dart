@@ -61,8 +61,7 @@ class CreatePatchArtifactRequest {
   /// patches itself, and fails the request rather than store an unsigned one.
   final String? hashSignature;
 
-  /// sha256 of the Podfile.lock used to create the artifact, or, for an app
-  /// on Swift Package Manager alone, of the pins in its Package.resolved (iOS
+  /// sha256 of the CocoaPods Podfile.lock used to create the artifact (iOS
   /// and macOS only).
   final String? podfileLockHash;
 
