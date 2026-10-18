@@ -21,7 +21,7 @@ class CreateReleaseArtifactRequest {
     this.canSideload,
     this.podfileLockHash,
     this.packageResolvedHash,
-    this.pluginSwiftPackageHash,
+    this.nativePluginsHash,
     this.signing,
   });
 
@@ -39,7 +39,7 @@ class CreateReleaseArtifactRequest {
         size: json['size'] as int,
         podfileLockHash: json['podfile_lock_hash'] as String?,
         packageResolvedHash: json['package_resolved_hash'] as String?,
-        pluginSwiftPackageHash: json['plugin_swift_package_hash'] as String?,
+        nativePluginsHash: json['native_plugins_hash'] as String?,
         signing: ArtifactSigningRequest.maybeFromJson(
           json['signing'] as Map<String, dynamic>?,
         ),
@@ -85,12 +85,10 @@ class CreateReleaseArtifactRequest {
   /// macOS only).
   final String? packageResolvedHash;
 
-  /// sha256 of the Swift package Flutter generates for the app's Swift
-  /// Package Manager plugins
-  /// (FlutterGeneratedPluginSwiftPackage/Package.swift, with each plugin path
-  /// reduced to its last component, which names the plugin and its version),
-  /// or `none` if there was none (iOS and macOS only).
-  final String? pluginSwiftPackageHash;
+  /// sha256 of the Flutter plugins with native code for the platform and
+  /// their pubspec.lock entries (versions and sources), or `none` if there
+  /// were none (iOS and macOS only).
+  final String? nativePluginsHash;
 
   /// How the CLI signed the artifact's binary. Older CLIs omit it.
   /// In a multipart/form-data body it is one field holding the
@@ -108,7 +106,7 @@ class CreateReleaseArtifactRequest {
       'size': size,
       'podfile_lock_hash': ?podfileLockHash,
       'package_resolved_hash': ?packageResolvedHash,
-      'plugin_swift_package_hash': ?pluginSwiftPackageHash,
+      'native_plugins_hash': ?nativePluginsHash,
       'signing': ?signing?.toJson(),
     };
   }
@@ -123,7 +121,7 @@ class CreateReleaseArtifactRequest {
     size,
     podfileLockHash,
     packageResolvedHash,
-    pluginSwiftPackageHash,
+    nativePluginsHash,
     signing,
   ]);
 
@@ -139,7 +137,7 @@ class CreateReleaseArtifactRequest {
         size == other.size &&
         podfileLockHash == other.podfileLockHash &&
         packageResolvedHash == other.packageResolvedHash &&
-        pluginSwiftPackageHash == other.pluginSwiftPackageHash &&
+        nativePluginsHash == other.nativePluginsHash &&
         signing == other.signing;
   }
 }
