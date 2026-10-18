@@ -20,6 +20,7 @@ class CreateReleaseArtifactRequest {
     required this.size,
     this.canSideload,
     this.podfileLockHash,
+    this.packageResolvedHash,
     this.signing,
   });
 
@@ -36,6 +37,7 @@ class CreateReleaseArtifactRequest {
         canSideload: json['can_sideload'] as bool?,
         size: json['size'] as int,
         podfileLockHash: json['podfile_lock_hash'] as String?,
+        packageResolvedHash: json['package_resolved_hash'] as String?,
         signing: ArtifactSigningRequest.maybeFromJson(
           json['signing'] as Map<String, dynamic>?,
         ),
@@ -76,6 +78,9 @@ class CreateReleaseArtifactRequest {
   /// only).
   final String? podfileLockHash;
 
+  /// The hash of the pinned packages in the Swift Package Manager
+  /// Package.resolved used to create this artifact (iOS and macOS only).
+  final String? packageResolvedHash;
   /// How the CLI signed the artifact's binary. Older CLIs omit it.
   /// In a multipart/form-data body it is one field holding the
   /// JSON-encoded object.
@@ -91,6 +96,7 @@ class CreateReleaseArtifactRequest {
       'can_sideload': ?canSideload,
       'size': size,
       'podfile_lock_hash': ?podfileLockHash,
+      'package_resolved_hash': ?packageResolvedHash,
       'signing': ?signing?.toJson(),
     };
   }
@@ -104,6 +110,7 @@ class CreateReleaseArtifactRequest {
     canSideload,
     size,
     podfileLockHash,
+    packageResolvedHash,
     signing,
   ]);
 
@@ -118,6 +125,7 @@ class CreateReleaseArtifactRequest {
         canSideload == other.canSideload &&
         size == other.size &&
         podfileLockHash == other.podfileLockHash &&
+        packageResolvedHash == other.packageResolvedHash &&
         signing == other.signing;
   }
 }

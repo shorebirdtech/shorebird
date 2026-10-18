@@ -18,6 +18,21 @@ void main() {
       );
     });
 
+    test('can be (de)serialized with native lockfile hashes', () {
+      const request = CreateReleaseArtifactRequest(
+        arch: 'arm64',
+        platform: ReleasePlatform.ios,
+        hash: '1234',
+        size: 9876,
+        filename: 'Runner.xcarchive.zip',
+        podfileLockHash: 'podfile-lock-hash',
+        packageResolvedHash: 'package-resolved-hash',
+      );
+      final json = request.toJson();
+      expect(json['package_resolved_hash'], equals('package-resolved-hash'));
+      expect(CreateReleaseArtifactRequest.fromJson(json), equals(request));
+    });
+
     test('carries the managed key the binary embeds', () {
       const request = CreateReleaseArtifactRequest(
         arch: 'arm64',
