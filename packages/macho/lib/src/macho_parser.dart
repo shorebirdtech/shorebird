@@ -1047,7 +1047,7 @@ class MachOSlice {
             if (!isSimd) {
               final isLoad = opc != 0;
               final storedAdrp = isLoad ? null : adrpByReg[rt];
-              if (storedAdrp != null && rt != rn) {
+              if (storedAdrp != null) {
                 // The page itself is stored.
                 adrpResolvedUses[storedAdrp] = false;
               }

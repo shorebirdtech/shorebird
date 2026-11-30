@@ -884,7 +884,7 @@ void main() {
         final func = slice.resolveFunctions().single;
         expect(func.tokensAt(0), 'adrp,x8,__DATA,__data+0x0,');
         expect(func.tokensAt(1), startsWith('insn,'));
-        expect(func.tokensAt(2), 'adrp,x9,*,');
+        expect(func.tokensAt(2), 'adrp,x9,__DATA,__data+0x0,');
         expect(func.tokensAt(3), 'insn,0xf9000128,x9,__DATA,__data+0x0,');
         expect(func.tokensAt(4), 'insn,0xf9000129,x9,__DATA,__data+0x8,');
       });
