@@ -885,6 +885,22 @@ class MachOSlice {
       }
     }
 
+    // Names an address an ADRP-based ADD or load/store reaches: a C string,
+    // a function, or an offset into the section that holds it. Returns null
+    // for an address in no section.
+    String? describeAddress(int addr) {
+      final cstring = cstringByAddr[addr];
+      if (cstring != null) return 'S:$cstring';
+      final name = addressToName[addr] ?? funcNames[addr];
+      if (name != null) return name;
+      for (final s in sections) {
+        if (addr >= s.addr && addr < s.addr + s.size) {
+          return '${s.fullName}+0x${(addr - s.addr).toRadixString(16)}';
+        }
+      }
+      return null;
+    }
+
     // Second pass: canonicalize instructions per function.
     final functions = <MachOFunction>[];
     final data = ByteData.sublistView(text.bytes);
@@ -910,9 +926,9 @@ class MachOSlice {
         // index of that ADRP.
         final adrpByReg = <int, int>{};
         final adrpPages = <int, int>{};
-        // ADRP index -> whether every use seen so far is a load from a
-        // symbol pointer slot named in [gotSymbolNames].
-        final adrpOnlyGotLoads = <int, bool>{};
+        // ADRP index -> whether every use seen so far named its target (a
+        // GOT slot's symbol, a C string, a function, or a section offset).
+        final adrpResolvedUses = <int, bool>{};
         for (var j = 0; j < insnCount; j++) {
           final fileOff = byteStart + j * 4;
           final relOff = j * 4;
@@ -943,7 +959,7 @@ class MachOSlice {
             } else {
               tokens[j] = '$mnemonic,0x${targetAddr.toRadixString(16)},';
             }
-            _forgetAll(adrpByReg, adrpOnlyGotLoads);
+            _forgetAtBranch(insn, adrpByReg, adrpResolvedUses);
           } else if ((insn & 0x9f000000) == 0x90000000) {
             // ADRP xRd, <page>.
             final rd = insn & 0x1f;
@@ -956,58 +972,87 @@ class MachOSlice {
                 : imm21;
             final targetPage = (pc & ~0xfff) + (signedImm21 << 12);
 
-            // Check if the next instruction is `ADD xRn, xRd, #imm12`
-            // resolving a C string literal in `__TEXT,__cstring`.
-            String? resolvedCstring;
-            if (j + 1 < insnCount) {
-              final nextInsn = data.getUint32(fileOff + 4, Endian.little);
-              if ((nextInsn & 0xff800000) == 0x91000000 &&
-                  ((nextInsn >>> 5) & 0x1f) == rd) {
-                final imm12 = (nextInsn >>> 10) & 0xfff;
-                final shift = ((nextInsn >>> 22) & 0x1) == 1 ? 12 : 0;
-                final fullAddr = targetPage + (imm12 << shift);
-                resolvedCstring = cstringByAddr[fullAddr];
-              }
-            }
-
-            if (resolvedCstring != null) {
-              tokens[j] = 'adrp,$regName,S:$resolvedCstring,';
-              adrpByReg.remove(rd);
+            final targetSect = _findSectionForPage(targetPage);
+            if (targetSect != null) {
+              final sectBasePage = targetSect.addr & ~0xfff;
+              final pageDelta = targetPage - sectBasePage;
+              tokens[j] =
+                  'adrp,$regName,${targetSect.fullName}'
+                  '+0x${pageDelta.toRadixString(16)},';
             } else {
-              final targetSect = _findSectionForPage(targetPage);
-              if (targetSect != null) {
-                final sectBasePage = targetSect.addr & ~0xfff;
-                final pageDelta = targetPage - sectBasePage;
-                tokens[j] =
-                    'adrp,$regName,${targetSect.fullName}'
-                    '+0x${pageDelta.toRadixString(16)},';
-              } else {
-                tokens[j] =
-                    'adrp,$regName,page(0x${targetPage.toRadixString(16)}),';
-              }
-              if (rd != 31) {
-                adrpByReg[rd] = j;
-                adrpPages[j] = targetPage;
-              }
+              tokens[j] =
+                  'adrp,$regName,page(0x${targetPage.toRadixString(16)}),';
             }
-          } else if ((insn & 0xffc00000) == 0xf9400000 &&
+            if (rd != 31) {
+              adrpByReg[rd] = j;
+              adrpPages[j] = targetPage;
+            } else {
+              adrpByReg.remove(rd);
+            }
+          } else if ((insn & 0xff800000) == 0x91000000 &&
               adrpByReg.containsKey((insn >>> 5) & 0x1f)) {
-            // LDR xRt, [xRn, #imm12 * 8] from the page of an earlier ADRP:
-            // a load from a GOT slot names the symbol bound to it, since two
-            // links of the same code may order the GOT differently.
-            final rt = insn & 0x1f;
+            // ADD xRd, xRn, #imm12 off the page of an earlier ADRP: the
+            // address of a literal, global or function. Two builds of the
+            // same code may lay out data at different addresses, so the
+            // target is named rather than encoded.
+            final rd = insn & 0x1f;
             final rn = (insn >>> 5) & 0x1f;
             final adrpIndex = adrpByReg[rn]!;
-            final slot = adrpPages[adrpIndex]! + ((insn >>> 10) & 0xfff) * 8;
-            final name = gotSymbolNames[slot];
-            if (name != null) {
-              tokens[j] = 'ldr,x$rt,x$rn,G:$name,';
-              adrpOnlyGotLoads[adrpIndex] ??= true;
+            final imm12 = (insn >>> 10) & 0xfff;
+            final shift = ((insn >>> 22) & 0x1) == 1 ? 12 : 0;
+            final target = describeAddress(
+              adrpPages[adrpIndex]! + (imm12 << shift),
+            );
+            if (target != null) {
+              tokens[j] = 'add,x$rd,x$rn,$target,';
+              adrpResolvedUses[adrpIndex] ??= true;
             } else {
               tokens[j] = _rawInsnToken(insn);
-              adrpOnlyGotLoads[adrpIndex] = false;
+              adrpResolvedUses[adrpIndex] = false;
             }
-            adrpByReg.remove(rt);
+            adrpByReg.remove(rd);
+          } else if ((insn & 0x3b000000) == 0x39000000 &&
+              adrpByReg.containsKey((insn >>> 5) & 0x1f)) {
+            // LDR/STR (any width, unsigned offset) through the page of an
+            // earlier ADRP. A 64-bit load from a GOT slot names the symbol
+            // bound to it, since two links of the same code may order the
+            // GOT differently; any other access names the location.
+            final rt = insn & 0x1f;
+            final rn = (insn >>> 5) & 0x1f;
+            final size = insn >>> 30;
+            final isSimd = ((insn >>> 26) & 0x1) == 1;
+            final opc = (insn >>> 22) & 0x3;
+            final scale = isSimd && size == 0 && opc >= 2 ? 4 : size;
+            final adrpIndex = adrpByReg[rn]!;
+            final addr =
+                adrpPages[adrpIndex]! + (((insn >>> 10) & 0xfff) << scale);
+            final gotName = (insn & 0xffc00000) == 0xf9400000
+                ? gotSymbolNames[addr]
+                : null;
+            final target = gotName != null
+                ? 'G:$gotName'
+                : describeAddress(addr);
+            if (gotName != null) {
+              tokens[j] = 'ldr,x$rt,x$rn,$target,';
+              adrpResolvedUses[adrpIndex] ??= true;
+            } else if (target != null) {
+              // The opcode and Rt stay as encoded; the offset is replaced.
+              final shape = _rawInsnToken(insn & ~(0xfff << 10));
+              tokens[j] = '${shape}x$rn,$target,';
+              adrpResolvedUses[adrpIndex] ??= true;
+            } else {
+              tokens[j] = _rawInsnToken(insn);
+              adrpResolvedUses[adrpIndex] = false;
+            }
+            if (!isSimd) {
+              final isLoad = opc != 0;
+              final storedAdrp = isLoad ? null : adrpByReg[rt];
+              if (storedAdrp != null && rt != rn) {
+                // The page itself is stored.
+                adrpResolvedUses[storedAdrp] = false;
+              }
+              if (isLoad || storedAdrp != null) adrpByReg.remove(rt);
+            }
           } else if ((insn & 0xff000000) == 0x58000000) {
             // LDR xRt, <literal>: the form the linker relaxes a GOT load to
             // when the slot is in reach.
@@ -1025,7 +1070,7 @@ class MachOSlice {
             tokens[j] = _rawInsnToken(insn);
             if ((insn & 0x1c000000) == 0x14000000) {
               // Branches, exception generation and system instructions.
-              _forgetAll(adrpByReg, adrpOnlyGotLoads);
+              _forgetAtBranch(insn, adrpByReg, adrpResolvedUses);
             } else {
               // Any other instruction naming an ADRP's register (reading it,
               // storing it, writing back to it, or overwriting it) keeps that
@@ -1039,22 +1084,22 @@ class MachOSlice {
                 (insn >>> 16) & 0x1f,
               ]) {
                 final adrpIndex = adrpByReg.remove(reg);
-                if (adrpIndex != null) adrpOnlyGotLoads[adrpIndex] = false;
+                if (adrpIndex != null) adrpResolvedUses[adrpIndex] = false;
               }
             }
           }
         }
         // Code past the end of this chunk (a fall-through into the next
         // symbol) may still read a tracked page.
-        _forgetAll(adrpByReg, adrpOnlyGotLoads);
+        _forgetAll(adrpByReg, adrpResolvedUses);
 
-        // An ADRP used only to load GOT slots carries no meaning of its own:
-        // the loads name their symbols, and the page moves with the GOT.
-        for (final MapEntry(key: adrpIndex, value: onlyGot)
-            in adrpOnlyGotLoads.entries) {
-          if (!onlyGot) continue;
+        // An ADRP whose every use names its target carries no meaning of
+        // its own: the page moves with whatever data it points into.
+        for (final MapEntry(key: adrpIndex, value: resolved)
+            in adrpResolvedUses.entries) {
+          if (!resolved) continue;
           final insn = data.getUint32(byteStart + adrpIndex * 4, Endian.little);
-          tokens[adrpIndex] = 'adrp,x${insn & 0x1f},G,';
+          tokens[adrpIndex] = 'adrp,x${insn & 0x1f},*,';
         }
 
         for (final token in tokens) {
@@ -1154,16 +1199,38 @@ class MachOSlice {
     return '0x${addr.toRadixString(16)}';
   }
 
-  /// Stops tracking every ADRP register at a branch. Code after it may still
-  /// use the page the scan no longer follows, so those ADRPs keep their page.
+  /// Stops tracking every ADRP register. Code after this point may still use
+  /// the page the scan no longer follows, so those ADRPs keep their page.
   static void _forgetAll(
     Map<int, int> adrpByReg,
-    Map<int, bool> adrpOnlyGotLoads,
+    Map<int, bool> adrpResolvedUses,
   ) {
     for (final adrpIndex in adrpByReg.values) {
-      adrpOnlyGotLoads[adrpIndex] = false;
+      adrpResolvedUses[adrpIndex] = false;
     }
     adrpByReg.clear();
+  }
+
+  /// Stops tracking ADRP registers at the branch [insn].
+  ///
+  /// After a `RET` nothing falls through, and any later code reached by a
+  /// branch taken since the ADRP was already handled at that branch, so the
+  /// ADRPs' uses so far stand. A call (`BL`, `BLR`) clobbers x0-x18, so code
+  /// after it can't read a page left there. Every other branch, and a page
+  /// held in a callee-saved register across a call, goes to [_forgetAll].
+  static void _forgetAtBranch(
+    int insn,
+    Map<int, int> adrpByReg,
+    Map<int, bool> adrpResolvedUses,
+  ) {
+    if ((insn & 0xfffffc1f) == 0xd65f0000) {
+      // RET.
+      adrpByReg.clear();
+      return;
+    }
+    final isCall = (insn >>> 26) == 0x25 || (insn & 0xfffffc1f) == 0xd63f0000;
+    if (isCall) adrpByReg.removeWhere((reg, _) => reg <= 18);
+    _forgetAll(adrpByReg, adrpResolvedUses);
   }
 
   static String _rawInsnToken(int insn) =>

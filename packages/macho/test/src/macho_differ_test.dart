@@ -740,6 +740,62 @@ void main() {
       });
     });
 
+    group('data layout', () {
+      // The same code, linked twice: build B places __TEXT,__const and
+      // __DATA,__data 16 bytes later, so every ADD and load immediate that
+      // reaches them differs while each still names the same data.
+      Uint8List build({
+        required int shift,
+        int globalOffset = 0x8,
+        List<int> constBytes = const [1, 2, 3, 4],
+      }) {
+        final constAddr = 0x3000 + shift;
+        final dataAddr = 0x4000 + shift;
+        return MachOBuilder.buildThin(
+          textInstructions: [
+            Arm64Encoder.adrp(8, 2),
+            Arm64Encoder.addImm(8, 8, (constAddr & 0xfff) + 0x4),
+            Arm64Encoder.adrp(9, 3),
+            // ldr x10, [x9, #(data + globalOffset)]
+            Arm64Encoder.ldr(10, 9, (dataAddr & 0xfff) + globalOffset),
+            Arm64Encoder.ret(),
+          ],
+          extraSections: [
+            MachOSectionSpec(
+              segname: '__TEXT',
+              sectname: '__const',
+              bytes: Uint8List.fromList([...constBytes, ...List.filled(12, 0)]),
+              addr: constAddr,
+            ),
+            MachOSectionSpec(
+              segname: '__DATA',
+              sectname: '__data',
+              bytes: Uint8List(0x20),
+              addr: dataAddr,
+            ),
+          ],
+          symbols: const [MachOSymbolSpec(name: '_main')],
+        );
+      }
+
+      test('equal code over shifted data is identical', () {
+        final result = differ.diffBytes(build(shift: 0), build(shift: 0x10));
+        expect(result.differences, isEmpty);
+      });
+
+      test('reading different data is a breaking code change', () {
+        final result = differ.diffBytes(
+          build(shift: 0),
+          build(shift: 0x10, globalOffset: 0x10),
+        );
+        expect(result.isSafe, isFalse);
+        expect(
+          result.breakingDifferences.map((d) => d.kind),
+          contains(MachODifferenceKind.functionCodeChanged),
+        );
+      });
+    });
+
     group('GOT layout (shorebird#4492)', () {
       // The same code, linked twice: build B orders the GOT the other way
       // round and places it a page later, so every slot offset and page

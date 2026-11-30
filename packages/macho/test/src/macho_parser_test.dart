@@ -379,7 +379,8 @@ void main() {
           ['_first_func', '_second_func'],
         );
         expect(resolvedFuncs[0].isAnonymous, isFalse);
-        expect(resolvedFuncs[0].tokensAt(0), 'adrp,x0,S:greeting,');
+        expect(resolvedFuncs[0].tokensAt(0), 'adrp,x0,*,');
+        expect(resolvedFuncs[0].tokensAt(1), 'add,x0,x0,S:greeting,');
         expect(resolvedFuncs[0].tokensAt(2), 'b,+0xc,');
         expect(resolvedFuncs[1].tokensAt(0), 'bl,_first_func,');
         expect(resolvedFuncs[1].tokensAt(1), 'adrp,xzr,__TEXT,__cstring+0x0,');
@@ -806,6 +807,149 @@ void main() {
       });
     });
 
+    group('ADRP-based data references', () {
+      test('names ADD and load/store targets by section offset', () {
+        final slice = parser
+            .parse(
+              MachOBuilder.buildThin(
+                textInstructions: [
+                  // adrp x8, 0x4000; add x8, x8, #0x10: a global's address.
+                  Arm64Encoder.adrp(8, 3),
+                  Arm64Encoder.addImm(8, 8, 0x10),
+                  // adrp x9, 0x4000; ldr w10, [x9, #0x8]; str w10, [x9, #0xc]
+                  Arm64Encoder.adrp(9, 3),
+                  0xb9400928,
+                  0xb9000d2a,
+                  // adrp x11, 0x4000; ldr q0, [x11, #0x10]
+                  Arm64Encoder.adrp(11, 3),
+                  0x3dc00560,
+                  // adrp x12, 0x1000; add x12, x12, #0: a function address.
+                  Arm64Encoder.adrp(12, 0),
+                  Arm64Encoder.addImm(12, 12, 0),
+                  Arm64Encoder.ret(),
+                ],
+                extraSections: [
+                  MachOSectionSpec(
+                    segname: '__DATA',
+                    sectname: '__data',
+                    bytes: Uint8List(0x20),
+                    addr: 0x4000,
+                  ),
+                ],
+                symbols: const [MachOSymbolSpec(name: '_main')],
+              ),
+            )
+            .slices
+            .single;
+        final func = slice.resolveFunctions().single;
+        expect(func.tokensAt(0), 'adrp,x8,*,');
+        expect(func.tokensAt(1), 'add,x8,x8,__DATA,__data+0x10,');
+        expect(func.tokensAt(2), 'adrp,x9,*,');
+        expect(func.tokensAt(3), 'insn,0xb9400128,x9,__DATA,__data+0x8,');
+        expect(func.tokensAt(4), 'insn,0xb900012a,x9,__DATA,__data+0xc,');
+        expect(func.tokensAt(5), 'adrp,x11,*,');
+        expect(func.tokensAt(6), 'insn,0x3dc00160,x11,__DATA,__data+0x10,');
+        expect(func.tokensAt(7), 'adrp,x12,*,');
+        expect(func.tokensAt(8), 'add,x12,x12,_main,');
+      });
+
+      test('keeps the page and the raw instruction for an address outside '
+          'every section', () {
+        final slice = parser
+            .parse(
+              MachOBuilder.buildThin(
+                textInstructions: [
+                  // adrp x8, 0x4000; add x8, x8, #0x40: past __data.
+                  Arm64Encoder.adrp(8, 3),
+                  Arm64Encoder.addImm(8, 8, 0x40),
+                  // adrp x9, 0x4000; str x8, [x9]: x8 holds an address now,
+                  // then x9's page is stored through x9 itself.
+                  Arm64Encoder.adrp(9, 3),
+                  0xf9000128,
+                  0xf9000529,
+                  Arm64Encoder.ret(),
+                ],
+                extraSections: [
+                  MachOSectionSpec(
+                    segname: '__DATA',
+                    sectname: '__data',
+                    bytes: Uint8List(0x20),
+                    addr: 0x4000,
+                  ),
+                ],
+              ),
+            )
+            .slices
+            .single;
+        final func = slice.resolveFunctions().single;
+        expect(func.tokensAt(0), 'adrp,x8,__DATA,__data+0x0,');
+        expect(func.tokensAt(1), startsWith('insn,'));
+        expect(func.tokensAt(2), 'adrp,x9,*,');
+        expect(func.tokensAt(3), 'insn,0xf9000128,x9,__DATA,__data+0x0,');
+        expect(func.tokensAt(4), 'insn,0xf9000129,x9,__DATA,__data+0x8,');
+      });
+
+      test('drops a page in x0-x18 at a call and keeps one in x19-x28', () {
+        final slice = parser
+            .parse(
+              MachOBuilder.buildThin(
+                textInstructions: [
+                  // adrp x8; ldr w9, [x8, #0x8]; bl: x8 is clobbered.
+                  Arm64Encoder.adrp(8, 3),
+                  0xb9400909,
+                  Arm64Encoder.bl(0x100),
+                  // adrp x19; ldr w9, [x19, #0x8]; blr x16: x19 survives.
+                  Arm64Encoder.adrp(19, 3),
+                  0xb9400a69,
+                  0xd63f0200,
+                  Arm64Encoder.ret(),
+                ],
+                extraSections: [
+                  MachOSectionSpec(
+                    segname: '__DATA',
+                    sectname: '__data',
+                    bytes: Uint8List(0x20),
+                    addr: 0x4000,
+                  ),
+                ],
+              ),
+            )
+            .slices
+            .single;
+        final func = slice.resolveFunctions().single;
+        expect(func.tokensAt(0), 'adrp,x8,*,');
+        expect(func.tokensAt(3), 'adrp,x19,__DATA,__data+0x0,');
+      });
+
+      test('keeps the page of an ADRP whose register is stored', () {
+        final slice = parser
+            .parse(
+              MachOBuilder.buildThin(
+                textInstructions: [
+                  // adrp x8, 0x4000; adrp x9, 0x4000; str x8, [x9]
+                  Arm64Encoder.adrp(8, 3),
+                  Arm64Encoder.adrp(9, 3),
+                  0xf9000128,
+                  Arm64Encoder.ret(),
+                ],
+                extraSections: [
+                  MachOSectionSpec(
+                    segname: '__DATA',
+                    sectname: '__data',
+                    bytes: Uint8List(0x20),
+                    addr: 0x4000,
+                  ),
+                ],
+              ),
+            )
+            .slices
+            .single;
+        final func = slice.resolveFunctions().single;
+        expect(func.tokensAt(0), 'adrp,x8,__DATA,__data+0x0,');
+        expect(func.tokensAt(1), 'adrp,x9,*,');
+      });
+    });
+
     group('GOT slot canonicalization', () {
       test('names each GOT slot by the symbol bound to it', () {
         final slice = parser
@@ -838,10 +982,11 @@ void main() {
                   Arm64Encoder.ldr(8, 8, 8),
                   // 0x1008: ldr x9, 0x4000
                   Arm64Encoder.ldrLiteral(9, 0x4000 - 0x1008),
-                  // 0x100c: adrp x10, 0x4000 used for a non-GOT load too.
+                  // 0x100c: adrp x10, 0x4000 whose page is also copied.
                   Arm64Encoder.adrp(10, 3),
                   Arm64Encoder.ldr(11, 10, 8),
-                  Arm64Encoder.addImm(12, 10, 0),
+                  // mov x12, x10
+                  0xaa0a03ec,
                   Arm64Encoder.ret(),
                 ],
                 extraSections: [gotSection()],
@@ -852,10 +997,10 @@ void main() {
             .slices
             .single;
         final func = slice.resolveFunctions().single;
-        expect(func.tokensAt(0), 'adrp,x8,G,');
+        expect(func.tokensAt(0), 'adrp,x8,*,');
         expect(func.tokensAt(1), 'ldr,x8,x8,G:_objc_msgSend,');
         expect(func.tokensAt(2), r'ldr,x9,G:_$s8StoreKit7ProductVMn,');
-        // The ADD reads the page, so the ADRP keeps it.
+        // The MOV copies the page, so the ADRP keeps it.
         expect(func.tokensAt(3), 'adrp,x10,__DATA_CONST,__got+0x0,');
         expect(func.tokensAt(4), 'ldr,x11,x10,G:_objc_msgSend,');
       });
