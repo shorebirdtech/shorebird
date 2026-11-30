@@ -15,6 +15,8 @@ export 'package:shorebird_code_push_protocol/extensions/release_platform_extensi
 export 'package:shorebird_code_push_protocol/extensions/test_helpers.dart';
 export 'package:shorebird_code_push_protocol/src/messages/add_enterprise_organization_member/add_enterprise_organization_member_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/artifact_signing_request.dart';
+export 'package:shorebird_code_push_protocol/src/messages/commit_patch_asset_manifest/commit_patch_asset_manifest_request.dart';
+export 'package:shorebird_code_push_protocol/src/messages/commit_patch_asset_manifest/commit_patch_asset_manifest_response.dart';
 export 'package:shorebird_code_push_protocol/src/messages/create_app/create_app_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/create_app_collaborator/create_app_collaborator_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/create_build_run/create_build_run_request.dart';
@@ -27,6 +29,8 @@ export 'package:shorebird_code_push_protocol/src/messages/create_patch/create_pa
 export 'package:shorebird_code_push_protocol/src/messages/create_patch/create_patch_response.dart';
 export 'package:shorebird_code_push_protocol/src/messages/create_patch_artifact/create_patch_artifact_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/create_patch_artifact/create_patch_artifact_response.dart';
+export 'package:shorebird_code_push_protocol/src/messages/create_patch_asset_uploads/create_patch_asset_uploads_request.dart';
+export 'package:shorebird_code_push_protocol/src/messages/create_patch_asset_uploads/create_patch_asset_uploads_response.dart';
 export 'package:shorebird_code_push_protocol/src/messages/create_release/create_release_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/create_release/create_release_response.dart';
 export 'package:shorebird_code_push_protocol/src/messages/create_release_artifact/create_release_artifact_request.dart';
@@ -74,6 +78,7 @@ export 'package:shorebird_code_push_protocol/src/messages/get_signing_key_respon
 export 'package:shorebird_code_push_protocol/src/messages/get_unique_users/get_unique_users_response.dart';
 export 'package:shorebird_code_push_protocol/src/messages/get_usage/get_usage_response.dart';
 export 'package:shorebird_code_push_protocol/src/messages/get_version_distribution/get_version_distribution_response.dart';
+export 'package:shorebird_code_push_protocol/src/messages/patch_asset_blob_upload_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/patch_check/patch_check_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/patch_check/patch_check_response.dart';
 export 'package:shorebird_code_push_protocol/src/messages/promote_patch/promote_patch_request.dart';
@@ -171,6 +176,9 @@ export 'package:shorebird_code_push_protocol/src/models/organization_user.dart';
 export 'package:shorebird_code_push_protocol/src/models/patch_adoption_entry.dart';
 export 'package:shorebird_code_push_protocol/src/models/patch_adoption_point.dart';
 export 'package:shorebird_code_push_protocol/src/models/patch_artifact.dart';
+export 'package:shorebird_code_push_protocol/src/models/patch_asset_blob_upload.dart';
+export 'package:shorebird_code_push_protocol/src/models/patch_asset_manifest.dart';
+export 'package:shorebird_code_push_protocol/src/models/patch_asset_manifest_entry.dart';
 export 'package:shorebird_code_push_protocol/src/models/patch_check_metadata.dart';
 export 'package:shorebird_code_push_protocol/src/models/patch_link.dart';
 export 'package:shorebird_code_push_protocol/src/models/patch_metric_breakdown_entry.dart';

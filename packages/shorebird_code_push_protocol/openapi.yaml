@@ -1422,6 +1422,185 @@ paths:
                 $ref: '#/components/schemas/CreatePatchArtifactResponse'
         default:
           $ref: '#/components/responses/Error'
+  /apps/{appId}/patches/{patchId}/assets/uploads:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - $ref: '#/components/parameters/PatchId'
+    post:
+      tags:
+        - patches
+      summary: Obtain resumable upload sessions for patch asset blobs.
+      description: |
+        Returns GCS resumable upload session URIs bound to each blob's declared
+        size under `{appId}/patches/{patchId}/blobs/{hash}`. Requires
+        `patches.create`, the `asset_patching` feature flag, and a release whose
+        Flutter revision supports assets. Refuses archived apps (`app_archived`)
+        and patches on a protected track or awaiting approval, and enforces the
+        billing account's asset byte limit (default 5 MiB) on the total declared
+        bytes per request (`patch_asset_limit_exceeded`).
+      operationId: createPatchAssetUploads
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePatchAssetUploadsRequest'
+      responses:
+        '200':
+          description: Resumable upload sessions for the requested asset blobs.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatePatchAssetUploadsResponse'
+        '400':
+          description: |
+            Malformed request body, invalid patch id, or invalid/duplicate blob
+            entries (`patch_asset_uploads_malformed_request_body`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The app is archived (`app_archived`), asset patching is not enabled
+            (`patch_asset_uploads_not_enabled`), or caller lacks `patches.create`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |
+            The patch does not exist or belongs to another app
+            (`patch_asset_uploads_patch_not_found`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            Patch is on a protected track or awaiting approval
+            (`patch_asset_uploads_patch_under_approval`), or its release's
+            Flutter revision does not support asset patching
+            (`patch_asset_uploads_unsupported_flutter_revision`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: |
+            Total declared asset blob bytes in the request exceed the billing
+            account's limit (`patch_asset_limit_exceeded`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          description: |
+            Reading patch state or opening a GCS upload session failed
+            (`patch_asset_uploads_error`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /apps/{appId}/patches/{patchId}/assets/commit:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - $ref: '#/components/parameters/PatchId'
+    post:
+      tags:
+        - patches
+      summary: Commit a patch's Flutter asset manifest.
+      description: |
+        Validates the asset entries, verifies every referenced blob exists in
+        GCS with its declared byte size within the billing account's asset byte
+        limit, signs the canonical manifest hash according to the release's
+        signing mode and enterprise policy, writes `manifest.json` to GCS, and
+        records the manifest on the patch and in the patch-check cache.
+      operationId: commitPatchAssetManifest
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CommitPatchAssetManifestRequest'
+      responses:
+        '200':
+          description: Committed patch asset manifest metadata.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CommitPatchAssetManifestResponse'
+        '400':
+          description: |
+            Malformed request body, invalid patch id, invalid manifest
+            (`patch_asset_manifest_invalid`), missing or mismatched blob
+            (`patch_asset_blob_missing`, `patch_asset_blob_size_mismatch`),
+            unknown patch platform (`patch_asset_commit_platform_unknown`),
+            missing customer signature (`patch_signature_missing`), or client
+            signature sent on a managed release
+            (`patch_asset_commit_signature_on_managed_release`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The app is archived (`app_archived`), asset patching is not enabled
+            (`patch_asset_commit_not_enabled`), enterprise policy requires a
+            signature (`patch_signing_required`), or caller lacks
+            `patches.create`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |
+            The patch does not exist or belongs to another app
+            (`patch_asset_commit_patch_not_found`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            Patch is on a protected track or awaiting approval
+            (`patch_asset_commit_patch_under_approval`), already has a
+            different committed asset manifest
+            (`patch_asset_commit_already_committed`), or its release's
+            Flutter revision does not support asset patching
+            (`patch_asset_commit_unsupported_flutter_revision`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: |
+            Total unique asset blob bytes exceed the billing account's limit
+            (`patch_asset_limit_exceeded`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          description: |
+            Managed signing failed (`patch_asset_commit_signing_error`) or
+            persisting the manifest failed (`patch_asset_commit_error`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: |
+            Managed patch signing is unavailable
+            (`patch_asset_commit_signing_unavailable`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        default:
+          $ref: '#/components/responses/Error'
   /apps/{appId}/patches/{patchId}/symbols:
     parameters:
       - $ref: '#/components/parameters/AppId'
@@ -5455,6 +5634,12 @@ components:
           description: Freeform notes associated with the release, if any.
         flutter_revision_issue:
           $ref: '#/components/schemas/FlutterRevisionIssue'
+        supports_assets:
+          type: boolean
+          default: false
+          description: |
+            Whether over-the-air Flutter asset patching is enabled for this
+            release.
     FlutterRevisionIssue:
       type: object
       description: |
@@ -6498,6 +6683,7 @@ components:
       enum:
         - link_percentage
         - asset_diffs
+        - asset_limit_exceeded
         - native_diffs
         - build_flag_diffs
         - build_failed
@@ -6509,6 +6695,7 @@ components:
       x-enum-descriptions:
         - The patch linked less of the release than --min-link-percentage.
         - Assets changed since the release, and the run stopped or the user declined to continue.
+        - Changed assets exceeded the per-patch asset size limit.
         - Native code changed since the release, and the run stopped or the user declined to continue.
         - The patch's --dart-define or --target differ from the release's, and the run stopped or the user declined to continue.
         - The Flutter, Xcode or Gradle build failed.
@@ -6755,6 +6942,12 @@ components:
             Unstable: this may change shape until patch linking ships.
         link:
           $ref: '#/components/schemas/PatchLink'
+        supports_assets:
+          type: boolean
+          default: false
+          description: |
+            Whether over-the-air Flutter asset patching is enabled for this
+            patch's release.
     PatchLink:
       type: object
       description: |
@@ -7021,6 +7214,110 @@ components:
             How to upload the artifact bytes to `url`: a single multipart POST
             (legacy), or a PUT (chunked, resumable) to a resumable session URI.
             Absent on responses from older servers, which implied multipart.
+    PatchAssetBlobUploadRequest:
+      type: object
+      description: Metadata for one patch asset blob upload session.
+      required:
+        - hash
+        - size
+      properties:
+        hash:
+          type: string
+          description: Lowercase 64-character hex SHA-256 digest of the blob.
+        size:
+          type: integer
+          format: int64
+          description: Exact byte size of the blob to upload.
+    CreatePatchAssetUploadsRequest:
+      type: object
+      description: Request body for POST /apps/{appId}/patches/{patchId}/assets/uploads.
+      required:
+        - blobs
+      properties:
+        blobs:
+          type: array
+          items:
+            $ref: '#/components/schemas/PatchAssetBlobUploadRequest'
+    PatchAssetBlobUpload:
+      type: object
+      description: Resumable upload session for a single patch asset blob.
+      required:
+        - hash
+        - url
+        - upload_method
+      properties:
+        hash:
+          type: string
+          description: Lowercase 64-character hex SHA-256 digest of the blob.
+        url:
+          type: string
+          description: GCS resumable upload session URI bound to the blob size.
+        upload_method:
+          $ref: '#/components/schemas/ArtifactUploadMethod'
+          description: Always `resumable`.
+    CreatePatchAssetUploadsResponse:
+      type: object
+      description: Resumable upload sessions for the requested patch asset blobs.
+      required:
+        - uploads
+      properties:
+        uploads:
+          type: array
+          items:
+            $ref: '#/components/schemas/PatchAssetBlobUpload'
+    PatchAssetManifestEntry:
+      type: object
+      description: A single asset entry in a patch asset manifest.
+      required:
+        - hash
+        - size
+        - encoding
+      properties:
+        hash:
+          type: string
+          description: Lowercase 64-character hex SHA-256 digest of the blob.
+        size:
+          type: integer
+          format: int64
+          description: Exact byte size of the blob.
+        encoding:
+          type: string
+          description: Blob encoding (`whole`).
+    CommitPatchAssetManifestRequest:
+      type: object
+      description: Request body for POST /apps/{appId}/patches/{patchId}/assets/commit.
+      required:
+        - assets
+      properties:
+        assets:
+          type: object
+          description: |
+            Map of canonical relative POSIX asset paths under `flutter_assets`
+            to blob metadata.
+          additionalProperties:
+            $ref: '#/components/schemas/PatchAssetManifestEntry'
+        hash_signature:
+          type: string
+          description: |
+            Optional base64-encoded customer signature over the canonical
+            manifest SHA-256 hash when the release uses customer signing.
+    CommitPatchAssetManifestResponse:
+      type: object
+      description: Committed patch asset manifest metadata.
+      required:
+        - hash
+        - asset_bytes
+      properties:
+        hash:
+          type: string
+          description: Lowercase 64-character hex SHA-256 digest of the canonical manifest JSON.
+        hash_signature:
+          type: string
+          description: Signature over `hash`, when signed by a customer or managed key.
+        asset_bytes:
+          type: integer
+          format: int64
+          description: Total unique asset blob bytes committed for this patch.
     UpdatePatchRequest:
       type: object
       description: |
@@ -7228,6 +7525,28 @@ components:
             type: integer
             format: int64
           description: The numbers of all patches that have been rolled back for the current release.
+    PatchAssetManifest:
+      type: object
+      description: |
+        Asset manifest reference for a patch that ships over-the-air Flutter
+        asset updates alongside its code artifact.
+      required:
+        - manifest_url
+        - blob_base_url
+        - hash
+      properties:
+        manifest_url:
+          type: string
+          description: The URL of the patch's asset manifest JSON.
+        blob_base_url:
+          type: string
+          description: The base URL from which asset blobs are fetched by hash.
+        hash:
+          type: string
+          description: The SHA-256 hash of the asset manifest.
+        hash_signature:
+          type: string
+          description: The signature of the asset manifest `hash`.
     PatchCheckMetadata:
       type: object
       description: |
@@ -7251,6 +7570,11 @@ components:
         hash_signature:
           type: string
           description: The signature of the `hash`.
+        asset_manifest:
+          $ref: '#/components/schemas/PatchAssetManifest'
+          description: |
+            Optional asset manifest reference for patches that include
+            over-the-air Flutter asset updates.
     VersionDistributionEntry:
       type: object
       description: |

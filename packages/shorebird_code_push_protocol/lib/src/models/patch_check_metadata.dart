@@ -1,5 +1,6 @@
 import 'package:meta/meta.dart';
 import 'package:shorebird_code_push_protocol/model_helpers.dart';
+import 'package:shorebird_code_push_protocol/src/models/patch_asset_manifest.dart';
 
 /// {@template patch_check_metadata}
 /// Patch metadata representing the contents of a patch for a
@@ -13,6 +14,7 @@ class PatchCheckMetadata {
     required this.downloadUrl,
     required this.hash,
     this.hashSignature,
+    this.assetManifest,
   });
 
   /// Converts a `Map<String, dynamic>` to a [PatchCheckMetadata].
@@ -25,6 +27,9 @@ class PatchCheckMetadata {
         downloadUrl: json['download_url'] as String,
         hash: json['hash'] as String,
         hashSignature: json['hash_signature'] as String?,
+        assetManifest: PatchAssetManifest.maybeFromJson(
+          json['asset_manifest'] as Map<String, dynamic>?,
+        ),
       ),
     );
   }
@@ -50,6 +55,10 @@ class PatchCheckMetadata {
   /// The signature of the `hash`.
   final String? hashSignature;
 
+  /// Optional asset manifest reference for patches that include
+  /// over-the-air Flutter asset updates.
+  final PatchAssetManifest? assetManifest;
+
   /// Converts a [PatchCheckMetadata] to a `Map<String, dynamic>`.
   Map<String, dynamic> toJson() {
     return {
@@ -57,6 +66,7 @@ class PatchCheckMetadata {
       'download_url': downloadUrl,
       'hash': hash,
       'hash_signature': ?hashSignature,
+      'asset_manifest': ?assetManifest?.toJson(),
     };
   }
 
@@ -66,6 +76,7 @@ class PatchCheckMetadata {
     downloadUrl,
     hash,
     hashSignature,
+    assetManifest,
   ]);
 
   @override
@@ -75,6 +86,7 @@ class PatchCheckMetadata {
         number == other.number &&
         downloadUrl == other.downloadUrl &&
         hash == other.hash &&
-        hashSignature == other.hashSignature;
+        hashSignature == other.hashSignature &&
+        assetManifest == other.assetManifest;
   }
 }

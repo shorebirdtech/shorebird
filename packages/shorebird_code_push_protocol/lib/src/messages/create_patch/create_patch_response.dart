@@ -23,6 +23,7 @@ class CreatePatchResponse {
     required this.number,
     this.created,
     this.link,
+    this.supportsAssets = false,
   });
 
   /// Converts a `Map<String, dynamic>` to a [CreatePatchResponse].
@@ -35,6 +36,7 @@ class CreatePatchResponse {
         number: json['number'] as int,
         created: json['created'] as bool?,
         link: PatchLink.maybeFromJson(json['link'] as Map<String, dynamic>?),
+        supportsAssets: (json['supports_assets'] as bool?) ?? false,
       ),
     );
   }
@@ -65,6 +67,10 @@ class CreatePatchResponse {
   /// Unstable: this may change shape until patch linking ships.
   final PatchLink? link;
 
+  /// Whether over-the-air Flutter asset patching is enabled for this
+  /// patch's release.
+  final bool supportsAssets;
+
   /// Converts a [CreatePatchResponse] to a `Map<String, dynamic>`.
   Map<String, dynamic> toJson() {
     return {
@@ -72,6 +78,7 @@ class CreatePatchResponse {
       'number': number,
       'created': ?created,
       'link': ?link?.toJson(),
+      'supports_assets': supportsAssets,
     };
   }
 
@@ -81,6 +88,7 @@ class CreatePatchResponse {
     number,
     created,
     link,
+    supportsAssets,
   ]);
 
   @override
@@ -90,6 +98,7 @@ class CreatePatchResponse {
         id == other.id &&
         number == other.number &&
         created == other.created &&
-        link == other.link;
+        link == other.link &&
+        supportsAssets == other.supportsAssets;
   }
 }
