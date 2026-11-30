@@ -7,6 +7,9 @@ enum BuildRunFailureReason {
   /// declined to continue.
   assetDiffs._('asset_diffs'),
 
+  /// Changed assets exceeded the per-patch asset size limit.
+  assetLimitExceeded._('asset_limit_exceeded'),
+
   /// Native code changed since the release, and the run stopped or the user
   /// declined to continue.
   nativeDiffs._('native_diffs'),

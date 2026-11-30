@@ -464,24 +464,34 @@ class CodePushClient {
     var failures = 0;
     try {
       var offset = 0;
-      while (offset < total) {
-        final end = offset + chunkSize < total ? offset + chunkSize : total;
-        await raf.setPosition(offset);
-        final chunk = await raf.read(end - offset);
+      while (offset < total || total == 0) {
+        final List<int> chunk;
+        final String contentRange;
+        if (total == 0) {
+          chunk = const [];
+          contentRange = 'bytes */0';
+        } else {
+          final end = offset + chunkSize < total ? offset + chunkSize : total;
+          await raf.setPosition(offset);
+          chunk = await raf.read(end - offset);
+          contentRange = 'bytes $offset-${end - 1}/$total';
+        }
 
         final http.StreamedResponse response;
         try {
           response = await _httpClient.send(
             http.Request('PUT', sessionUri)
               ..bodyBytes = chunk
-              ..headers['content-range'] = 'bytes $offset-${end - 1}/$total',
+              ..headers['content-range'] = contentRange,
           );
         } on Exception {
           // Network failure mid-chunk: back off, ask GCS how far it got, and
           // resume from there.
           if (++failures > _maxUploadFailures) rethrow;
           await _backoff(failures);
-          offset = await _queryResumeOffset(sessionUri, total);
+          if (total > 0) {
+            offset = await _queryResumeOffset(sessionUri, total);
+          }
           continue;
         }
 
@@ -511,7 +521,9 @@ class CodePushClient {
           // rather than re-sending bytes it has already persisted.
           if (++failures > _maxUploadFailures) throw _uploadFailed(response);
           await _backoff(failures);
-          offset = await _queryResumeOffset(sessionUri, total);
+          if (total > 0) {
+            offset = await _queryResumeOffset(sessionUri, total);
+          }
         } else {
           throw _uploadFailed(response);
         }
@@ -713,6 +725,61 @@ class CodePushClient {
       sessionUri: Uri.parse(decoded.url),
       artifactPath: symbolsPath,
     );
+  }
+
+  /// Requests resumable upload sessions for the patch asset [blobs] belonging
+  /// to [patchId].
+  Future<CreatePatchAssetUploadsResponse> createPatchAssetUploads({
+    required String appId,
+    required int patchId,
+    required List<PatchAssetBlobUploadRequest> blobs,
+  }) async {
+    final request = CreatePatchAssetUploadsRequest(blobs: blobs);
+    final response = await _httpClient.post(
+      Uri.parse('$_v1/apps/$appId/patches/$patchId/assets/uploads'),
+      body: json.encode(request.toJson()),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+
+    final body = json.decode(response.body) as Map<String, dynamic>;
+    return CreatePatchAssetUploadsResponse.fromJson(body);
+  }
+
+  /// Uploads the asset blob file at [path] to [upload], the resumable session
+  /// returned by [createPatchAssetUploads].
+  Future<void> uploadPatchAssetBlob({
+    required PatchAssetBlobUpload upload,
+    required String path,
+  }) => _resumableUpload(sessionUri: Uri.parse(upload.url), artifactPath: path);
+
+  /// Commits the Flutter asset manifest [assets] for [patchId].
+  ///
+  /// When the release uses customer signing, pass the base64-encoded
+  /// [hashSignature] over the canonical manifest SHA-256 hash.
+  Future<CommitPatchAssetManifestResponse> commitPatchAssets({
+    required String appId,
+    required int patchId,
+    required Map<String, PatchAssetManifestEntry> assets,
+    String? hashSignature,
+  }) async {
+    final request = CommitPatchAssetManifestRequest(
+      assets: assets,
+      hashSignature: hashSignature,
+    );
+    final response = await _httpClient.post(
+      Uri.parse('$_v1/apps/$appId/patches/$patchId/assets/commit'),
+      body: json.encode(request.toJson()),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+
+    final body = json.decode(response.body) as Map<String, dynamic>;
+    return CommitPatchAssetManifestResponse.fromJson(body);
   }
 
   /// Records a `shorebird release` or `shorebird patch` run of the app with

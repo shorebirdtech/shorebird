@@ -1568,6 +1568,327 @@ void main() {
       });
     });
 
+    group('patch assets', () {
+      const patchId = 11;
+      const blobHash =
+          '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+      const sessionUrl = 'https://storage.googleapis.com/session?upload_id=a';
+
+      group('createPatchAssetUploads', () {
+        test('requests upload sessions and decodes the response', () async {
+          const upload = PatchAssetBlobUpload(
+            hash: blobHash,
+            url: sessionUrl,
+            uploadMethod: ArtifactUploadMethod.resumable,
+          );
+          const expectedResponse = CreatePatchAssetUploadsResponse(
+            uploads: [upload],
+          );
+          when(() => httpClient.send(any())).thenAnswer(
+            (_) async => http.StreamedResponse(
+              Stream.value(utf8.encode(json.encode(expectedResponse))),
+              HttpStatus.ok,
+            ),
+          );
+
+          final result = await codePushClient.createPatchAssetUploads(
+            appId: appId,
+            patchId: patchId,
+            blobs: const [
+              PatchAssetBlobUploadRequest(hash: blobHash, size: 128),
+            ],
+          );
+
+          expect(result, equals(expectedResponse));
+          final request =
+              verify(() => httpClient.send(captureAny())).captured.single
+                  as http.Request;
+          expect(request.method, equals('POST'));
+          expect(
+            request.url,
+            equals(v1('apps/$appId/patches/$patchId/assets/uploads')),
+          );
+          expect(request.hasHeaders(expectedHeaders), isTrue);
+          expect(
+            json.decode(request.body),
+            equals({
+              'blobs': [
+                {'hash': blobHash, 'size': 128},
+              ],
+            }),
+          );
+        });
+
+        test('throws CodePushException when request fails', () async {
+          const limitError = ErrorResponse(
+            code: 'patch_asset_limit_exceeded',
+            message: 'Asset byte limit exceeded',
+          );
+          when(() => httpClient.send(any())).thenAnswer(
+            (_) async => http.StreamedResponse(
+              Stream.value(utf8.encode(json.encode(limitError))),
+              HttpStatus.requestEntityTooLarge,
+            ),
+          );
+
+          await expectLater(
+            codePushClient.createPatchAssetUploads(
+              appId: appId,
+              patchId: patchId,
+              blobs: const [
+                PatchAssetBlobUploadRequest(hash: blobHash, size: 128),
+              ],
+            ),
+            throwsA(
+              isA<CodePushException>()
+                  .having(
+                    (e) => e.statusCode,
+                    'statusCode',
+                    equals(HttpStatus.requestEntityTooLarge),
+                  )
+                  .having(
+                    (e) => e.code,
+                    'code',
+                    equals('patch_asset_limit_exceeded'),
+                  ),
+            ),
+          );
+        });
+      });
+
+      group('uploadPatchAssetBlob', () {
+        test('PUTs the blob bytes to the resumable session', () async {
+          final tempDir = Directory.systemTemp.createTempSync();
+          addTearDown(() => tempDir.deleteSync(recursive: true));
+          final blobFile = File(path.join(tempDir.path, 'blob.bin'))
+            ..writeAsBytesSync([1, 2, 3, 4]);
+          when(() => httpClient.send(any())).thenAnswer(
+            (_) async => http.StreamedResponse(
+              const Stream.empty(),
+              HttpStatus.ok,
+            ),
+          );
+
+          await expectLater(
+            codePushClient.uploadPatchAssetBlob(
+              upload: const PatchAssetBlobUpload(
+                hash: blobHash,
+                url: sessionUrl,
+                uploadMethod: ArtifactUploadMethod.resumable,
+              ),
+              path: blobFile.path,
+            ),
+            completes,
+          );
+
+          final request =
+              verify(() => httpClient.send(captureAny())).captured.single
+                  as http.BaseRequest;
+          expect(request.method, equals('PUT'));
+          expect(request.url, equals(Uri.parse(sessionUrl)));
+          expect(request.headers['content-range'], equals('bytes 0-3/4'));
+        });
+
+        test(
+          'PUTs an empty body with Content-Range bytes */0 for a 0-byte blob',
+          () async {
+            final tempDir = Directory.systemTemp.createTempSync();
+            addTearDown(() => tempDir.deleteSync(recursive: true));
+            final blobFile = File(path.join(tempDir.path, 'empty.bin'))
+              ..writeAsBytesSync(const []);
+            when(() => httpClient.send(any())).thenAnswer(
+              (_) async => http.StreamedResponse(
+                const Stream.empty(),
+                HttpStatus.ok,
+              ),
+            );
+
+            await expectLater(
+              codePushClient.uploadPatchAssetBlob(
+                upload: const PatchAssetBlobUpload(
+                  hash: blobHash,
+                  url: sessionUrl,
+                  uploadMethod: ArtifactUploadMethod.resumable,
+                ),
+                path: blobFile.path,
+              ),
+              completes,
+            );
+
+            final request =
+                verify(() => httpClient.send(captureAny())).captured.single
+                    as http.Request;
+            expect(request.method, equals('PUT'));
+            expect(request.url, equals(Uri.parse(sessionUrl)));
+            expect(request.bodyBytes, isEmpty);
+            expect(request.headers['content-range'], equals('bytes */0'));
+          },
+        );
+
+        test(
+          'retries a 0-byte blob upload on transient 5xx failure',
+          () async {
+            final tempDir = Directory.systemTemp.createTempSync();
+            addTearDown(() => tempDir.deleteSync(recursive: true));
+            final blobFile = File(path.join(tempDir.path, 'empty.bin'))
+              ..writeAsBytesSync(const []);
+            final responses = <http.StreamedResponse>[
+              http.StreamedResponse(
+                const Stream.empty(),
+                HttpStatus.serviceUnavailable,
+              ),
+              http.StreamedResponse(
+                const Stream.empty(),
+                HttpStatus.ok,
+              ),
+            ];
+            when(
+              () => httpClient.send(any()),
+            ).thenAnswer((_) async => responses.removeAt(0));
+
+            await expectLater(
+              codePushClient.uploadPatchAssetBlob(
+                upload: const PatchAssetBlobUpload(
+                  hash: blobHash,
+                  url: sessionUrl,
+                  uploadMethod: ArtifactUploadMethod.resumable,
+                ),
+                path: blobFile.path,
+              ),
+              completes,
+            );
+
+            final requests = verify(
+              () => httpClient.send(captureAny()),
+            ).captured.cast<http.Request>();
+            expect(requests, hasLength(2));
+            for (final request in requests) {
+              expect(request.method, equals('PUT'));
+              expect(request.url, equals(Uri.parse(sessionUrl)));
+              expect(request.bodyBytes, isEmpty);
+              expect(request.headers['content-range'], equals('bytes */0'));
+            }
+          },
+        );
+      });
+
+      group('commitPatchAssets', () {
+        const assets = {
+          'assets/logo.png': PatchAssetManifestEntry(
+            hash: blobHash,
+            size: 128,
+            encoding: 'whole',
+          ),
+        };
+
+        test('commits the manifest and decodes the response', () async {
+          const expectedResponse = CommitPatchAssetManifestResponse(
+            hash: blobHash,
+            assetBytes: 128,
+            hashSignature: 'sig-123',
+          );
+          when(() => httpClient.send(any())).thenAnswer(
+            (_) async => http.StreamedResponse(
+              Stream.value(utf8.encode(json.encode(expectedResponse))),
+              HttpStatus.ok,
+            ),
+          );
+
+          final result = await codePushClient.commitPatchAssets(
+            appId: appId,
+            patchId: patchId,
+            assets: assets,
+          );
+
+          expect(result, equals(expectedResponse));
+          final request =
+              verify(() => httpClient.send(captureAny())).captured.single
+                  as http.Request;
+          expect(request.method, equals('POST'));
+          expect(
+            request.url,
+            equals(v1('apps/$appId/patches/$patchId/assets/commit')),
+          );
+          expect(request.hasHeaders(expectedHeaders), isTrue);
+          expect(
+            json.decode(request.body),
+            equals({
+              'assets': {
+                'assets/logo.png': {
+                  'hash': blobHash,
+                  'size': 128,
+                  'encoding': 'whole',
+                },
+              },
+            }),
+          );
+        });
+
+        test('includes hash_signature when provided', () async {
+          const expectedResponse = CommitPatchAssetManifestResponse(
+            hash: blobHash,
+            assetBytes: 128,
+            hashSignature: 'customer-sig',
+          );
+          when(() => httpClient.send(any())).thenAnswer(
+            (_) async => http.StreamedResponse(
+              Stream.value(utf8.encode(json.encode(expectedResponse))),
+              HttpStatus.ok,
+            ),
+          );
+
+          final result = await codePushClient.commitPatchAssets(
+            appId: appId,
+            patchId: patchId,
+            assets: assets,
+            hashSignature: 'customer-sig',
+          );
+
+          expect(result, equals(expectedResponse));
+          final request =
+              verify(() => httpClient.send(captureAny())).captured.single
+                  as http.Request;
+          expect(
+            json.decode(request.body),
+            equals({
+              'assets': {
+                'assets/logo.png': {
+                  'hash': blobHash,
+                  'size': 128,
+                  'encoding': 'whole',
+                },
+              },
+              'hash_signature': 'customer-sig',
+            }),
+          );
+        });
+
+        test('throws CodePushException when commit fails', () async {
+          when(() => httpClient.send(any())).thenAnswer(
+            (_) async => http.StreamedResponse(
+              Stream.value(utf8.encode(json.encode(errorResponse))),
+              HttpStatus.conflict,
+            ),
+          );
+
+          await expectLater(
+            codePushClient.commitPatchAssets(
+              appId: appId,
+              patchId: patchId,
+              assets: assets,
+            ),
+            throwsA(
+              isA<CodePushException>().having(
+                (e) => e.statusCode,
+                'statusCode',
+                equals(HttpStatus.conflict),
+              ),
+            ),
+          );
+        });
+      });
+    });
+
     group('createApp', () {
       test('makes the correct request', () async {
         codePushClient
