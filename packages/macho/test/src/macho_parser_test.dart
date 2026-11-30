@@ -4,9 +4,9 @@
 // cspell:words ilocalsym indirectsymoff initprot insn insns iundefsym libobjc
 // cspell:words linkedit maxprot methname movz ncmds nextdefsym nfat
 // cspell:words nindirectsyms nlist nlocalsym nreloc nsects nsyms nundefsym
-// cspell:words objc pext reexp reexport reflstr reloff sectname segname
-// cspell:words sizeofcmds stab stroff strsize strx symoff symtab typeref uleb
-// cspell:words undf unterm vmaddr vmsize zerofill
+// cspell:words objc pext pldl prfm reexp reexport reflstr reloff sectname
+// cspell:words segname sizeofcmds stab stroff strsize strx symoff symtab
+// cspell:words typeref uleb undf unterm vmaddr vmsize zerofill
 import 'dart:typed_data';
 
 import 'package:macho/macho.dart';
@@ -947,6 +947,38 @@ void main() {
         final func = slice.resolveFunctions().single;
         expect(func.tokensAt(0), 'adrp,x8,__DATA,__data+0x0,');
         expect(func.tokensAt(1), 'adrp,x9,*,');
+      });
+
+      test('does not evict tracked registers on PRFM prefetch', () {
+        final slice = parser
+            .parse(
+              MachOBuilder.buildThin(
+                textInstructions: [
+                  // adrp x0, 0x4000; adrp x9, 0x4000;
+                  // prfm pldl1keep, [x9, #0x8]; ldr x10, [x0, #0x8]
+                  Arm64Encoder.adrp(0, 3),
+                  Arm64Encoder.adrp(9, 3),
+                  0xf9800520,
+                  Arm64Encoder.ldr(10, 0, 8),
+                  Arm64Encoder.ret(),
+                ],
+                extraSections: [
+                  MachOSectionSpec(
+                    segname: '__DATA',
+                    sectname: '__data',
+                    bytes: Uint8List(0x20),
+                    addr: 0x4000,
+                  ),
+                ],
+              ),
+            )
+            .slices
+            .single;
+        final func = slice.resolveFunctions().single;
+        expect(func.tokensAt(0), 'adrp,x0,*,');
+        expect(func.tokensAt(1), 'adrp,x9,*,');
+        expect(func.tokensAt(2), 'insn,0xf9800120,x9,__DATA,__data+0x8,');
+        expect(func.tokensAt(3), 'insn,0xf940000a,x0,__DATA,__data+0x8,');
       });
     });
 

@@ -1044,7 +1044,7 @@ class MachOSlice {
               tokens[j] = _rawInsnToken(insn);
               adrpResolvedUses[adrpIndex] = false;
             }
-            if (!isSimd) {
+            if (!isSimd && !(size == 3 && opc == 2)) {
               final isLoad = opc != 0;
               final storedAdrp = isLoad ? null : adrpByReg[rt];
               if (storedAdrp != null) {
