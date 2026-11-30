@@ -1,6 +1,7 @@
 // cspell:words adrp cafebabe cafebabf chkstk cstring cstrings dsym dsyms
 // cspell:words dylib dylibs fieldmd func funcs insn insns linkedit methname
 // cspell:words movz objc pext reexport symtab typeref
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:macho/macho.dart';
@@ -737,6 +738,46 @@ void main() {
         final fullDesc = diffResult.describe(showFullCodeDiff: true);
         expect(fullDesc, contains('S:hello'));
         expect(fullDesc, isNot(contains('changed functions not detailed')));
+      });
+    });
+
+    group('data_shift fixtures', () {
+      // A Swift program for iOS arm64 built three ways by
+      // test/fixtures/data_shift/build.sh: base, shifted (the same code with
+      // every data address 16 bytes later) and changed (one constant
+      // differs).
+      Uint8List fixture(String name) =>
+          File('test/fixtures/data_shift/$name').readAsBytesSync();
+
+      test('a data shift is reported only where canonicalization is '
+          'incomplete', () {
+        final result = differ.diffBytes(fixture('base'), fixture('shifted'));
+        // Each of these is a gap, not a real change: when one is closed,
+        // drop it here.
+        expect(
+          result.differences.map((d) => d.description),
+          unorderedEquals([
+            startsWith('LC_UUID changed'),
+            // Relative offset from the entry to main.
+            'Swift descriptor section changed: __TEXT,__swift5_entry',
+            // Pointers and relative offsets to data that moved.
+            'Data section payload changed: __TEXT,__const',
+            'Data section payload changed: __DATA_CONST,__const',
+            'Data section payload changed: __DATA,__data',
+            // A page held in x28 across calls, which the scan stops
+            // following at the first branch.
+            'Function code changed in sub_30',
+          ]),
+        );
+      });
+
+      test('a changed constant is breaking', () {
+        final result = differ.diffBytes(fixture('base'), fixture('changed'));
+        expect(result.isSafe, isFalse);
+        expect(
+          result.breakingDifferences.map((d) => d.kind),
+          contains(MachODifferenceKind.functionCodeChanged),
+        );
       });
     });
 
