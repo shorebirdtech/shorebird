@@ -6,39 +6,23 @@ cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkisha
 
 ## 1.6.150 (December 1, 2026)
 
-- ❓ Chore: prepare for release 1.6.149
-- ❓ Fix(bin): test the prebuilt CLI install, and fall back on a failed unzip on
-  Windows
-- ❓ Fix(verify_cache): stop a queued waiter leaking a descriptor per try
-- ❓ Fix(verify_cache): hand the slot back on every RunSlot error path
-- ❓ Ci(e2e): get Shorebird's Dart from shorebird flutter path
-- ❓ Fix(shorebird_cli): send the pinned-Flutter install's output to stderr for
-  commands that own stdout
-- ❓ Fix(shorebird_cli): shorebird flutter path reports a missing pinned Flutter
-  instead of installing it
-- ❓ Test: run ensure_build's build_runner JIT so a cold builder compile fits its
-  timeout
-- ❓ Feat(shorebird_ci): check dot directories in the generated cspell job
-- ❓ Fix(verify_cache): hash a directory asked alongside a path inside it
-- ❓ Fix(shorebird_cli): stage preview downloads before caching
-- ❓ Feat(shorebird_cli): upload SBSY v1 symbols on release and patch
-- ❓ Feat(shorebird_cli): extract flutter_assets and plan asset patches
-- ❓ Fix(deps): bump actions/setup-java from 6.2.0 to 6.3.0 in the gh-deps group
-  across 1 directory
-- ❓ Feat(shorebird_code_push_protocol): patch linking fields, platforms and
-  patch_platforms_differ
-- ❓ Feat(shorebird_cli): link each platform's patch by commit or --patch-key
-- ❓ Feat(shorebird_cli): --platforms on patches lifecycle commands, one line per
-  patch number
-- ❓ Feat(shorebird_cli): --platforms on patches rollout
-- ❓ Fix(macho): name ADRP+ADD and load/store targets, not their page offsets
-- ❓ Feat(release): stop setting SHOREBIRD_DD_MAX_BYTES where Flutter's iOS DD is
-  on by default (3.50.0+, 3.47.9 re-cuts)
-- ❓ Fix(shorebird_cli): expect the new published patch line in the integration
-  test
-- ❓ Test(shorebird_cli): check publish results by server state, not success
-  lines, in the integration test
-- ❓ Feat(shorebird_code_push_protocol): sync patch asset API and client
+- ✨ `shorebird patch` gives patches for different platforms built from the same
+  commit one shared patch number, with `--patch-key` to choose the link key and
+  `--no-link` to opt out, and `--json` reports each platform's link result
+- ✨ `shorebird patches rollback`, `rollforward`, `set-track`, `rollout` and
+  `info` act on every platform under a patch number, with `--platforms` to pick
+  some, and `shorebird patches list` shows one line per patch number with its
+  platforms
+- ✨ `shorebird release` and `shorebird patch` upload a symbol index for crash
+  symbolication when crash reporting is enabled for the app
+- 🐛 `shorebird patch ios` and `shorebird patch macos` no longer flag native
+  changes when a rebuild shifts the app's data sections
+- 🐛 An interrupted `shorebird preview` no longer leaves partial downloads that
+  later runs reuse
+- 🐛 Windows installs fall back to building the CLI when the prebuilt CLI fails
+  to unzip, instead of failing at startup
+- 🔧 `shorebird flutter path` no longer downloads a missing Flutter, and exits
+  with a hint to run `shorebird flutter precache` instead
 
 Flutter 3.50.1 and Dart 3.14.0 are unchanged from 1.6.149.
 
