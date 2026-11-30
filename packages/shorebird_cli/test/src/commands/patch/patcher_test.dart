@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart' show ArchiveException;
 import 'package:args/args.dart';
@@ -7,6 +8,7 @@ import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as p;
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
+import 'package:shorebird_cli/src/asset_patching/asset_patch_planner.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/code_signer.dart';
 import 'package:shorebird_cli/src/commands/commands.dart';
@@ -168,6 +170,33 @@ void main() {
         ).thenReturn('0');
         expect(patcher.ddMaxBytes, equals(0));
       });
+    });
+
+    group('allowAssetDiffs', () {
+      test(
+        'is true when bundleAssets, --no-assets, or --allow-asset-diffs',
+        () {
+          final args = MockArgResults();
+          final patcher = _TestPatcher(
+            argParser: MockArgParser(),
+            argResults: args,
+            flavor: null,
+            target: null,
+          );
+          expect(patcher.allowAssetDiffs, isFalse);
+
+          patcher.bundleAssets = true;
+          expect(patcher.allowAssetDiffs, isTrue);
+
+          patcher.bundleAssets = false;
+          when(() => args['assets']).thenReturn(false);
+          expect(patcher.allowAssetDiffs, isTrue);
+
+          when(() => args['assets']).thenReturn(true);
+          when(() => args['allow-asset-diffs']).thenReturn(true);
+          expect(patcher.allowAssetDiffs, isTrue);
+        },
+      );
     });
 
     group('assertArgsAreValid', () {
@@ -355,6 +384,63 @@ void main() {
             track: track,
             patchArtifactBundles: artifacts,
             rolloutPercentage: 10,
+          ),
+        ).called(1);
+      });
+
+      test('passes assetPlan and signAssetManifestHash through', () async {
+        final patcher = _TestPatcher(
+          argParser: MockArgParser(),
+          argResults: MockArgResults(),
+          flavor: null,
+          target: null,
+          releaseType: ReleaseType.android,
+        );
+        final assetPlan = const AssetPatchPlanner().plan(
+          releaseAssets: const {},
+          patchAssets: {
+            'assets/a.txt': Uint8List.fromList([1, 2, 3]),
+          },
+        );
+        final codePushClientWrapper = MockCodePushClientWrapper();
+        when(
+          () => codePushClientWrapper.publishPatch(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            metadata: any(named: 'metadata'),
+            platform: any(named: 'platform'),
+            track: any(named: 'track'),
+            patchArtifactBundles: any(named: 'patchArtifactBundles'),
+            assetPlan: any(named: 'assetPlan'),
+            signAssetManifestHash: any(named: 'signAssetManifestHash'),
+          ),
+        ).thenAnswer((_) async => const CreatePatchResponse(id: 1, number: 1));
+        await runScoped(
+          () => patcher.uploadPatchArtifacts(
+            appId: 'test_app_id',
+            releaseId: 42,
+            metadata: const <String, String>{},
+            artifacts: const <Arch, PatchArtifactBundle>{},
+            track: DeploymentTrack.stable,
+            assetPlan: assetPlan,
+          ),
+          values: {
+            codePushClientWrapperRef.overrideWith(() => codePushClientWrapper),
+          },
+        );
+        verify(
+          () => codePushClientWrapper.publishPatch(
+            appId: 'test_app_id',
+            releaseId: 42,
+            metadata: const <String, String>{},
+            platform: ReleaseType.android.releasePlatform,
+            track: DeploymentTrack.stable,
+            patchArtifactBundles: const <Arch, PatchArtifactBundle>{},
+            assetPlan: assetPlan,
+            signAssetManifestHash: any(
+              named: 'signAssetManifestHash',
+              that: isNotNull,
+            ),
           ),
         ).called(1);
       });

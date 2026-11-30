@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart' show ArchiveException;
 import 'package:args/args.dart';
@@ -19,6 +20,8 @@ import 'package:shorebird_cli/src/artifact_builder/build_trace_session.dart';
 import 'package:shorebird_cli/src/artifact_builder/build_trace_summary.dart';
 import 'package:shorebird_cli/src/artifact_builder/shorebird_tracer.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
+import 'package:shorebird_cli/src/asset_patching/asset_extractor.dart';
+import 'package:shorebird_cli/src/asset_patching/asset_patch_planner.dart';
 import 'package:shorebird_cli/src/build_flags.dart';
 import 'package:shorebird_cli/src/build_history.dart';
 import 'package:shorebird_cli/src/cache.dart' hide PatchArtifact;
@@ -61,6 +64,8 @@ class _FakeRelease extends Fake with Equatable implements Release {
   @override
   List<Object?> get props => [updatedAt];
 }
+
+class _MockAssetExtractor extends Mock implements AssetExtractor {}
 
 void main() {
   useTempWorkingDirectory();
@@ -141,6 +146,7 @@ void main() {
     late ArgResults argResults;
     late ArtifactBuilder artifactBuilder;
     late ArtifactManager artifactManager;
+    late AssetExtractor assetExtractor;
     late Cache cache;
     late BuildHistory buildHistory;
     late CodePushClient codePushClient;
@@ -162,6 +168,8 @@ void main() {
           aotToolsRef.overrideWith(() => aotTools),
           artifactBuilderRef.overrideWith(() => artifactBuilder),
           artifactManagerRef.overrideWith(() => artifactManager),
+          assetExtractorRef.overrideWith(() => assetExtractor),
+          assetPatchPlannerRef.overrideWith(AssetPatchPlanner.new),
           buildTraceSessionRef.overrideWith(
             () => BuildTraceSession(commandStartedAt: DateTime(2023)),
           ),
@@ -190,6 +198,7 @@ void main() {
       registerFallbackValue(FakeReleaseArtifact());
       registerFallbackValue(<Arch>[]);
       registerFallbackValue(ReleasePlatform.android);
+      registerFallbackValue(ReleaseType.android);
       registerFallbackValue(Uri.parse('https://example.com'));
     });
 
@@ -234,6 +243,7 @@ void main() {
       ).thenAnswer((_) async {});
       when(artifactBuilder.writeBuildTraceSummary).thenReturn(null);
       artifactManager = MockArtifactManager();
+      assetExtractor = _MockAssetExtractor();
       cache = MockCache();
       buildHistory = BuildHistory(runId: 'run-id');
       codePushClient = MockCodePushClient();
@@ -328,6 +338,7 @@ void main() {
           releaseId: any(named: 'releaseId'),
           track: any(named: 'track'),
           artifacts: any(named: 'artifacts'),
+          assetPlan: any(named: 'assetPlan'),
           metadata: any(named: 'metadata'),
           rolloutPercentage: any(named: 'rolloutPercentage'),
           rolloutSchedule: any(named: 'rolloutSchedule'),
@@ -5921,6 +5932,497 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
           );
         });
       });
+    });
+
+    group('asset patching', () {
+      Release releaseWithAssets({
+        required ReleasePlatform platform,
+        bool supportsAssets = true,
+      }) => Release(
+        id: release.id,
+        appId: appId,
+        version: releaseVersion,
+        flutterRevision: flutterRevision,
+        flutterVersion: flutterVersion,
+        displayName: release.displayName,
+        platforms: {
+          platform: const ReleasePlatformDetails(status: ReleaseStatus.active),
+        },
+        createdAt: release.createdAt,
+        updatedAt: release.updatedAt,
+        supportsAssets: supportsAssets,
+      );
+
+      void stubRelease(Release r) {
+        when(
+          () => codePushClientWrapper.getRelease(
+            appId: any(named: 'appId'),
+            releaseVersion: any(named: 'releaseVersion'),
+          ),
+        ).thenAnswer((_) async => r);
+        when(
+          () => codePushClientWrapper.getReleases(appId: any(named: 'appId')),
+        ).thenAnswer((_) async => [r]);
+        when(
+          () => codePushClientWrapper.getReleaseArtifact(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            arch: any(named: 'arch'),
+            platform: any(named: 'platform'),
+          ),
+        ).thenAnswer((_) async => aabArtifact);
+      }
+
+      void stubAssets({
+        required Map<String, Uint8List> releaseAssets,
+        required Map<String, Uint8List> patchAssets,
+      }) {
+        var call = 0;
+        when(
+          () => assetExtractor.extractFlutterAssets(
+            archive: any(named: 'archive'),
+            releaseType: any(named: 'releaseType'),
+          ),
+        ).thenAnswer((_) async => call++ == 0 ? releaseAssets : patchAssets);
+      }
+
+      for (final type in [
+        ReleaseType.android,
+        ReleaseType.ios,
+        ReleaseType.macos,
+      ]) {
+        test(
+          'bundles changed flutter_assets and uploads dlc.vmcode on '
+          '${type.cliName} when release.supportsAssets is true',
+          () async {
+            stubRelease(releaseWithAssets(platform: type.releasePlatform));
+            when(() => argResults['platforms']).thenReturn([type.cliName]);
+            when(() => patcher.releaseType).thenReturn(type);
+            when(
+              () => patcher.assertUnpatchableDiffs(
+                releaseArtifact: any(named: 'releaseArtifact'),
+                releaseArchive: any(named: 'releaseArchive'),
+                patchArchive: any(named: 'patchArchive'),
+              ),
+            ).thenAnswer(
+              (_) async => const DiffStatus(
+                hasAssetChanges: true,
+                hasNativeChanges: false,
+              ),
+            );
+            stubAssets(
+              releaseAssets: {
+                'assets/logo.png': Uint8List.fromList([1, 2]),
+                'AssetManifest.json': Uint8List.fromList([1]),
+              },
+              patchAssets: {
+                'assets/logo.png': Uint8List.fromList([1, 2, 3, 4]),
+                'AssetManifest.json': Uint8List.fromList([2]),
+              },
+            );
+
+            await runWithOverrides(command.run);
+
+            verify(() => patcher.bundleAssets = true).called(1);
+            verify(
+              () => logger.warn(
+                any(that: contains('AssetManifest.json')),
+              ),
+            ).called(1);
+            verify(
+              () => logger.info(any(that: contains('1 changed (4 B)'))),
+            ).called(1);
+            verify(
+              () => patcher.updatedCreatePatchMetadata(
+                any(
+                  that: isA<CreatePatchMetadata>().having(
+                    (m) => m.attemptedAssetBytes,
+                    'attemptedAssetBytes',
+                    4,
+                  ),
+                ),
+              ),
+            ).called(1);
+            final capturedPlan =
+                verify(
+                      () => patcher.uploadPatchArtifacts(
+                        appId: appId,
+                        releaseId: release.id,
+                        track: any(named: 'track'),
+                        artifacts: patchArtifactBundles,
+                        assetPlan: captureAny(named: 'assetPlan'),
+                        metadata: any(named: 'metadata'),
+                        rolloutPercentage: any(named: 'rolloutPercentage'),
+                        rolloutSchedule: any(named: 'rolloutSchedule'),
+                        linkKey: any(named: 'linkKey'),
+                        gitSha: any(named: 'gitSha'),
+                        gitDirty: any(named: 'gitDirty'),
+                      ),
+                    ).captured.single
+                    as AssetPatchPlan;
+            expect(capturedPlan.entries.keys, ['assets/logo.png']);
+            expect(capturedPlan.totalBytes, 4);
+          },
+        );
+      }
+
+      for (final type in [
+        ReleaseType.aar,
+        ReleaseType.iosFramework,
+        ReleaseType.linux,
+        ReleaseType.windows,
+      ]) {
+        test(
+          'keeps ${type.cliName} code-only even when release.supportsAssets '
+          'is true',
+          () async {
+            stubRelease(releaseWithAssets(platform: type.releasePlatform));
+            when(() => argResults['platforms']).thenReturn([type.cliName]);
+            when(() => patcher.releaseType).thenReturn(type);
+
+            await runWithOverrides(command.run);
+
+            verify(() => patcher.bundleAssets = false).called(1);
+            verifyNever(
+              () => assetExtractor.extractFlutterAssets(
+                archive: any(named: 'archive'),
+                releaseType: any(named: 'releaseType'),
+              ),
+            );
+            verify(
+              () => patcher.uploadPatchArtifacts(
+                appId: appId,
+                releaseId: release.id,
+                track: any(named: 'track'),
+                artifacts: patchArtifactBundles,
+                metadata: any(named: 'metadata'),
+                rolloutPercentage: any(named: 'rolloutPercentage'),
+                rolloutSchedule: any(named: 'rolloutSchedule'),
+                linkKey: any(named: 'linkKey'),
+                gitSha: any(named: 'gitSha'),
+                gitDirty: any(named: 'gitDirty'),
+              ),
+            ).called(1);
+          },
+        );
+      }
+
+      test('skips asset bundling when --no-assets is passed', () async {
+        stubRelease(releaseWithAssets(platform: ReleasePlatform.android));
+        when(() => argResults['assets']).thenReturn(false);
+
+        await runWithOverrides(command.run);
+
+        verify(() => patcher.bundleAssets = false).called(1);
+        verifyNever(
+          () => assetExtractor.extractFlutterAssets(
+            archive: any(named: 'archive'),
+            releaseType: any(named: 'releaseType'),
+          ),
+        );
+      });
+
+      test('returns null plan when no assets changed', () async {
+        stubRelease(releaseWithAssets(platform: ReleasePlatform.android));
+        stubAssets(
+          releaseAssets: {
+            'assets/a.txt': Uint8List.fromList([1]),
+          },
+          patchAssets: {
+            'assets/a.txt': Uint8List.fromList([1]),
+          },
+        );
+
+        await runWithOverrides(command.run);
+
+        verify(
+          () => patcher.updatedCreatePatchMetadata(
+            any(
+              that: isA<CreatePatchMetadata>().having(
+                (m) => m.attemptedAssetBytes,
+                'attemptedAssetBytes',
+                isNull,
+              ),
+            ),
+          ),
+        ).called(1);
+      });
+
+      test(
+        'hides --assets from help usage while still parsing --no-assets',
+        () {
+          final parser = PatchCommand().argParser;
+          expect(parser.options['assets']?.hide, isTrue);
+          expect(parser.usage, isNot(contains('--[no-]assets')));
+          expect(parser.parse(['--no-assets'])['assets'], isFalse);
+        },
+      );
+
+      test('rejects --add-to-patch when asset diffs are detected', () async {
+        stubRelease(releaseWithAssets(platform: ReleasePlatform.windows));
+        when(() => argResults['platforms']).thenReturn(['windows']);
+        when(() => argResults[PatchCommand.addToPatchArgName]).thenReturn('1');
+        when(() => argResults.wasParsed(any())).thenReturn(false);
+        when(() => argResults.wasParsed('platforms')).thenReturn(true);
+        when(() => argResults.wasParsed('release-version')).thenReturn(true);
+        when(() => patcher.releaseType).thenReturn(ReleaseType.windows);
+        when(() => patcher.patchArch).thenReturn(Arch.arm64);
+        when(
+          () => codePushClientWrapper.getReleasePatches(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+          ),
+        ).thenAnswer(
+          (_) async => [
+            ReleasePatch(
+              id: 10,
+              number: 1,
+              channel: 'stable',
+              isRolledBack: false,
+              artifacts: [
+                PatchArtifact(
+                  id: 1,
+                  patchId: 10,
+                  arch: 'x86_64',
+                  platform: ReleasePlatform.windows,
+                  hash: 'h',
+                  size: 1,
+                  createdAt: DateTime(2023),
+                ),
+              ],
+            ),
+          ],
+        );
+        when(
+          () => patcher.assertUnpatchableDiffs(
+            releaseArtifact: any(named: 'releaseArtifact'),
+            releaseArchive: any(named: 'releaseArchive'),
+            patchArchive: any(named: 'patchArchive'),
+          ),
+        ).thenAnswer(
+          (_) async => const DiffStatus(
+            hasAssetChanges: true,
+            hasNativeChanges: false,
+          ),
+        );
+
+        await expectLater(
+          () => runWithOverrides(command.run),
+          throwsA(
+            isA<CommandError>().having(
+              (e) => e.message,
+              'message',
+              contains('Cannot add to patch 1 with asset changes'),
+            ),
+          ),
+        );
+      });
+
+      test(
+        'allows --add-to-patch with asset diffs when release.supportsAssets '
+        'is false',
+        () async {
+          stubRelease(
+            releaseWithAssets(
+              platform: ReleasePlatform.windows,
+              supportsAssets: false,
+            ),
+          );
+          when(() => argResults['platforms']).thenReturn(['windows']);
+          when(() => argResults['allow-asset-diffs']).thenReturn(true);
+          when(
+            () => argResults[PatchCommand.addToPatchArgName],
+          ).thenReturn('1');
+          when(() => argResults.wasParsed(any())).thenReturn(false);
+          when(() => argResults.wasParsed('platforms')).thenReturn(true);
+          when(() => argResults.wasParsed('release-version')).thenReturn(true);
+          when(() => patcher.releaseType).thenReturn(ReleaseType.windows);
+          when(() => patcher.patchArch).thenReturn(Arch.arm64);
+          when(
+            () => codePushClientWrapper.getReleasePatches(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+            ),
+          ).thenAnswer(
+            (_) async => [
+              ReleasePatch(
+                id: 10,
+                number: 1,
+                channel: 'stable',
+                isRolledBack: false,
+                artifacts: [
+                  PatchArtifact(
+                    id: 1,
+                    patchId: 10,
+                    arch: 'x86_64',
+                    platform: ReleasePlatform.windows,
+                    hash: 'h',
+                    size: 1,
+                    createdAt: DateTime(2023),
+                  ),
+                ],
+              ),
+            ],
+          );
+          when(
+            () => codePushClientWrapper.addPatchArtifacts(
+              appId: any(named: 'appId'),
+              patch: any(named: 'patch'),
+              platform: any(named: 'platform'),
+              patchArtifactBundles: any(named: 'patchArtifactBundles'),
+            ),
+          ).thenAnswer(
+            (_) async => const CreatePatchResponse(id: 10, number: 1),
+          );
+          when(
+            () => patcher.assertUnpatchableDiffs(
+              releaseArtifact: any(named: 'releaseArtifact'),
+              releaseArchive: any(named: 'releaseArchive'),
+              patchArchive: any(named: 'patchArchive'),
+            ),
+          ).thenAnswer(
+            (_) async => const DiffStatus(
+              hasAssetChanges: true,
+              hasNativeChanges: false,
+            ),
+          );
+
+          final exitCode = await runWithOverrides(command.run);
+          expect(exitCode, equals(ExitCode.success.code));
+          verify(
+            () => codePushClientWrapper.addPatchArtifacts(
+              appId: appId,
+              patch: const CreatePatchResponse(id: 10, number: 1),
+              platform: ReleasePlatform.windows,
+              patchArtifactBundles: patchArtifactBundles,
+            ),
+          ).called(1);
+        },
+      );
+
+      test(
+        'dry-run prints asset summary without reading _track (text and json)',
+        () async {
+          stubRelease(releaseWithAssets(platform: ReleasePlatform.android));
+          when(() => argResults['dry-run']).thenReturn(true);
+          when(() => argResults['track']).thenReturn(null);
+          when(() => shorebirdEnv.canAcceptUserInput).thenReturn(true);
+          stubAssets(
+            releaseAssets: const {},
+            patchAssets: {'assets/a.png': Uint8List(1024)},
+          );
+
+          await expectLater(
+            () => runWithOverrides(command.run),
+            exitsWithCode(ExitCode.success),
+          );
+
+          verifyNever(
+            () => logger.chooseOne<DeploymentTrack>(
+              any(),
+              choices: any(named: 'choices'),
+              defaultValue: any(named: 'defaultValue'),
+              display: any(named: 'display'),
+            ),
+          );
+          verify(
+            () => logger.info(any(that: contains('Assets: 1 changed'))),
+          ).called(1);
+
+          // JSON mode dry-run includes asset_count and asset_bytes.
+          stubAssets(
+            releaseAssets: const {},
+            patchAssets: {'assets/a.png': Uint8List(1024)},
+          );
+          final captured = <String>[];
+          await expectLater(
+            captureStdout(
+              () => runScoped(
+                () => runWithOverrides(command.run),
+                values: {isJsonModeRef.overrideWith(() => true)},
+              ),
+              captured: captured,
+            ),
+            exitsWithCode(ExitCode.success),
+          );
+          final decoded = jsonDecode(captured.single) as Map<String, dynamic>;
+          final data = decoded['data'] as Map<String, dynamic>;
+          expect(data['asset_count'], equals(1));
+          expect(data['asset_bytes'], equals(1024));
+        },
+      );
+
+      test(
+        'dry-run cap hit prints exact bytes vs cap, --no-assets, and '
+        'contact@shorebird.dev and records build_history telemetry without '
+        'reading _track',
+        () async {
+          const overCapBytes = defaultMaxAssetBytes + 1;
+          stubRelease(releaseWithAssets(platform: ReleasePlatform.android));
+          when(() => argResults['dry-run']).thenReturn(true);
+          when(() => argResults['track']).thenReturn(null);
+          when(() => shorebirdEnv.canAcceptUserInput).thenReturn(true);
+          when(
+            () => patcher.updatedCreatePatchMetadata(any()),
+          ).thenAnswer(
+            (invocation) async =>
+                invocation.positionalArguments.single as CreatePatchMetadata,
+          );
+          stubAssets(
+            releaseAssets: const {},
+            patchAssets: {'assets/huge.bin': Uint8List(overCapBytes)},
+          );
+
+          await expectLater(
+            () => runWithOverrides(command.run),
+            throwsA(
+              isA<CommandError>()
+                  .having(
+                    (e) => e.message,
+                    'message',
+                    allOf(
+                      contains('$overCapBytes bytes'),
+                      contains('$defaultMaxAssetBytes bytes'),
+                    ),
+                  )
+                  .having(
+                    (e) => e.hint,
+                    'hint',
+                    allOf(
+                      contains('--no-assets'),
+                      contains('contact@shorebird.dev'),
+                    ),
+                  ),
+            ),
+          );
+
+          verifyNever(
+            () => logger.chooseOne<DeploymentTrack>(
+              any(),
+              choices: any(named: 'choices'),
+              defaultValue: any(named: 'defaultValue'),
+              display: any(named: 'display'),
+            ),
+          );
+          final request =
+              verify(
+                    () => codePushClient.createBuildRun(
+                      appId: appId,
+                      request: captureAny(named: 'request'),
+                    ),
+                  ).captured.single
+                  as CreateBuildRunRequest;
+          expect(request.outcome, equals(BuildRunOutcome.failed));
+          expect(
+            request.reason,
+            equals(BuildRunFailureReason.assetLimitExceeded),
+          );
+          expect(
+            request.metadata?['attempted_asset_bytes'],
+            equals(overCapBytes),
+          );
+        },
+      );
     });
   });
 

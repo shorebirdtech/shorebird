@@ -7,6 +7,7 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:path/path.dart' as p;
 import 'package:pub_semver/pub_semver.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
+import 'package:shorebird_cli/src/asset_patching/asset_patch_planner.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/code_signer.dart';
 import 'package:shorebird_cli/src/command_error.dart';
@@ -244,6 +245,7 @@ More info: ${linkPercentageUrl.toLink()}.
     required Map<String, dynamic> metadata,
     required Map<Arch, PatchArtifactBundle> artifacts,
     required DeploymentTrack track,
+    AssetPatchPlan? assetPlan,
     double? rolloutPercentage,
     RolloutSchedule? rolloutSchedule,
     String? linkKey,
@@ -257,6 +259,8 @@ More info: ${linkPercentageUrl.toLink()}.
       platform: releaseType.releasePlatform,
       track: track,
       patchArtifactBundles: artifacts,
+      assetPlan: assetPlan,
+      signAssetManifestHash: assetPlan == null ? null : signHash,
       rolloutPercentage: rolloutPercentage,
       rolloutSchedule: rolloutSchedule,
       linkKey: linkKey,
@@ -265,8 +269,16 @@ More info: ${linkPercentageUrl.toLink()}.
     );
   }
 
-  /// Whether to allow changes in assets (--allow-asset-diffs).
-  bool get allowAssetDiffs => argResults['allow-asset-diffs'] == true;
+  /// Whether changed `flutter_assets` are bundled into this patch. Set by
+  /// `shorebird patch` once the release's capabilities are known.
+  bool bundleAssets = false;
+
+  /// Whether to allow changes in assets (--allow-asset-diffs, --no-assets, or
+  /// when changed assets are bundled into the patch).
+  bool get allowAssetDiffs =>
+      bundleAssets ||
+      argResults['assets'] == false ||
+      argResults['allow-asset-diffs'] == true;
 
   /// Whether to allow changes in native code (--allow-native-diffs).
   bool get allowNativeDiffs => argResults['allow-native-diffs'] == true;

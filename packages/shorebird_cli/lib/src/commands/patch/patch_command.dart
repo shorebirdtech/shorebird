@@ -9,6 +9,8 @@ import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/artifact_builder/build_trace_session.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
+import 'package:shorebird_cli/src/asset_patching/asset_extractor.dart';
+import 'package:shorebird_cli/src/asset_patching/asset_patch_planner.dart';
 import 'package:shorebird_cli/src/build_flags.dart';
 import 'package:shorebird_cli/src/build_history.dart';
 import 'package:shorebird_cli/src/cache.dart';
@@ -131,6 +133,12 @@ To target the latest release (e.g. the release that was most recently updated) u
         'allow-asset-diffs',
         help: allowAssetDiffsHelpText,
         negatable: false,
+      )
+      ..addFlag(
+        'assets',
+        defaultsTo: true,
+        help: 'Include changed Flutter assets in the patch when supported.',
+        hide: true,
       )
       ..addFlag(
         'allow-build-flag-diffs',
@@ -357,6 +365,10 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
 
   /// Whether to allow changes in assets (--allow-asset-diffs).
   bool get allowAssetDiffs => results['allow-asset-diffs'] == true;
+
+  /// Whether to bundle changed Flutter assets when supported (--assets /
+  /// --no-assets).
+  bool get includeAssets => results['assets'] != false;
 
   /// Whether to patch despite build flags that differ from the release's
   /// (--allow-build-flag-diffs).
@@ -815,6 +827,9 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
   /// What the diff check found, once it has run.
   DiffStatus? _diffStatus;
 
+  /// Total unique changed asset bytes planned for this patch, if any.
+  int? _attemptedAssetBytes;
+
   /// [shorebirdEnv] with the Flutter of the release being patched, once it
   /// is known.
   ShorebirdEnv? _releaseShorebirdEnv;
@@ -824,6 +839,7 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
   Future<PublishedPatch> _recordPatchRun(Patcher patcher) {
     _inferredReleaseVersion = false;
     _diffStatus = null;
+    _attemptedAssetBytes = null;
     _releaseShorebirdEnv = null;
     final run = _buildRun =
         buildHistory.start(
@@ -1549,6 +1565,13 @@ Building patch with Flutter $flutterVersionString
           _buildRun?.failWith(BuildRunFailureReason.buildFailed),
     );
 
+    final shouldBundleAssets =
+        release.supportsAssets &&
+        includeAssets &&
+        addToPatchNumber == null &&
+        AssetExtractor.supportsReleaseType(patcher.releaseType);
+    patcher.bundleAssets = shouldBundleAssets;
+
     final diffStatus = await assertUnpatchableDiffs(
       releaseArtifact: releaseArtifact,
       releaseArchive: releaseArchive,
@@ -1556,6 +1579,25 @@ Building patch with Flutter $flutterVersionString
       patcher: patcher,
     );
     _diffStatus = diffStatus;
+    if (release.supportsAssets &&
+        addToPatchNumber != null &&
+        diffStatus.hasAssetChanges) {
+      _buildRun?.failWith(BuildRunFailureReason.assetDiffs);
+      throw CommandError(
+        message: 'Cannot add to patch $addToPatchNumber with asset changes.',
+        hint: 'Remove --$addToPatchArgName to publish a new patch instead.',
+      );
+    }
+
+    final assetPlan = shouldBundleAssets
+        ? await _planAssets(
+            patcher: patcher,
+            releaseArchive: releaseArchive,
+            patchArchive: patchArtifactFile,
+          )
+        : null;
+    if (assetPlan != null) _attemptedAssetBytes = assetPlan.totalBytes;
+
     final patchArtifactBundles = await blameFailureOn(
       _buildRun,
       BuildRunFailureReason.buildFailed,
@@ -1575,11 +1617,12 @@ Building patch with Flutter $flutterVersionString
     if (publishedUnderKey case final existing?) {
       final platform = patcher.releaseType.releasePlatform;
       final name = platform.displayName;
-      if (_isSameBuild(
-        patch: existing,
-        platform: platform,
-        bundles: patchArtifactBundles,
-      )) {
+      if (assetPlan == null &&
+          _isSameBuild(
+            patch: existing,
+            platform: platform,
+            bundles: patchArtifactBundles,
+          )) {
         logger.info('$name already published as patch ${existing.number}.');
         if (rolloutSchedule != null ||
             (rolloutPercentage ?? 100) != (existing.rolloutPercentage ?? 100)) {
@@ -1603,13 +1646,14 @@ Building patch with Flutter $flutterVersionString
       );
     }
 
-    _exitIfDryRun(patcher: patcher, release: release);
+    _exitIfDryRun(patcher: patcher, release: release, assetPlan: assetPlan);
 
     await logPatchSummary(
       app: app,
       releaseVersion: release.version,
       patcher: patcher,
       patchArtifactBundles: patchArtifactBundles,
+      assetPlan: assetPlan,
     );
 
     // Write the build-trace summary after all compile/link work has
@@ -1646,6 +1690,7 @@ Building patch with Flutter $flutterVersionString
               metadata: metadata.toJson(),
               track: track,
               artifacts: patchArtifactBundles,
+              assetPlan: assetPlan,
               rolloutPercentage: rolloutPercentage,
               rolloutSchedule: rolloutSchedule,
               linkKey: _link.key,
@@ -1887,9 +1932,51 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
     }
   }
 
-  void _exitIfDryRun({required Patcher patcher, required Release release}) {
+  Future<AssetPatchPlan?> _planAssets({
+    required Patcher patcher,
+    required File releaseArchive,
+    required File patchArchive,
+  }) async {
+    final releaseAssets = await assetExtractor.extractFlutterAssets(
+      archive: releaseArchive,
+      releaseType: patcher.releaseType,
+    );
+    final patchAssets = await assetExtractor.extractFlutterAssets(
+      archive: patchArchive,
+      releaseType: patcher.releaseType,
+    );
+    final plan = assetPatchPlanner.plan(
+      releaseAssets: releaseAssets,
+      patchAssets: patchAssets,
+    );
+    if (plan.poisonKeys.isNotEmpty) {
+      logger.warn(
+        'Skipping ${plan.poisonKeys.length} asset registry file(s) that '
+        'cannot be patched over the air: ${plan.poisonKeys.join(', ')}.',
+      );
+    }
+    return plan.entries.isEmpty ? null : plan;
+  }
+
+  void _exitIfDryRun({
+    required Patcher patcher,
+    required Release release,
+    AssetPatchPlan? assetPlan,
+  }) {
     final dryRun = results['dry-run'] == true;
     if (!dryRun) return;
+
+    if (assetPlan != null && assetPlan.exceedsMaxBytes) {
+      _buildRun?.failWith(BuildRunFailureReason.assetLimitExceeded);
+      throw CommandError(
+        message: formatAssetLimitExceededMessage(
+          totalBytes: assetPlan.totalBytes,
+          maxBytes: assetPlan.maxBytes,
+        ),
+        hint: assetLimitExceededHint,
+        exitCode: ExitCode.software,
+      );
+    }
 
     if (isJsonMode) {
       emitJsonSuccess({
@@ -1900,8 +1987,19 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
         'release_version': release.version,
         'link_percentage': patcher.linkPercentage,
         'add_to_patch': ?addToPatchNumber,
+        if (assetPlan != null) ...{
+          'asset_count': assetPlan.entries.length,
+          'asset_bytes': assetPlan.totalBytes,
+        },
       });
     } else {
+      if (assetPlan != null) {
+        logger.info(
+          'Assets: ${assetPlan.entries.length} changed '
+          '(${formatBytes(assetPlan.totalBytes)} / '
+          '${formatBytes(assetPlan.maxBytes)}).',
+        );
+      }
       logger
         ..info('No issues detected.')
         ..info('The server may enforce additional checks.');
@@ -1939,6 +2037,7 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
       // flag or when trace parsing failed; uploader sends
       // null-as-omitted.
       buildTraceSummary: buildTraceSession.summary?.toJson(),
+      attemptedAssetBytes: _attemptedAssetBytes,
     );
     return patcher.updatedCreatePatchMetadata(baseMetadata);
   }
@@ -2163,6 +2262,7 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
     required String releaseVersion,
     required Patcher patcher,
     required Map<Arch, PatchArtifactBundle> patchArtifactBundles,
+    AssetPatchPlan? assetPlan,
   }) async {
     final archMetadata = patchArtifactBundles.keys.map((arch) {
       final size = formatBytes(patchArtifactBundles[arch]!.size);
@@ -2186,11 +2286,16 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
     };
 
     final linkPercentage = patcher.linkPercentage;
+    final assetSummary = assetPlan == null
+        ? null
+        : '${assetPlan.entries.length} changed '
+              '(${formatBytes(assetPlan.totalBytes)})';
     final summary = [
       '''📱 App: ${lightCyan.wrap(app.displayName)} ${lightCyan.wrap('(${app.appId})')}''',
       if (flavor != null) '🍧 Flavor: ${lightCyan.wrap(flavor)}',
       '📦 Release Version: ${lightCyan.wrap(releaseVersion)}',
       '''🕹️  Platform: ${lightCyan.wrap(patcher.releaseType.releasePlatform.displayName)} ${lightCyan.wrap('[${archMetadata.join(', ')}]')}''',
+      if (assetSummary != null) '🖼️  Assets: ${lightCyan.wrap(assetSummary)}',
       '$trackSummary$rollout',
       if (linkPercentage != null &&
           linkPercentage < Patcher.linkPercentageWarningThreshold)

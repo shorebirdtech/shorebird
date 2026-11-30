@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:archive/archive_io.dart';
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:http/http.dart' as http;
 import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
@@ -9,6 +11,7 @@ import 'package:path/path.dart' as p;
 import 'package:platform/testing.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/api_error_exit.dart';
+import 'package:shorebird_cli/src/asset_patching/asset_patch_planner.dart';
 import 'package:shorebird_cli/src/auth/auth.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/deployment_track.dart';
@@ -225,6 +228,13 @@ void main() {
       registerFallbackValue(SymbolsCompression.gzip);
       registerFallbackValue(
         const ArtifactSigningRequest(mode: ReleaseSigningMode.unsigned),
+      );
+      registerFallbackValue(
+        const PatchAssetBlobUpload(
+          hash: 'a',
+          url: 'https://example.com',
+          uploadMethod: ArtifactUploadMethod.resumable,
+        ),
       );
     });
 
@@ -5184,6 +5194,271 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
 
           verifyNever(() => logger.success(any()));
         });
+
+        test(
+          'uploads and commits assets before promotePatch with signing',
+          () async {
+            final assetBytes = Uint8List.fromList(utf8.encode('hello-asset'));
+            final assetPlan = const AssetPatchPlanner().plan(
+              releaseAssets: const {},
+              patchAssets: {'assets/logo.txt': assetBytes},
+            );
+            final blob = assetPlan.blobs.single;
+            final upload = PatchAssetBlobUpload(
+              hash: blob.sha256,
+              url: 'https://storage.googleapis.com/upload/session-1',
+              uploadMethod: ArtifactUploadMethod.resumable,
+            );
+            const unknownUpload = PatchAssetBlobUpload(
+              hash: 'unknown-hash',
+              url: 'https://storage.googleapis.com/upload/session-unknown',
+              uploadMethod: ArtifactUploadMethod.resumable,
+            );
+            when(
+              () => codePushClient.createPatchAssetUploads(
+                appId: any(named: 'appId'),
+                patchId: any(named: 'patchId'),
+                blobs: any(named: 'blobs'),
+              ),
+            ).thenAnswer(
+              (_) async => CreatePatchAssetUploadsResponse(
+                uploads: [upload, unknownUpload],
+              ),
+            );
+            when(
+              () => codePushClient.uploadPatchAssetBlob(
+                upload: any(named: 'upload'),
+                path: any(named: 'path'),
+              ),
+            ).thenAnswer((_) async {});
+            when(
+              () => codePushClient.commitPatchAssets(
+                appId: any(named: 'appId'),
+                patchId: any(named: 'patchId'),
+                assets: any(named: 'assets'),
+                hashSignature: any(named: 'hashSignature'),
+              ),
+            ).thenAnswer(
+              (_) async => CommitPatchAssetManifestResponse(
+                hash: 'manifest-hash',
+                assetBytes: blob.size,
+              ),
+            );
+
+            final expectedCanonicalHash = crypto.sha256
+                .convert(
+                  utf8.encode(
+                    jsonEncode({
+                      'version': 1,
+                      'assets': {
+                        'assets/logo.txt': {
+                          'hash': blob.sha256,
+                          'size': blob.size,
+                          'encoding': 'whole',
+                        },
+                      },
+                    }),
+                  ),
+                )
+                .toString();
+
+            String? signedHash;
+            await runWithOverrides(
+              () => codePushClientWrapper.publishPatch(
+                appId: appId,
+                releaseId: releaseId,
+                platform: releasePlatform,
+                track: track,
+                patchArtifactBundles: patchArtifactBundles,
+                metadata: {'foo': 'bar'},
+                assetPlan: assetPlan,
+                signAssetManifestHash: (hash) async {
+                  signedHash = hash;
+                  return 'sig-$hash';
+                },
+              ),
+            );
+
+            expect(signedHash, equals(expectedCanonicalHash));
+            verifyInOrder([
+              () => codePushClient.createPatch(
+                appId: appId,
+                releaseId: releaseId,
+                metadata: {'foo': 'bar'},
+                platform: releasePlatform,
+              ),
+              () => codePushClient.createPatchArtifact(
+                appId: appId,
+                artifactPath: patchArtifactBundle.path,
+                patchId: patchId,
+                arch: arch.arch,
+                platform: releasePlatform,
+                hash: patchArtifactBundle.hash,
+              ),
+              () => codePushClient.createPatchAssetUploads(
+                appId: appId,
+                patchId: patchId,
+                blobs: [
+                  PatchAssetBlobUploadRequest(
+                    hash: blob.sha256,
+                    size: blob.size,
+                  ),
+                ],
+              ),
+              () => codePushClient.uploadPatchAssetBlob(
+                upload: upload,
+                path: any(named: 'path'),
+              ),
+              () => codePushClient.commitPatchAssets(
+                appId: appId,
+                patchId: patchId,
+                assets: {
+                  'assets/logo.txt': PatchAssetManifestEntry(
+                    hash: blob.sha256,
+                    size: blob.size,
+                    encoding: 'whole',
+                  ),
+                },
+                hashSignature: 'sig-$expectedCanonicalHash',
+              ),
+              () => codePushClient.getChannels(appId: appId),
+              () => codePushClient.promotePatch(
+                appId: appId,
+                patchId: patchId,
+                channelId: channel.id,
+                platforms: [releasePlatform],
+              ),
+            ]);
+          },
+        );
+
+        test(
+          'prints exact bytes vs cap, --no-assets, and contact@shorebird.dev '
+          'on 413 and does not promote',
+          () async {
+            final assetPlan = const AssetPatchPlanner().plan(
+              releaseAssets: const {},
+              patchAssets: {'assets/big.bin': Uint8List(64)},
+              maxBytes: 32,
+            );
+            when(
+              () => codePushClient.createPatchAssetUploads(
+                appId: any(named: 'appId'),
+                patchId: any(named: 'patchId'),
+                blobs: any(named: 'blobs'),
+              ),
+            ).thenThrow(
+              const CodePushException(
+                message: 'Asset limit exceeded',
+                statusCode: HttpStatus.requestEntityTooLarge,
+                response: ErrorResponse(
+                  code: patchAssetLimitExceededCode,
+                  message: 'Asset limit exceeded',
+                ),
+              ),
+            );
+
+            await expectLater(
+              () => runWithOverrides(
+                () => codePushClientWrapper.publishPatch(
+                  appId: appId,
+                  releaseId: releaseId,
+                  platform: releasePlatform,
+                  track: track,
+                  patchArtifactBundles: patchArtifactBundles,
+                  metadata: {'foo': 'bar'},
+                  assetPlan: assetPlan,
+                ),
+              ),
+              exitsWithCode(ExitCode.software),
+            );
+
+            verify(
+              () => progress.fail(
+                any(
+                  that: allOf(
+                    contains('64 bytes'),
+                    contains('32 bytes'),
+                  ),
+                ),
+              ),
+            ).called(1);
+            verify(
+              () => logger.info(
+                any(
+                  that: allOf(
+                    contains('--no-assets'),
+                    contains('contact@shorebird.dev'),
+                  ),
+                ),
+              ),
+            ).called(1);
+            verify(
+              () => logger.info('Error code: $patchAssetLimitExceededCode'),
+            ).called(1);
+            verifyNever(
+              () => codePushClient.promotePatch(
+                appId: any(named: 'appId'),
+                patchId: any(named: 'patchId'),
+                channelId: any(named: 'channelId'),
+                platforms: any(named: 'platforms'),
+              ),
+            );
+          },
+        );
+
+        test(
+          'handles non-413 CodePushException and generic errors during asset '
+          'upload',
+          () async {
+            final assetPlan = const AssetPatchPlanner().plan(
+              releaseAssets: const {},
+              patchAssets: {'assets/a.bin': Uint8List(4)},
+            );
+            when(
+              () => codePushClient.createPatchAssetUploads(
+                appId: any(named: 'appId'),
+                patchId: any(named: 'patchId'),
+                blobs: any(named: 'blobs'),
+              ),
+            ).thenThrow(
+              const CodePushException(
+                message: 'Server error',
+                statusCode: HttpStatus.internalServerError,
+              ),
+            );
+
+            await expectLater(
+              () => runWithOverrides(
+                () => codePushClientWrapper.uploadAndCommitPatchAssets(
+                  appId: appId,
+                  patchId: patchId,
+                  assetPlan: assetPlan,
+                ),
+              ),
+              exitsWithCode(ExitCode.software),
+            );
+
+            when(
+              () => codePushClient.createPatchAssetUploads(
+                appId: any(named: 'appId'),
+                patchId: any(named: 'patchId'),
+                blobs: any(named: 'blobs'),
+              ),
+            ).thenThrow(Exception('network down'));
+
+            await expectLater(
+              () => runWithOverrides(
+                () => codePushClientWrapper.uploadAndCommitPatchAssets(
+                  appId: appId,
+                  patchId: patchId,
+                  assetPlan: assetPlan,
+                ),
+              ),
+              exitsWithCode(ExitCode.software),
+            );
+          },
+        );
       });
     });
 
