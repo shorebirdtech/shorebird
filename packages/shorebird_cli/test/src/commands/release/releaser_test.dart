@@ -272,6 +272,50 @@ void main() {
         releaser.addSplitDebugInfoDefault(buildArgs);
         expect(buildArgs, equals(['--split-debug-info=my/symbols']));
       });
+
+      test(
+        'adds a temporary --split-debug-info when crash reporting is on',
+        () {
+          releaser.crashReportingEnabled = true;
+          final buildArgs = <String>[];
+          releaser.addSplitDebugInfoDefault(buildArgs);
+
+          final tempPath = splitDebugInfoDirectory(buildArgs);
+          expect(tempPath, isNotNull);
+          final tempDir = Directory(tempPath!);
+          addTearDown(() {
+            if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
+          });
+          expect(tempDir.existsSync(), isTrue);
+
+          final secondArgs = <String>[];
+          releaser.addSplitDebugInfoDefault(secondArgs);
+          expect(splitDebugInfoDirectory(secondArgs), equals(tempPath));
+        },
+      );
+
+      test(
+        'does not add a temporary --split-debug-info when '
+        'debugInfoFileNames is empty',
+        () {
+          releaser
+            ..crashReportingEnabled = true
+            ..testDebugInfoFileNames = null;
+          final buildArgs = <String>[];
+          releaser.addSplitDebugInfoDefault(buildArgs);
+          expect(buildArgs, isEmpty);
+        },
+      );
+
+      test(
+        'preserves user --split-debug-info when crash reporting is on',
+        () {
+          releaser.crashReportingEnabled = true;
+          final buildArgs = ['--split-debug-info=my/symbols'];
+          releaser.addSplitDebugInfoDefault(buildArgs);
+          expect(buildArgs, equals(['--split-debug-info=my/symbols']));
+        },
+      );
     });
 
     group('addObfuscationMapArgs', () {
@@ -1065,6 +1109,154 @@ void main() {
           ),
         );
       });
+
+      test(
+        'generates, uploads, and cleans up temporary debug info on default '
+        'builds',
+        () async {
+          setObfuscate(enabled: false);
+          late Directory tempDir;
+          late File tempSymbols;
+
+          await runWithOverrides(
+            () => releaser.runReleaseBuild((buildArgs, _) async {
+              final dirPath = splitDebugInfoDirectory(buildArgs);
+              expect(dirPath, isNotNull);
+              tempDir = Directory(dirPath!);
+              tempSymbols = File(p.join(dirPath, 'app.test-arm64.symbols'))
+                ..createSync(recursive: true)
+                ..writeAsStringSync('debug info');
+            }),
+          );
+
+          runWithOverrides(releaser.extractSymbolIndexes);
+          await runWithOverrides(
+            () => releaser.uploadSymbolArtifacts(
+              appId: appId,
+              releaseId: releaseId,
+            ),
+          );
+
+          verify(
+            () => symbolExtractor.writeIndex(
+              debugInfo: any(
+                named: 'debugInfo',
+                that: isA<File>().having(
+                  (f) => f.path,
+                  'path',
+                  tempSymbols.path,
+                ),
+              ),
+              output: any(
+                named: 'output',
+                that: isA<File>().having(
+                  (f) => f.path,
+                  'path',
+                  p.setExtension(tempSymbols.path, '.sbsymbols'),
+                ),
+              ),
+              image: SymbolImage.release,
+            ),
+          ).called(1);
+          verify(
+            () => codePushClientWrapper.createReleaseSymbols(
+              appId: appId,
+              releaseId: releaseId,
+              platform: ReleasePlatform.linux,
+              arch: 'aarch64',
+              format: SymbolsFormat.sbsymbols,
+              symbols: any(
+                named: 'symbols',
+                that: isA<File>().having(
+                  (f) => f.path,
+                  'path',
+                  p.setExtension(tempSymbols.path, '.sbsymbols'),
+                ),
+              ),
+            ),
+          ).called(1);
+          expect(tempDir.existsSync(), isFalse);
+        },
+      );
+
+      test('cleans up temporary debug info when upload fails', () async {
+        setObfuscate(enabled: false);
+        late Directory tempDir;
+
+        await runWithOverrides(
+          () => releaser.runReleaseBuild((buildArgs, _) async {
+            tempDir = Directory(splitDebugInfoDirectory(buildArgs)!);
+            File(p.join(tempDir.path, 'app.test-arm64.symbols'))
+              ..createSync(recursive: true)
+              ..writeAsStringSync('debug info');
+          }),
+        );
+        runWithOverrides(releaser.extractSymbolIndexes);
+
+        when(
+          () => codePushClientWrapper.createReleaseSymbols(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            platform: any(named: 'platform'),
+            arch: any(named: 'arch'),
+            format: any(named: 'format'),
+            symbols: any(named: 'symbols'),
+          ),
+        ).thenThrow(Exception('upload failed'));
+
+        await expectLater(
+          () => runWithOverrides(
+            () => releaser.uploadSymbolArtifacts(
+              appId: appId,
+              releaseId: releaseId,
+            ),
+          ),
+          throwsException,
+        );
+        expect(tempDir.existsSync(), isFalse);
+      });
+
+      test('cleans up temporary debug info when release build fails', () async {
+        setObfuscate(enabled: false);
+        late Directory tempDir;
+
+        await expectLater(
+          () => runWithOverrides(
+            () => releaser.runReleaseBuild((buildArgs, _) async {
+              tempDir = Directory(splitDebugInfoDirectory(buildArgs)!);
+              throw Exception('build failed');
+            }),
+          ),
+          throwsException,
+        );
+        expect(tempDir.existsSync(), isFalse);
+      });
+
+      test(
+        'does not delete user-provided --split-debug-info after upload',
+        () async {
+          setObfuscate(enabled: false);
+          final userDir = Directory(p.join(projectRoot.path, 'my', 'symbols'))
+            ..createSync(recursive: true);
+          when(
+            () => argResults.wasParsed('split-debug-info'),
+          ).thenReturn(true);
+          when(() => argResults['split-debug-info']).thenReturn('my/symbols');
+          File(p.join(userDir.path, 'app.test-arm64.symbols'))
+            ..createSync(recursive: true)
+            ..writeAsStringSync('debug info');
+
+          runWithOverrides(releaser.extractSymbolIndexes);
+          await runWithOverrides(
+            () => releaser.uploadSymbolArtifacts(
+              appId: appId,
+              releaseId: releaseId,
+            ),
+          );
+
+          expect(userDir.existsSync(), isTrue);
+        },
+      );
     });
 
     group('uploadSupplementArtifact', () {
