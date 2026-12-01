@@ -6,6 +6,16 @@ Users get a new CLI version through `shorebird upgrade`, which resets their
 checkout to the tip of the `stable` branch. A release is a tag, `v<version>`,
 on a release branch cut from `main`; `stable` is moved to the tag.
 
+The tagged commit isn't on `main`: `main` gets the release PR squashed, as a
+different commit, and the release branch is deleted, so only the tag reaches
+it. The next release branch is cut from `main`, so each release moves
+`stable` to a commit that doesn't descend from the previous one. Users don't
+notice (`shorebird upgrade` resets to `stable`), but a developer's local
+`stable` checkout ends up both ahead of and behind `origin/stable`: ahead by
+the old release's prepare and notes commits. The old tip is still reachable
+from its tag. If you have no local changes on `stable`, reset with
+`git fetch && git reset --hard origin/stable`, not `git pull`.
+
 A release runs as `release_cli.yaml` in `shorebirdtech/_build_engine`
 (described in its `release_skill/release-workflow.md`). A Flutter release
 (`release_flutter.yaml`) releases the CLI the same way, with a new Flutter
