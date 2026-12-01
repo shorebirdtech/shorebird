@@ -316,20 +316,22 @@ class CodePushClient {
     }
   }
 
-  /// Opens a Stripe billing portal session on the currently logged-in
+  /// Creates a Stripe billing portal session on the currently logged-in
   /// user's own Stripe customer and returns its URL. Stripe sends the
   /// person to [returnUrl] when they leave. With [paymentMethodUpdate], the
   /// portal opens straight on the payment method form.
-  Future<Uri> openBillingPortal({
+  Future<Uri> createBillingPortalSession({
     required Uri returnUrl,
     bool paymentMethodUpdate = false,
   }) async {
     final response = await _httpClient.post(
       Uri.parse('$_v1/users/me/billing/portal'),
       body: json.encode(
-        OpenBillingPortalRequest(
+        CreateBillingPortalSessionRequest(
           returnUrl: returnUrl,
-          flow: paymentMethodUpdate ? OpenBillingPortalRequest.flowValue : null,
+          flow: paymentMethodUpdate
+              ? CreateBillingPortalSessionRequest.flowValue
+              : null,
         ).toJson(),
       ),
     );
@@ -338,7 +340,7 @@ class CodePushClient {
       throw _parseErrorResponse(response.statusCode, response.body);
     }
 
-    return OpenBillingPortal200Response.fromJson(
+    return CreateBillingPortalSession200Response.fromJson(
       json.decode(response.body) as Map<String, dynamic>,
     ).url;
   }

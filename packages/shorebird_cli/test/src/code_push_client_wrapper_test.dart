@@ -465,19 +465,19 @@ void main() {
         });
       });
 
-      group('openBillingPortal', () {
+      group('createBillingPortalSession', () {
         test('returns the portal URL', () async {
           final returnUrl = Uri.parse('https://console.shorebird.dev/');
           final url = Uri.parse('https://billing.stripe.com/p/session/x');
           when(
-            () => codePushClient.openBillingPortal(
+            () => codePushClient.createBillingPortalSession(
               returnUrl: returnUrl,
               paymentMethodUpdate: true,
             ),
           ).thenAnswer((_) async => url);
           expect(
             await runWithOverrides(
-              () => codePushClientWrapper.openBillingPortal(
+              () => codePushClientWrapper.createBillingPortalSession(
                 returnUrl: returnUrl,
                 paymentMethodUpdate: true,
               ),

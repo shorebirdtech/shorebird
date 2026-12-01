@@ -208,15 +208,15 @@ class CodePushClientWrapper {
     );
   }
 
-  /// Opens a Stripe billing portal session for the current user and returns
+  /// Creates a Stripe billing portal session for the current user and returns
   /// its URL.
-  Future<Uri> openBillingPortal({
+  Future<Uri> createBillingPortalSession({
     required Uri returnUrl,
     bool paymentMethodUpdate = false,
   }) {
     return _withProgress(
-      'Opening billing portal',
-      () => codePushClient.openBillingPortal(
+      'Creating billing portal session',
+      () => codePushClient.createBillingPortalSession(
         returnUrl: returnUrl,
         paymentMethodUpdate: paymentMethodUpdate,
       ),

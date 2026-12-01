@@ -5937,7 +5937,7 @@ void main() {
       });
     });
 
-    group('openBillingPortal', () {
+    group('createBillingPortalSession', () {
       final returnUrl = Uri.parse('https://console.shorebird.dev/account/plan');
 
       setUp(() {
@@ -5954,7 +5954,7 @@ void main() {
       });
 
       test('returns the session URL', () async {
-        final url = await codePushClient.openBillingPortal(
+        final url = await codePushClient.createBillingPortalSession(
           returnUrl: returnUrl,
         );
         expect(url, Uri.parse('https://billing.stripe.com/p/session/x'));
@@ -5967,7 +5967,7 @@ void main() {
       });
 
       test('asks for the payment method form', () async {
-        await codePushClient.openBillingPortal(
+        await codePushClient.createBillingPortalSession(
           returnUrl: returnUrl,
           paymentMethodUpdate: true,
         );
@@ -5988,7 +5988,7 @@ void main() {
           ),
         );
         expect(
-          codePushClient.openBillingPortal(returnUrl: returnUrl),
+          codePushClient.createBillingPortalSession(returnUrl: returnUrl),
           throwsA(isA<CodePushException>()),
         );
       });

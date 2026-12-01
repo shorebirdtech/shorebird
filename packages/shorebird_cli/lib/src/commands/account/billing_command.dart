@@ -281,7 +281,7 @@ class AccountBillingPortalCommand extends ShorebirdCommand {
 
     late final Uri url;
     final openError = await guardApiCall(
-      () async => url = await codePushClientWrapper.openBillingPortal(
+      () async => url = await codePushClientWrapper.createBillingPortalSession(
         returnUrl: ShorebirdWebConsole.uri('account/plan'),
         paymentMethodUpdate: results[paymentMethodFlag] == true,
       ),

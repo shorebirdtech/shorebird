@@ -429,7 +429,7 @@ void main() {
       command = AccountBillingPortalCommand()..testArgResults = argResults;
       when(() => argResults['payment-method']).thenReturn(false);
       when(
-        () => codePushClientWrapper.openBillingPortal(
+        () => codePushClientWrapper.createBillingPortalSession(
           returnUrl: any(named: 'returnUrl'),
           paymentMethodUpdate: any(named: 'paymentMethodUpdate'),
         ),
@@ -453,7 +453,9 @@ void main() {
     test('opens the portal in the browser', () async {
       expect(await runWithOverrides(command.run), ExitCode.success.code);
       verify(
-        () => codePushClientWrapper.openBillingPortal(returnUrl: returnUrl),
+        () => codePushClientWrapper.createBillingPortalSession(
+          returnUrl: returnUrl,
+        ),
       ).called(1);
       verify(
         () => logger.info(
@@ -472,7 +474,7 @@ void main() {
       when(() => argResults['payment-method']).thenReturn(true);
       await runWithOverrides(command.run);
       verify(
-        () => codePushClientWrapper.openBillingPortal(
+        () => codePushClientWrapper.createBillingPortalSession(
           returnUrl: returnUrl,
           paymentMethodUpdate: true,
         ),
@@ -506,7 +508,7 @@ void main() {
 
     test('emits software_error when the portal cannot open', () async {
       when(
-        () => codePushClientWrapper.openBillingPortal(
+        () => codePushClientWrapper.createBillingPortalSession(
           returnUrl: any(named: 'returnUrl'),
           paymentMethodUpdate: any(named: 'paymentMethodUpdate'),
         ),
