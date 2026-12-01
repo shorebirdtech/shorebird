@@ -255,10 +255,10 @@ class AccountBillingPortalCommand extends ShorebirdCommand {
   @override
   String get description =>
       "Open Stripe's billing portal, where you change your payment method, "
-      'billing email and address, and tax IDs, and see your invoices.\n\n'
+      'billing email and address, and tax IDs.\n\n'
       'In a terminal it opens the portal in your browser. Otherwise (no '
-      'terminal, CI, or --json) it prints the link, which works for a few '
-      'minutes and signs whoever opens it in to your billing details, so '
+      'terminal, CI, or --json) it prints the link, which works only '
+      'briefly and signs whoever opens it in to your billing details, so '
       'only pass it to the account owner.\n\n'
       'Examples:\n'
       '  shorebird account billing portal\n'
