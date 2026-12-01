@@ -702,6 +702,15 @@ Engine • revision unknown (Flutter not installed yet)'''),
           () => commandRunner.run(['--verbose']),
         );
         expect(result, equals(ExitCode.success.code));
+        verify(() => logger.level = Level.verbose).called(1);
+      });
+
+      test('enables verbose logging under --json', () async {
+        final result = await runWithOverrides(
+          () => commandRunner.run(['--json', '--verbose']),
+        );
+        expect(result, equals(ExitCode.success.code));
+        verify(() => logger.level = Level.verbose).called(1);
       });
     });
 
@@ -1329,6 +1338,34 @@ Engine • revision unknown (Flutter not installed yet)'''),
         expect(json['status'], equals('success'));
         expect((json['data'] as Map)['said'], equals('hello'));
         expect(stderrOutput, contains('hello, human'));
+      });
+
+      test('routes verbose lines to stderr under --verbose', () async {
+        // A real logger, created where the runner first reads it, so this
+        // fails if that happens outside the redirect.
+        commandRunner.addCommand(_VerboseCommand());
+        final stderrOutput = <String>[];
+        final realStderr = stderr;
+        final result = await captureStdout(
+          () => IOOverrides.runZoned(
+            () => runWithOverrides(
+              () => runScoped(
+                () => commandRunner.run(['--json', '--verbose', 'verbose']),
+                values: {loggerRef.overrideWith(ShorebirdLogger.new)},
+              ),
+            ),
+            stderr: () => helpers.CapturingStdout(
+              baseStdOut: realStderr,
+              captured: stderrOutput,
+            ),
+          ),
+        );
+
+        expect(result, equals(ExitCode.success.code));
+        expect(stdoutOutput, hasLength(1));
+        final json = jsonDecode(stdoutOutput.single) as Map<String, dynamic>;
+        expect(json['status'], equals('success'));
+        expect(stderrOutput, containsAll(['an info line', 'a detail line']));
       });
 
       test('leaves stdout alone without --json', () async {
@@ -2250,6 +2287,23 @@ class _ChattyCommand extends ShorebirdCommand {
   Future<int> run() async {
     stdout.writeln('hello, human');
     if (isJsonMode) emitJsonSuccess({'said': 'hello'});
+    return ExitCode.success.code;
+  }
+}
+
+class _VerboseCommand extends ShorebirdCommand {
+  @override
+  String get name => 'verbose';
+
+  @override
+  String get description => 'Logs an info and a detail line';
+
+  @override
+  Future<int> run() async {
+    read(loggerRef)
+      ..info('an info line')
+      ..detail('a detail line');
+    if (isJsonMode) emitJsonSuccess({});
     return ExitCode.success.code;
   }
 }
