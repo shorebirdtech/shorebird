@@ -326,8 +326,8 @@ void main() {
         );
       });
 
-      test('swiftDescriptorChanged is breaking on added, removed, or modified '
-          '__swift5_* sections', () {
+      test('modified __swift5_* sections emit swiftDescriptorChanged while '
+          'added or removed ones emit sectionAdded/sectionRemoved', () {
         final oldBytes = MachOBuilder.buildThin(
           swiftSections: {
             '__TEXT,__swift5_types': Uint8List.fromList([1, 2, 3, 4]),
@@ -344,12 +344,21 @@ void main() {
         final result = differ.diffBytes(oldBytes, newBytes);
         expect(result.isSafe, isFalse);
         expect(
-          result.breakingDifferences
-              .where(
-                (d) => d.kind == MachODifferenceKind.swiftDescriptorChanged,
-              )
-              .length,
-          3,
+          result.breakingDifferences.map((d) => (d.kind, d.description)),
+          unorderedEquals([
+            (
+              MachODifferenceKind.sectionAdded,
+              'Section added: __TEXT,__swift5_fieldmd',
+            ),
+            (
+              MachODifferenceKind.sectionRemoved,
+              'Section removed: __TEXT,__swift5_proto',
+            ),
+            (
+              MachODifferenceKind.swiftDescriptorChanged,
+              'Swift descriptor section changed: __TEXT,__swift5_types',
+            ),
+          ]),
         );
       });
 
@@ -588,6 +597,7 @@ void main() {
         );
         expect(diff.codeDiff!.oldRegion, hasLength(1));
         expect(diff.codeDiff!.newRegion, hasLength(1));
+        expect(diff.codeDiff!.isDataOffsetOnly, isFalse);
         expect(result.describe(), contains('- 0x0000'));
         expect(result.describe(), contains('+ 0x0000'));
       });
@@ -738,6 +748,231 @@ void main() {
         expect(fullDesc, contains('S:hello'));
         expect(fullDesc, isNot(contains('changed functions not detailed')));
       });
+
+      group('MachOCodeDiff.isDataOffsetOnly', () {
+        test('is true when every differing pair only changes a resolved '
+            'section+0x offset', () {
+          const offsetOnlyDiff = MachOCodeDiff(
+            oldRegion: [
+              MachOCanonicalInstruction(
+                address: 0x0,
+                tokens: 'adrp,x8,__DATA,__data+0x0,',
+              ),
+              MachOCanonicalInstruction(
+                address: 0x4,
+                tokens: 'insn,0xd503201f,',
+              ),
+              MachOCanonicalInstruction(
+                address: 0x8,
+                tokens: 'add,x8,x8,__TEXT,__const+0x4,',
+              ),
+              MachOCanonicalInstruction(
+                address: 0xc,
+                tokens: 'insn,0xf940012a,x9,__DATA,__data+0x8',
+              ),
+            ],
+            newRegion: [
+              MachOCanonicalInstruction(
+                address: 0x0,
+                tokens: 'adrp,x8,__DATA,__data+0x1000,',
+              ),
+              MachOCanonicalInstruction(
+                address: 0x4,
+                tokens: 'insn,0xd503201f,',
+              ),
+              MachOCanonicalInstruction(
+                address: 0x8,
+                tokens: 'add,x8,x8,__TEXT,__const+0x14,',
+              ),
+              MachOCanonicalInstruction(
+                address: 0xc,
+                tokens: 'insn,0xf940012a,x9,__DATA,__data+0x10',
+              ),
+            ],
+          );
+
+          expect(offsetOnlyDiff.isDataOffsetOnly, isTrue);
+        });
+
+        test('is false for empty, resized, length-mismatched, or identical '
+            'regions', () {
+          const emptyDiff = MachOCodeDiff();
+          expect(emptyDiff.isDataOffsetOnly, isFalse);
+
+          const resizedDiff = MachOCodeDiff(
+            oldRegion: [
+              MachOCanonicalInstruction(
+                address: 0x0,
+                tokens: 'add,x8,x8,__TEXT,__const+0x4,',
+              ),
+            ],
+            newRegion: [
+              MachOCanonicalInstruction(
+                address: 0x0,
+                tokens: 'add,x8,x8,__TEXT,__const+0x8,',
+              ),
+            ],
+            sizeChange: 'size 8 -> 12 bytes',
+          );
+          expect(resizedDiff.isDataOffsetOnly, isFalse);
+
+          const lengthMismatchDiff = MachOCodeDiff(
+            oldRegion: [
+              MachOCanonicalInstruction(
+                address: 0x0,
+                tokens: 'add,x8,x8,__TEXT,__const+0x4,',
+              ),
+            ],
+            newRegion: [
+              MachOCanonicalInstruction(
+                address: 0x0,
+                tokens: 'add,x8,x8,__TEXT,__const+0x8,',
+              ),
+              MachOCanonicalInstruction(
+                address: 0x4,
+                tokens: 'insn,0xd503201f,',
+              ),
+            ],
+          );
+          expect(lengthMismatchDiff.isDataOffsetOnly, isFalse);
+
+          const identicalDiff = MachOCodeDiff(
+            oldRegion: [
+              MachOCanonicalInstruction(
+                address: 0x0,
+                tokens: 'add,x8,x8,__TEXT,__const+0x4,',
+              ),
+            ],
+            newRegion: [
+              MachOCanonicalInstruction(
+                address: 0x0,
+                tokens: 'add,x8,x8,__TEXT,__const+0x4,',
+              ),
+            ],
+          );
+          expect(identicalDiff.isDataOffsetOnly, isFalse);
+        });
+
+        test('is false for opcode, operand, section, constant-immediate, '
+            'branch, or string-literal edits', () {
+          const cases = <String, MachOCodeDiff>{
+            'constant immediate': MachOCodeDiff(
+              oldRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'insn,0x52800020,',
+                ),
+              ],
+              newRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'insn,0x52800040,',
+                ),
+              ],
+            ),
+            'opcode change': MachOCodeDiff(
+              oldRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'insn,0xf940012a,x9,__DATA,__data+0x8,',
+                ),
+              ],
+              newRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'insn,0xf900012a,x9,__DATA,__data+0x10,',
+                ),
+              ],
+            ),
+            'register operand change': MachOCodeDiff(
+              oldRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'add,x8,x8,__TEXT,__const+0x4,',
+                ),
+              ],
+              newRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'add,x9,x8,__TEXT,__const+0x14,',
+                ),
+              ],
+            ),
+            'different section': MachOCodeDiff(
+              oldRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'add,x8,x8,__DATA,__const+0x4,',
+                ),
+              ],
+              newRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'add,x8,x8,__DATA,__data+0x4,',
+                ),
+              ],
+            ),
+            'branch offset': MachOCodeDiff(
+              oldRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'bl,+0x8,',
+                ),
+              ],
+              newRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'bl,+0x10,',
+                ),
+              ],
+            ),
+            'string literal': MachOCodeDiff(
+              oldRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'add,x8,x8,S:__DATA,__const+0x4,',
+                ),
+              ],
+              newRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'add,x8,x8,S:__DATA,__const+0x8,',
+                ),
+              ],
+            ),
+            'mixed offset and immediate': MachOCodeDiff(
+              oldRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'add,x8,x8,__TEXT,__const+0x4,',
+                ),
+                MachOCanonicalInstruction(
+                  address: 0x4,
+                  tokens: 'insn,0x52800020,',
+                ),
+              ],
+              newRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'add,x8,x8,__TEXT,__const+0x14,',
+                ),
+                MachOCanonicalInstruction(
+                  address: 0x4,
+                  tokens: 'insn,0x52800040,',
+                ),
+              ],
+            ),
+          };
+
+          for (final entry in cases.entries) {
+            expect(
+              entry.value.isDataOffsetOnly,
+              isFalse,
+              reason: entry.key,
+            );
+          }
+        });
+      });
     });
 
     group('data layout', () {
@@ -789,10 +1024,9 @@ void main() {
           build(shift: 0x10, globalOffset: 0x10),
         );
         expect(result.isSafe, isFalse);
-        expect(
-          result.breakingDifferences.map((d) => d.kind),
-          contains(MachODifferenceKind.functionCodeChanged),
-        );
+        final diff = result.breakingDifferences.single;
+        expect(diff.kind, MachODifferenceKind.functionCodeChanged);
+        expect(diff.codeDiff!.isDataOffsetOnly, isTrue);
       });
     });
 
