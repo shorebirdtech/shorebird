@@ -218,7 +218,8 @@ void main() {
       verify(
         () => logger.warn(
           'Patches have stopped: the account reached its install limit. '
-          'Raise your overage limit at https://console.shorebird.dev.',
+          'Raise your overage spend cap: run '
+          'shorebird account billing update --spend-cap <dollars>.',
         ),
       ).called(1);
     });

@@ -386,6 +386,108 @@ void main() {
         });
       });
 
+      group('getPlan', () {
+        test('exits with code 70 when getting the plan fails', () async {
+          const error = 'something went wrong';
+          when(() => codePushClient.getPlan()).thenThrow(error);
+          await expectLater(
+            () async => runWithOverrides(codePushClientWrapper.getPlan),
+            exitsWithCode(ExitCode.software),
+          );
+          verify(() => progress.fail(error)).called(1);
+        });
+
+        test('returns the plan on success', () async {
+          final plan = Plan(
+            name: 'Pro',
+            currency: 'usd',
+            basePrice: 2000,
+            baseInstallCount: 50000,
+            patchInstallCredit: 0,
+            patchOverageLimit: null,
+            pricePerOverageInstall: null,
+            currentPeriodStart: DateTime.utc(2026, 12),
+            currentPeriodEnd: DateTime.utc(2027),
+            cancelAtPeriodEnd: false,
+            isTiered: false,
+            isTrial: false,
+            baseStanding: 'paid',
+            overageStanding: 'paid',
+            overageState: 'capped',
+            overageBlockedBy: null,
+            overagePeriodStart: null,
+            overagePeriodEnd: null,
+            features: const [],
+            level: 'pro',
+            minimumReleasesKept: null,
+            maxTeamSize: null,
+            availableRoles: const [Role.owner],
+            billingInterval: 'month',
+            billingIntervalCount: 1,
+            subscriberSince: null,
+            appOverageCentsPerApp: 2000,
+            patchOverageEnabled: true,
+            appOverageEnabled: false,
+            overageSpendCapCents: 50000,
+          );
+          when(() => codePushClient.getPlan()).thenAnswer((_) async => plan);
+          expect(
+            await runWithOverrides(codePushClientWrapper.getPlan),
+            equals(plan),
+          );
+          verify(() => progress.complete()).called(1);
+        });
+      });
+
+      group('updateOverageSettings', () {
+        test('passes the settings through', () async {
+          when(
+            () => codePushClient.updateOverageSettings(
+              patchOverageEnabled: any(named: 'patchOverageEnabled'),
+              appOverageEnabled: any(named: 'appOverageEnabled'),
+              overageSpendCapCents: any(named: 'overageSpendCapCents'),
+              removeOverageSpendCap: any(named: 'removeOverageSpendCap'),
+            ),
+          ).thenAnswer((_) async {});
+          await runWithOverrides(
+            () => codePushClientWrapper.updateOverageSettings(
+              appOverageEnabled: true,
+              removeOverageSpendCap: true,
+            ),
+          );
+          verify(
+            () => codePushClient.updateOverageSettings(
+              appOverageEnabled: true,
+              removeOverageSpendCap: true,
+            ),
+          ).called(1);
+          verify(() => progress.complete()).called(1);
+        });
+      });
+
+      group('openBillingPortal', () {
+        test('returns the portal URL', () async {
+          final returnUrl = Uri.parse('https://console.shorebird.dev/');
+          final url = Uri.parse('https://billing.stripe.com/p/session/x');
+          when(
+            () => codePushClient.openBillingPortal(
+              returnUrl: returnUrl,
+              paymentMethodUpdate: true,
+            ),
+          ).thenAnswer((_) async => url);
+          expect(
+            await runWithOverrides(
+              () => codePushClientWrapper.openBillingPortal(
+                returnUrl: returnUrl,
+                paymentMethodUpdate: true,
+              ),
+            ),
+            equals(url),
+          );
+          verify(() => progress.complete()).called(1);
+        });
+      });
+
       group('getPlanLevel', () {
         test('exits with code 70 when getting the plan fails', () async {
           const error = 'something went wrong';

@@ -183,6 +183,46 @@ class CodePushClientWrapper {
     return _withProgress('Fetching plan', codePushClient.getPlanLevel);
   }
 
+  /// Fetches the plan the current user's own account is on, with its
+  /// overage settings.
+  Future<Plan> getPlan() {
+    return _withProgress('Fetching plan', codePushClient.getPlan);
+  }
+
+  /// Changes the overage settings on the billing account the current user
+  /// owns. A null argument leaves that setting unchanged.
+  Future<void> updateOverageSettings({
+    bool? patchOverageEnabled,
+    bool? appOverageEnabled,
+    int? overageSpendCapCents,
+    bool removeOverageSpendCap = false,
+  }) {
+    return _withProgress(
+      'Updating billing settings',
+      () => codePushClient.updateOverageSettings(
+        patchOverageEnabled: patchOverageEnabled,
+        appOverageEnabled: appOverageEnabled,
+        overageSpendCapCents: overageSpendCapCents,
+        removeOverageSpendCap: removeOverageSpendCap,
+      ),
+    );
+  }
+
+  /// Opens a Stripe billing portal session for the current user and returns
+  /// its URL.
+  Future<Uri> openBillingPortal({
+    required Uri returnUrl,
+    bool paymentMethodUpdate = false,
+  }) {
+    return _withProgress(
+      'Opening billing portal',
+      () => codePushClient.openBillingPortal(
+        returnUrl: returnUrl,
+        paymentMethodUpdate: paymentMethodUpdate,
+      ),
+    );
+  }
+
   /// Sets the current user's display name to [displayName].
   Future<void> updateCurrentUser({required String displayName}) {
     return _withProgress(

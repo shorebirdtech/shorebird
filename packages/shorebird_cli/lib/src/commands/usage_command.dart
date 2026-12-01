@@ -103,7 +103,8 @@ class UsageCommand extends ShorebirdCommand
     _printPosition(
       usage.position,
       nextStep: billsOverage
-          ? 'Raise your overage limit at ${ShorebirdWebConsole.baseUri}.'
+          ? 'Raise your overage spend cap: run '
+                'shorebird account billing update --spend-cap <dollars>.'
           : 'Upgrade your plan at ${ShorebirdWebConsole.baseUri}.',
     );
 

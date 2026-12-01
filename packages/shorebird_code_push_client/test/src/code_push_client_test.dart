@@ -5781,6 +5781,174 @@ void main() {
       });
     }
 
+    group('getPlan', () {
+      test('throws when the request fails', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            const Stream.empty(),
+            HttpStatus.failedDependency,
+          ),
+        );
+        expect(codePushClient.getPlan(), throwsA(isA<CodePushException>()));
+      });
+
+      test('returns the plan', () async {
+        final plan = Plan(
+          name: 'Pro',
+          currency: 'usd',
+          basePrice: 2000,
+          baseInstallCount: 50000,
+          patchInstallCredit: 0,
+          patchOverageLimit: null,
+          pricePerOverageInstall: null,
+          currentPeriodStart: DateTime.utc(2026, 12),
+          currentPeriodEnd: DateTime.utc(2027),
+          cancelAtPeriodEnd: false,
+          isTiered: false,
+          isTrial: false,
+          baseStanding: 'paid',
+          overageStanding: 'paid',
+          overageState: 'capped',
+          overageBlockedBy: null,
+          overagePeriodStart: null,
+          overagePeriodEnd: null,
+          features: const [],
+          level: 'pro',
+          minimumReleasesKept: null,
+          maxTeamSize: null,
+          availableRoles: const [Role.owner],
+          billingInterval: 'month',
+          billingIntervalCount: 1,
+          subscriberSince: null,
+          appOverageCentsPerApp: 2000,
+          patchOverageEnabled: true,
+          appOverageEnabled: false,
+          overageSpendCapCents: 50000,
+        );
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            Stream.value(utf8.encode(json.encode(plan.toJson()))),
+            HttpStatus.ok,
+          ),
+        );
+        expect(await codePushClient.getPlan(), equals(plan));
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.BaseRequest;
+        expect(request.method, equals('GET'));
+        expect(request.url, equals(v1('plan')));
+      });
+    });
+
+    group('updateOverageSettings', () {
+      setUp(() {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async =>
+              http.StreamedResponse(const Stream.empty(), HttpStatus.noContent),
+        );
+      });
+
+      test('sends only the settings given', () async {
+        await codePushClient.updateOverageSettings(
+          patchOverageEnabled: true,
+          overageSpendCapCents: 50000,
+        );
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(request.method, equals('PATCH'));
+        expect(request.url, equals(v1('users/me')));
+        expect(json.decode(request.body), {
+          'patch_overage_enabled': true,
+          'overage_spend_cap_cents': 50000,
+        });
+      });
+
+      test('removes the spend cap', () async {
+        await codePushClient.updateOverageSettings(
+          appOverageEnabled: false,
+          removeOverageSpendCap: true,
+        );
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(json.decode(request.body), {
+          'app_overage_enabled': false,
+          'remove_overage_spend_cap': true,
+        });
+      });
+
+      test('throws when the request fails', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            Stream.value(utf8.encode(json.encode(errorResponse.toJson()))),
+            HttpStatus.forbidden,
+          ),
+        );
+        expect(
+          codePushClient.updateOverageSettings(patchOverageEnabled: true),
+          throwsA(isA<CodePushException>()),
+        );
+      });
+    });
+
+    group('openBillingPortal', () {
+      final returnUrl = Uri.parse('https://console.shorebird.dev/account/plan');
+
+      setUp(() {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            Stream.value(
+              utf8.encode(
+                json.encode({'url': 'https://billing.stripe.com/p/session/x'}),
+              ),
+            ),
+            HttpStatus.ok,
+          ),
+        );
+      });
+
+      test('returns the session URL', () async {
+        final url = await codePushClient.openBillingPortal(
+          returnUrl: returnUrl,
+        );
+        expect(url, Uri.parse('https://billing.stripe.com/p/session/x'));
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(request.method, equals('POST'));
+        expect(request.url, equals(v1('users/me/billing/portal')));
+        expect(json.decode(request.body), {'return_url': '$returnUrl'});
+      });
+
+      test('asks for the payment method form', () async {
+        await codePushClient.openBillingPortal(
+          returnUrl: returnUrl,
+          paymentMethodUpdate: true,
+        );
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(json.decode(request.body), {
+          'return_url': '$returnUrl',
+          'flow': 'payment_method_update',
+        });
+      });
+
+      test('throws when the request fails', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            Stream.value(utf8.encode(json.encode(errorResponse.toJson()))),
+            HttpStatus.conflict,
+          ),
+        );
+        expect(
+          codePushClient.openBillingPortal(returnUrl: returnUrl),
+          throwsA(isA<CodePushException>()),
+        );
+      });
+    });
+
     group('getPlanLevel', () {
       group('when request fails', () {
         setUp(() {
