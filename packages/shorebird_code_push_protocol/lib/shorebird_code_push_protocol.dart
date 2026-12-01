@@ -78,6 +78,8 @@ export 'package:shorebird_code_push_protocol/src/messages/get_signing_key_respon
 export 'package:shorebird_code_push_protocol/src/messages/get_unique_users/get_unique_users_response.dart';
 export 'package:shorebird_code_push_protocol/src/messages/get_usage/get_usage_response.dart';
 export 'package:shorebird_code_push_protocol/src/messages/get_version_distribution/get_version_distribution_response.dart';
+export 'package:shorebird_code_push_protocol/src/messages/open_billing_portal/open_billing_portal200_response.dart';
+export 'package:shorebird_code_push_protocol/src/messages/open_billing_portal/open_billing_portal_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/patch_asset_blob_upload_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/patch_check/patch_check_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/patch_check/patch_check_response.dart';
