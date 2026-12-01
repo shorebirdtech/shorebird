@@ -54,6 +54,10 @@ CreatePatchMetadata _$CreatePatchMetadataFromJson(
         'build_trace_summary',
         (v) => v as Map<String, dynamic>?,
       ),
+      attemptedAssetBytes: $checkedConvert(
+        'attempted_asset_bytes',
+        (v) => (v as num?)?.toInt(),
+      ),
     );
     return val;
   },
@@ -69,6 +73,7 @@ CreatePatchMetadata _$CreatePatchMetadataFromJson(
     'linkPercentage': 'link_percentage',
     'linkMetadata': 'link_metadata',
     'buildTraceSummary': 'build_trace_summary',
+    'attemptedAssetBytes': 'attempted_asset_bytes',
   },
 );
 
@@ -87,4 +92,5 @@ Map<String, dynamic> _$CreatePatchMetadataToJson(
   'used_default_track': instance.usedDefaultTrack,
   'environment': instance.environment.toJson(),
   'build_trace_summary': instance.buildTraceSummary,
+  'attempted_asset_bytes': instance.attemptedAssetBytes,
 };
