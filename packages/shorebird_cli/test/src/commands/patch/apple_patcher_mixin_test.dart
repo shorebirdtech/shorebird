@@ -690,6 +690,7 @@ void main() {
             archiveDiffer: any(named: 'archiveDiffer'),
             allowAssetChanges: any(named: 'allowAssetChanges'),
             allowNativeChanges: any(named: 'allowNativeChanges'),
+            warnOnlyOnLayoutNoise: any(named: 'warnOnlyOnLayoutNoise'),
           ),
         ).thenAnswer(
           (_) async => const DiffStatus(
@@ -713,10 +714,69 @@ void main() {
         );
 
         expect(status.hasNativeChanges, isFalse);
+        final warnOnly = verify(
+          () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+            localArchive: any(named: 'localArchive'),
+            releaseArchive: any(named: 'releaseArchive'),
+            archiveDiffer: any(named: 'archiveDiffer'),
+            allowAssetChanges: any(named: 'allowAssetChanges'),
+            allowNativeChanges: any(named: 'allowNativeChanges'),
+            warnOnlyOnLayoutNoise: captureAny(named: 'warnOnlyOnLayoutNoise'),
+          ),
+        ).captured.single;
+        expect(warnOnly, isFalse);
         verify(
           () => logger.info(
             'Your ios/Podfile.lock changed from the release, but all '
             'compiled native binaries are identical.',
+          ),
+        ).called(1);
+        verifyNever(() => logger.warn(any()));
+      },
+    );
+
+    test(
+      'passes warnOnlyOnLayoutNoise: true when Podfile.lock matches',
+      () async {
+        when(
+          () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+            localArchive: any(named: 'localArchive'),
+            releaseArchive: any(named: 'releaseArchive'),
+            archiveDiffer: any(named: 'archiveDiffer'),
+            allowAssetChanges: any(named: 'allowAssetChanges'),
+            allowNativeChanges: any(named: 'allowNativeChanges'),
+            warnOnlyOnLayoutNoise: any(named: 'warnOnlyOnLayoutNoise'),
+          ),
+        ).thenAnswer(
+          (_) async => const DiffStatus(
+            hasAssetChanges: false,
+            hasNativeChanges: true,
+          ),
+        );
+
+        final patcher = _TestApplePatcher(
+          argParser: argParser,
+          argResults: argResults,
+          localPodfileLockHash: 'release-lock',
+        );
+
+        final status = await runWithOverrides(
+          () => patcher.assertUnpatchableDiffs(
+            releaseArtifact: releaseArtifact(),
+            releaseArchive: File('release.zip'),
+            patchArchive: File('patch.zip'),
+          ),
+        );
+
+        expect(status.hasNativeChanges, isTrue);
+        verify(
+          () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+            localArchive: any(named: 'localArchive'),
+            releaseArchive: any(named: 'releaseArchive'),
+            archiveDiffer: any(named: 'archiveDiffer'),
+            allowAssetChanges: any(named: 'allowAssetChanges'),
+            allowNativeChanges: any(named: 'allowNativeChanges'),
+            warnOnlyOnLayoutNoise: true,
           ),
         ).called(1);
         verifyNever(() => logger.warn(any()));
@@ -733,6 +793,7 @@ void main() {
             archiveDiffer: any(named: 'archiveDiffer'),
             allowAssetChanges: any(named: 'allowAssetChanges'),
             allowNativeChanges: any(named: 'allowNativeChanges'),
+            warnOnlyOnLayoutNoise: any(named: 'warnOnlyOnLayoutNoise'),
           ),
         ).thenAnswer(
           (_) async => const DiffStatus(

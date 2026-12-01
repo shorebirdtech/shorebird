@@ -63,6 +63,7 @@ class IosFrameworkPatcher extends Patcher
     archiveDiffer: const AppleArchiveDiffer(),
     allowAssetChanges: allowAssetDiffs,
     allowNativeChanges: allowNativeDiffs,
+    warnOnlyOnLayoutNoise: true,
   );
 
   @override

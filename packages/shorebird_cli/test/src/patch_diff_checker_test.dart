@@ -1,4 +1,4 @@
-// cspell:words libnative Ljava LGreeter methname objc posthog
+// cspell:words adrp libnative Ljava LGreeter methname movz objc posthog
 import 'dart:io';
 
 import 'package:dex/dex.dart';
@@ -770,6 +770,232 @@ Remove these lines before your next release'''),
             ),
           ).called(1);
           verifyNever(() => logger.warn(any()));
+        });
+
+        group('when warnOnlyOnLayoutNoise is true', () {
+          const runnerPath = 'Products/Applications/Runner.app/Runner';
+
+          AppleFileSetDiff appleDiffWith(
+            List<MachODifference> differences, {
+            List<DependencyVersionChange> frameworkVersionChanges = const [],
+            Set<String> addedPaths = const {},
+            Set<String> changedPaths = const {runnerPath},
+          }) => AppleFileSetDiff(
+            addedPaths: addedPaths,
+            removedPaths: const {},
+            changedPaths: changedPaths,
+            machODiffResults: {
+              runnerPath: MachODiffResult(differences: differences),
+            },
+            frameworkVersionChanges: frameworkVersionChanges,
+          );
+
+          Future<DiffStatus> runCheck(
+            AppleFileSetDiff diff, {
+            bool canPrompt = false,
+            bool warnOnlyOnLayoutNoise = true,
+          }) {
+            when(() => shorebirdEnv.canAcceptUserInput).thenReturn(canPrompt);
+            when(
+              () => archiveDiffer.changedFiles(any(), any()),
+            ).thenAnswer((_) async => diff);
+            when(() => archiveDiffer.nativeFileSetDiff(any())).thenReturn(diff);
+            return runWithOverrides(
+              () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+                localArchive: localArtifact,
+                releaseArchive: releaseArtifact,
+                archiveDiffer: archiveDiffer,
+                allowAssetChanges: false,
+                allowNativeChanges: false,
+                warnOnlyOnLayoutNoise: warnOnlyOnLayoutNoise,
+              ),
+            );
+          }
+
+          test(
+            'warns and continues in CI on dataChanged, swiftDescriptorChanged, '
+            'and data-offset-only functionCodeChanged',
+            () async {
+              final status = await runCheck(
+                appleDiffWith(const [
+                  MachODifference(
+                    kind: MachODifferenceKind.dataChanged,
+                    description: 'Data section payload changed: __DATA,__const',
+                  ),
+                  MachODifference(
+                    kind: MachODifferenceKind.swiftDescriptorChanged,
+                    description:
+                        'Swift descriptor section changed: '
+                        '__TEXT,__swift5_types',
+                  ),
+                  MachODifference(
+                    kind: MachODifferenceKind.functionCodeChanged,
+                    description: 'Function code changed in _foo',
+                    codeDiff: MachOCodeDiff(
+                      oldRegion: [
+                        MachOCanonicalInstruction(
+                          address: 0,
+                          tokens: 'adrp,x0,__DATA,__const+0x10,',
+                        ),
+                      ],
+                      newRegion: [
+                        MachOCanonicalInstruction(
+                          address: 0,
+                          tokens: 'adrp,x0,__DATA,__const+0x20,',
+                        ),
+                      ],
+                    ),
+                  ),
+                ]),
+              );
+
+              expect(status.hasNativeChanges, isTrue);
+              verify(
+                () => logger.warn(
+                  'Your app contains native changes, which cannot be applied '
+                  'with a patch.',
+                ),
+              ).called(1);
+              verifyNever(() => logger.err(any()));
+              verifyNever(
+                () => logger.confirm(any(), hint: any(named: 'hint')),
+              );
+            },
+          );
+
+          test('still prompts interactively on layout-noise diffs', () async {
+            await runCheck(
+              appleDiffWith(const [
+                MachODifference(
+                  kind: MachODifferenceKind.dataChanged,
+                  description: 'Data section payload changed: __DATA,__const',
+                ),
+              ]),
+              canPrompt: true,
+            );
+
+            verify(
+              () =>
+                  logger.confirm('Continue anyway?', hint: any(named: 'hint')),
+            ).called(1);
+          });
+
+          test(
+            'blocks in CI on added/removed __swift5_* sections, real code '
+            'edits, framework version bumps, or missing Mach-O results',
+            () async {
+              final blockingDiffs = [
+                appleDiffWith(const [
+                  MachODifference(
+                    kind: MachODifferenceKind.sectionAdded,
+                    description: 'Section added: __TEXT,__swift5_types',
+                  ),
+                ]),
+                appleDiffWith(const [
+                  MachODifference(
+                    kind: MachODifferenceKind.sectionRemoved,
+                    description: 'Section removed: __TEXT,__swift5_types',
+                  ),
+                ]),
+                appleDiffWith(const [
+                  MachODifference(
+                    kind: MachODifferenceKind.functionCodeChanged,
+                    description: 'Function code changed in _foo',
+                    codeDiff: MachOCodeDiff(
+                      oldRegion: [
+                        MachOCanonicalInstruction(
+                          address: 0,
+                          tokens: 'movz,x0,#0x1,',
+                        ),
+                      ],
+                      newRegion: [
+                        MachOCanonicalInstruction(
+                          address: 0,
+                          tokens: 'movz,x0,#0x2,',
+                        ),
+                      ],
+                    ),
+                  ),
+                ]),
+                appleDiffWith(
+                  const [
+                    MachODifference(
+                      kind: MachODifferenceKind.dataChanged,
+                      description:
+                          'Data section payload changed: __DATA,__const',
+                    ),
+                  ],
+                  frameworkVersionChanges: const [
+                    DependencyVersionChange(
+                      name: 'PostHog.framework',
+                      oldVersion: '3.71.6',
+                      newVersion: '3.71.7',
+                    ),
+                  ],
+                ),
+                appleDiffWith(
+                  const [
+                    MachODifference(
+                      kind: MachODifferenceKind.dataChanged,
+                      description:
+                          'Data section payload changed: __DATA,__const',
+                    ),
+                  ],
+                  addedPaths: const {'Products/Applications/Runner.app/Extra'},
+                ),
+                appleDiffWith(
+                  const [
+                    MachODifference(
+                      kind: MachODifferenceKind.dataChanged,
+                      description:
+                          'Data section payload changed: __DATA,__const',
+                    ),
+                  ],
+                  changedPaths: const {},
+                ),
+                appleDiffWith(
+                  const [
+                    MachODifference(
+                      kind: MachODifferenceKind.dataChanged,
+                      description:
+                          'Data section payload changed: __DATA,__const',
+                    ),
+                  ],
+                  changedPaths: const {
+                    'Products/Applications/Runner.app/Other',
+                  },
+                ),
+              ];
+
+              for (final diff in blockingDiffs) {
+                await expectLater(
+                  () => runCheck(diff),
+                  throwsA(
+                    isA<UnpatchableChangeException>().having(
+                      (e) => e.changes,
+                      'changes',
+                      {UnpatchableChange.native},
+                    ),
+                  ),
+                );
+              }
+
+              // Also stays blocking when warnOnlyOnLayoutNoise is false.
+              await expectLater(
+                () => runCheck(
+                  appleDiffWith(const [
+                    MachODifference(
+                      kind: MachODifferenceKind.dataChanged,
+                      description:
+                          'Data section payload changed: __DATA,__const',
+                    ),
+                  ]),
+                  warnOnlyOnLayoutNoise: false,
+                ),
+                throwsA(isA<UnpatchableChangeException>()),
+              );
+            },
+          );
         });
       });
 
