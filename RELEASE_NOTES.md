@@ -6,10 +6,6 @@ cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkisha
 
 ## 1.6.151 (December 1, 2026)
 
-- ✨ `shorebird patch` ships changed `flutter_assets` over the air for Android,
-  iOS and macOS releases that support assets, and reports the changed size
-  against the 5 MiB limit when it's exceeded
-
 Flutter 3.50.1 and Dart 3.14.0 are unchanged from 1.6.150.
 
 ## 1.6.150 (December 1, 2026)
