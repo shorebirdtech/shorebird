@@ -6,74 +6,16 @@ cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkisha
 
 ## 1.6.152 (December 1, 2026)
 
-- ❓ Docs: say stable moves to a non-descendant at each release
-- ❓ Chore: prepare for release 1.6.151
-- ❓ Feat(shorebird_cli): warn without blocking CI on Apple layout noise
-- ❓ Feat(shorebird): trace each artifact download in the Flutter cache
-- ❓ Chore: bump Dart to c2ff763
-- ❓ Ci(shorebird): gate every PR on Kotlin lint and Dart format
-- ❓ Chore: bump Dart to 820c68f
-- ❓ Chore: bump engine to b68dc0c
-- ❓ Feat(shorebird): carry TFA's facts from an Apple release to its patches
-- ❓ Ci(shorebird): persist-credentials: false on every actions/checkout
-- ❓ Ci(shorebird): gate the fork's own workflows on actionlint
-- ❓ Feat(shorebird): iOS releases write object pool keys (App.pool.link)
-- ❓ Chore: bump Dart to 97ec10b
-- ❓ Feat(shorebird): add ShorebirdAssetResolver w/ manifest allowlist
-- ❓ Feat(shorebird): wire ShorebirdAssetResolver ahead of release bundles
-- ❓ Chore: bump Dart to bba60a5
-- ❓ Fix(shorebird): hide updater crash-reporting C symbols on Darwin, take
-  updater 003e9c4
-- ❓ Feat(shorebird): forward unhandled Dart exceptions to updater
-- ❓ Revert: crash capture (#386, #384) until its switch is build-time
-- ❓ Chore(deps): bump dart-lang/setup-dart from 1.8.1 to 1.8.2 in the gh-deps
-  group across 1 directory
-- ❓ Docs(updater): /patches/events answers 429 with a rate_limited body
-- ❓ Fix(example): import material_ui so flutter analyze passes
-- ❓ Ci(shorebird_ci): regenerate w/ 0.3.4 and clear zizmor
-- ❓ Ci: stop the publish action's checkout persisting the token
-- ❓ Feat(updater): add PatchAssetManifest validation and wire fields
-- ❓ Feat(updater): add asset lifecycle state and boot validation
-- ❓ Feat(updater): add verified asset install and local blob reuse
-- ❓ Chore(deps): bump EmbarkStudios/cargo-deny-action from 2.1.1 to 2.1.3 in the
-  gh-deps group across 1 directory
-- ❓ Test(shorebird): link_percentage cases where the patch narrows TFA facts
-- ❓ Test(link_percentage): update 3 obfuscated floors for Dart 3.14.0
-- ❓ Docs: claim a gclient checkout before working in it, or clone your own
-- ❓ Test(shorebird): link_percentage trees where one TFA narrowing unlinks most
-  of the program
-- ❓ Fix(tools): unit_test.sh passes --dfe to run_vm_tests
-- ❓ Feat(shorebird): place pool entries at codegen from release keys; drop pool
-  padding (Gallery release -330 KB, patch link 54 s -> 32 s)
-- ❓ Test(shorebird): put link_percentage 35-39 floors in their generators
-- ❓ Feat(vm): patch TFA keeps the release's param, result and field types; tests
-  assert callers link
-- ❓ Feat(shorebird): resolve DD slots by name in the compile; drop patch compile
-  B
-- ❓ Fix(vm): keep CPU async exception handlers off the simulator
-- ❓ Test(link_percentage): share one helper across the generators; CI checks
-  regenerating changes nothing
-- ❓ Docs(AGENTS): Xcode 27.2's SDKs build; drop the iOS 27 note
-- ❓ Test(shorebird): link_percentage floors are the DD-table ones
-- ❓ Feat(aot_tools): compile --gen-kernel-option; build_app.sh --tfa-facts
-- ❓ Fix(vm): with no patch, call through the dispatch and DD tables unwrapped
-  (virtual calls -46% on host)
-- ❓ Docs(shorebird): what a Shorebird release costs vs stock Flutter (size,
-  startup, runtime)
-- ❓ Fix(vm): run CalleeRegisterVerifier in Simulator::CallWithStackCopy
-- ❓ Perf(vm): with no patch, enter Dart on the CPU and leave entry points
-  unwrapped (closures -17%, dynamic calls -30% on host)
-- ❓ Build(deps): bump actions/create-github-app-token from 3.3.0 to 3.4.0 in the
-  actions group across 1 directory
-- ❓ Feat(vm): patch keeps the release's boxed calling conventions (test 56: -9
-  unlinked functions)
-- ❓ Feat(vm): patch keeps the release's call-site facts (test 55: -239,944
-  unlinked bytes)
-- ❓ Feat(vm): patch keeps the release's signature-shaking decisions (tests
-  57-59: -8 unlinked functions each)
-- ❓ Ci: cut the Linux shorebird build's timeout from 45 to 25 min
-- ❓ Ci: stop a build on a slow Linux runner after 3 min and retry it once on a
-  fresh runner
+- ✨ iOS and macOS patches that remove a call, branch, class or tear-off keep
+  more of the release's unchanged code linked, so less of the app runs slower
+  after patching
+- ✨ iOS releases are smaller and `shorebird patch ios` builds faster
+- 🐛 `shorebird patch ios`, `shorebird patch macos` and `shorebird patch
+  ios-framework` in CI warn and continue on Xcode layout shifts with no native
+  change, instead of failing, when `Podfile.lock` and framework versions match
+  the release's
+- 🐛 iOS apps with no patch installed run virtual calls, closures and dynamic
+  calls faster, closer to stock Flutter
 
 Flutter 3.50.1 and Dart 3.14.0.
 
