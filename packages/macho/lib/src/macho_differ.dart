@@ -1,5 +1,6 @@
-// cspell:words chkstk cstring cstrings dsym dsyms dylib dylibs funcs linkedit
-// cspell:words ltmp methname objc pext reexport symtab typeref undetailed
+// cspell:words adrp chkstk cstring cstrings dsym dsyms dylib dylibs funcs
+// cspell:words linkedit ltmp methname objc pext reexport symtab typeref
+// cspell:words undetailed
 import 'dart:typed_data';
 
 import 'package:macho/src/macho_parser.dart';
@@ -148,10 +149,6 @@ class MachOCodeDiff {
       oldRegion.any((i) => i.hasStringLiteral) ||
       newRegion.any((i) => i.hasStringLiteral);
 
-  static final RegExp _sectionOffsetTarget = RegExp(
-    r'^([^,\s][^,+]*(?:,[^,+\s]+)*,[^,:+\s]+,[^,:+\s]+)\+0x[0-9a-fA-F]+$',
-  );
-
   /// Whether every differing instruction pair keeps the same opcode and
   /// operands and differs solely in a resolved `<segname>,<sectname>+0x<hex>`
   /// offset.
@@ -179,19 +176,14 @@ class MachOCodeDiff {
     MachOCanonicalInstruction oldInstruction,
     MachOCanonicalInstruction newInstruction,
   ) {
-    if (oldInstruction.hasStringLiteral || newInstruction.hasStringLiteral) {
-      return false;
-    }
-    final oldPrefix = _sectionOffsetPrefix(oldInstruction.tokens);
-    if (oldPrefix == null) return false;
-    return oldPrefix == _sectionOffsetPrefix(newInstruction.tokens);
-  }
-
-  static String? _sectionOffsetPrefix(String tokens) {
-    final trimmed = tokens.endsWith(',')
-        ? tokens.substring(0, tokens.length - 1)
-        : tokens;
-    return _sectionOffsetTarget.firstMatch(trimmed)?.group(1);
+    final oldRef = MachOCanonicalInstruction.parseSectionOffset(
+      oldInstruction.tokens,
+    );
+    if (oldRef == null) return false;
+    final newRef = MachOCanonicalInstruction.parseSectionOffset(
+      newInstruction.tokens,
+    );
+    return newRef != null && oldRef.prefix == newRef.prefix;
   }
 
   /// Renders the instruction diff window as indented `-`/`+` lines.
@@ -526,7 +518,7 @@ class MachODiffer {
     _compareCstrings(oldSlice.cstrings, newSlice.cstrings, differences);
 
     // 7. Constant and initialized data (__DATA,__const, __DATA,__data, etc.).
-    _compareConstSections(
+    final constAlignments = _compareConstSections(
       oldSlice.constSections,
       newSlice.constSections,
       differences,
@@ -546,6 +538,7 @@ class MachODiffer {
       oldDsymSlice: oldDsymSlice,
       newDsymSlice: newDsymSlice,
       reportedSymbols: reportedSymbols,
+      sectionAlignments: constAlignments,
       differences: differences,
     );
   }
@@ -745,16 +738,22 @@ class MachODiffer {
     }
   }
 
-  void _compareConstSections(
+  Map<String, _SectionByteAlignment> _compareConstSections(
     Map<String, Uint8List> oldConsts,
     Map<String, Uint8List> newConsts,
     List<MachODifference> differences,
   ) {
+    final alignments = <String, _SectionByteAlignment>{};
     final commonKeys = oldConsts.keys.toSet().intersection(
       newConsts.keys.toSet(),
     );
     for (final key in commonKeys) {
-      if (!_bytesEqual(oldConsts[key]!, newConsts[key]!)) {
+      final alignment = _SectionByteAlignment.align(
+        oldConsts[key]!,
+        newConsts[key]!,
+      );
+      alignments[key] = alignment;
+      if (!alignment.isCompleteMatch) {
         differences.add(
           MachODifference(
             kind: MachODifferenceKind.dataChanged,
@@ -763,6 +762,7 @@ class MachODiffer {
         );
       }
     }
+    return alignments;
   }
 
   Set<String> _compareSymbols({
@@ -903,6 +903,7 @@ class MachODiffer {
     required MachOSlice? oldDsymSlice,
     required MachOSlice? newDsymSlice,
     required Set<String> reportedSymbols,
+    required Map<String, _SectionByteAlignment> sectionAlignments,
     required List<MachODifference> differences,
   }) {
     final oldFuncs = {
@@ -946,7 +947,11 @@ class MachODiffer {
     }
 
     for (final name in oldNames.intersection(newNames)) {
-      final codeDiff = _diffFunctionBodies(oldFuncs[name]!, newFuncs[name]!);
+      final codeDiff = _diffFunctionBodies(
+        oldFuncs[name]!,
+        newFuncs[name]!,
+        sectionAlignments: sectionAlignments,
+      );
       if (codeDiff != null) {
         differences.add(
           MachODifference(
@@ -961,8 +966,9 @@ class MachODiffer {
 
   static MachOCodeDiff? _diffFunctionBodies(
     MachOFunction oldFunc,
-    MachOFunction newFunc,
-  ) {
+    MachOFunction newFunc, {
+    required Map<String, _SectionByteAlignment> sectionAlignments,
+  }) {
     final sizeChange = oldFunc.size != newFunc.size
         ? 'size ${oldFunc.size} -> ${newFunc.size} bytes'
         : null;
@@ -973,14 +979,21 @@ class MachODiffer {
 
     var head = 0;
     while (head < shortest &&
-        oldFunc.tokensAt(head) == newFunc.tokensAt(head)) {
+        _tokensEqual(
+          oldFunc.tokensAt(head),
+          newFunc.tokensAt(head),
+          sectionAlignments,
+        )) {
       head++;
     }
 
     var tail = 0;
     while (tail < shortest - head &&
-        oldFunc.tokensAt(oldCount - 1 - tail) ==
-            newFunc.tokensAt(newCount - 1 - tail)) {
+        _tokensEqual(
+          oldFunc.tokensAt(oldCount - 1 - tail),
+          newFunc.tokensAt(newCount - 1 - tail),
+          sectionAlignments,
+        )) {
       tail++;
     }
 
@@ -1000,6 +1013,30 @@ class MachODiffer {
       newRegion: newRegion,
       sizeChange: sizeChange,
     );
+  }
+
+  static bool _tokensEqual(
+    String oldTokens,
+    String newTokens,
+    Map<String, _SectionByteAlignment> sectionAlignments,
+  ) {
+    if (sectionAlignments.isNotEmpty) {
+      final oldRef = MachOCanonicalInstruction.parseSectionOffset(oldTokens);
+      if (oldRef != null && !oldRef.prefix.startsWith('adrp,')) {
+        final alignment = sectionAlignments[oldRef.sectionName];
+        if (alignment != null) {
+          final newRef = MachOCanonicalInstruction.parseSectionOffset(
+            newTokens,
+          );
+          if (newRef == null || oldRef.prefix != newRef.prefix) return false;
+          final mappedNew = alignment.mapOldToNew(oldRef.offset);
+          if (mappedNew != null) return mappedNew == newRef.offset;
+          return oldRef.offset == newRef.offset &&
+              !alignment.isNewOffsetMapped(newRef.offset);
+        }
+      }
+    }
+    return oldTokens == newTokens;
   }
 
   static String _archKey(int cpuType, int cpuSubtype) {
@@ -1101,5 +1138,174 @@ class _SemanticSymbol {
       if (reexportOrdinal != null) 'reexport($reexportOrdinal:$importedName)',
     ];
     return parts.join(',');
+  }
+}
+
+typedef _AlignedRun = ({int oldStart, int newStart, int length});
+
+class _SectionByteAlignment {
+  _SectionByteAlignment._({
+    required List<_AlignedRun> runsByOld,
+    required List<_AlignedRun> runsByNew,
+    required this.isCompleteMatch,
+  }) : _runsByOld = runsByOld,
+       _runsByNew = runsByNew;
+
+  factory _SectionByteAlignment.align(Uint8List oldBytes, Uint8List newBytes) {
+    if (MachODiffer._bytesEqual(oldBytes, newBytes)) {
+      final runs = oldBytes.isEmpty
+          ? const <_AlignedRun>[]
+          : [(oldStart: 0, newStart: 0, length: oldBytes.length)];
+      return _SectionByteAlignment._(
+        runsByOld: runs,
+        runsByNew: runs,
+        isCompleteMatch: true,
+      );
+    }
+    if (oldBytes.length < _minBlockSize || newBytes.length < _minBlockSize) {
+      return _SectionByteAlignment._(
+        runsByOld: const [],
+        runsByNew: const [],
+        isCompleteMatch: false,
+      );
+    }
+
+    final runs = _alignRuns(oldBytes, newBytes);
+    final matched = runs.fold(0, (sum, r) => sum + r.length);
+    final runsByNew = List<_AlignedRun>.of(runs)
+      ..sort((a, b) => a.newStart.compareTo(b.newStart));
+    return _SectionByteAlignment._(
+      runsByOld: runs,
+      runsByNew: runsByNew,
+      isCompleteMatch: matched == oldBytes.length && matched == newBytes.length,
+    );
+  }
+
+  static const int _minBlockSize = 4;
+
+  final List<_AlignedRun> _runsByOld;
+  final List<_AlignedRun> _runsByNew;
+  final bool isCompleteMatch;
+
+  static List<_AlignedRun> _alignRuns(Uint8List oldBytes, Uint8List newBytes) {
+    final oldLen = oldBytes.length;
+    final newLen = newBytes.length;
+    final oldData = ByteData.sublistView(oldBytes);
+    final newData = ByteData.sublistView(newBytes);
+    final index = <int, List<int>>{};
+    for (var j = 0; j <= newLen - _minBlockSize; j++) {
+      index
+          .putIfAbsent(newData.getUint32(j, Endian.little), () => <int>[])
+          .add(j);
+    }
+
+    final runs = <_AlignedRun>[];
+    final usedNew = Uint8List(newLen);
+    var i = 0;
+    while (i <= oldLen - _minBlockSize) {
+      final candidates = index[oldData.getUint32(i, Endian.little)];
+      if (candidates == null || candidates.isEmpty) {
+        i++;
+        continue;
+      }
+
+      final pos = _lowerBound(candidates, i);
+      var left = pos - 1;
+      var right = pos;
+      var bestJ = -1;
+      var bestLen = 0;
+      var skippedUsed = 0;
+      while (left >= 0 || right < candidates.length) {
+        final useRight =
+            left < 0 ||
+            (right < candidates.length &&
+                (candidates[right] - i) < (i - candidates[left]));
+        final j = useRight ? candidates[right++] : candidates[left--];
+        if (usedNew[j] != 0) {
+          skippedUsed++;
+          continue;
+        }
+        // Candidates are visited in non-decreasing distance from i, so once a
+        // match exists a later candidate can only win by strictly beating it.
+        if (bestLen >= _minBlockSize) {
+          if (i + bestLen >= oldLen) break;
+          if (j + bestLen >= newLen) {
+            if (useRight) right = candidates.length;
+            continue;
+          }
+          if (usedNew[j + bestLen] != 0 ||
+              oldBytes[i + bestLen] != newBytes[j + bestLen]) {
+            continue;
+          }
+        }
+        var len = 0;
+        while (i + len < oldLen &&
+            j + len < newLen &&
+            usedNew[j + len] == 0 &&
+            oldBytes[i + len] == newBytes[j + len]) {
+          len++;
+        }
+        if (len >= _minBlockSize && len > bestLen) {
+          bestJ = j;
+          bestLen = len;
+        }
+      }
+      if (skippedUsed > 0 && skippedUsed * 2 >= candidates.length) {
+        candidates.removeWhere((j) => usedNew[j] != 0);
+      }
+
+      if (bestJ >= 0) {
+        runs.add((oldStart: i, newStart: bestJ, length: bestLen));
+        usedNew.fillRange(bestJ, bestJ + bestLen, 1);
+        i += bestLen;
+      } else {
+        i++;
+      }
+    }
+    return runs;
+  }
+
+  static int _lowerBound(List<int> sorted, int target) {
+    var low = 0;
+    var high = sorted.length;
+    while (low < high) {
+      final mid = (low + high) >>> 1;
+      if (sorted[mid] < target) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    return low;
+  }
+
+  int? mapOldToNew(int oldOffset) {
+    final run = _findRun(_runsByOld, oldOffset, (r) => r.oldStart);
+    return run == null ? null : run.newStart + (oldOffset - run.oldStart);
+  }
+
+  bool isNewOffsetMapped(int newOffset) =>
+      _findRun(_runsByNew, newOffset, (r) => r.newStart) != null;
+
+  static _AlignedRun? _findRun(
+    List<_AlignedRun> runs,
+    int offset,
+    int Function(_AlignedRun) startOf,
+  ) {
+    var low = 0;
+    var high = runs.length - 1;
+    while (low <= high) {
+      final mid = (low + high) >>> 1;
+      final run = runs[mid];
+      final start = startOf(run);
+      if (offset < start) {
+        high = mid - 1;
+      } else if (offset >= start + run.length) {
+        low = mid + 1;
+      } else {
+        return run;
+      }
+    }
+    return null;
   }
 }
