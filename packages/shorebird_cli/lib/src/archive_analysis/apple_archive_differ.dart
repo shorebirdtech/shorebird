@@ -38,6 +38,38 @@ class AppleFileSetDiff extends FileSetDiff {
   /// Embedded `.framework` bundles whose `Info.plist` versions differ between
   /// the two archives.
   final List<DependencyVersionChange> frameworkVersionChanges;
+
+  /// Whether every native difference in [nativeDiff] is limited to Apple
+  /// layout-noise kinds (`dataChanged`, `swiftDescriptorChanged`, or
+  /// `functionCodeChanged` with `isDataOffsetOnly`) and no embedded framework
+  /// versions changed.
+  bool isLayoutNoiseOnly(FileSetDiff nativeDiff) {
+    if (frameworkVersionChanges.isNotEmpty) return false;
+    if (nativeDiff.addedPaths.isNotEmpty ||
+        nativeDiff.removedPaths.isNotEmpty) {
+      return false;
+    }
+    if (nativeDiff.changedPaths.isEmpty) return false;
+
+    for (final path in nativeDiff.changedPaths) {
+      final result = machODiffResults[path];
+      if (result == null) return false;
+      final breaking = result.breakingDifferences;
+      if (breaking.isEmpty || !breaking.every(_isLayoutNoiseDifference)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _isLayoutNoiseDifference(MachODifference difference) =>
+      switch (difference.kind) {
+        MachODifferenceKind.dataChanged ||
+        MachODifferenceKind.swiftDescriptorChanged => true,
+        MachODifferenceKind.functionCodeChanged =>
+          difference.codeDiff?.isDataOffsetOnly ?? false,
+        _ => false,
+      };
 }
 
 /// {@template apple_archive_differ}

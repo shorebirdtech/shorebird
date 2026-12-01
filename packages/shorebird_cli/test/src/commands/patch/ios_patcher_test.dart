@@ -356,6 +356,7 @@ $body
               archiveDiffer: any(named: 'archiveDiffer'),
               allowAssetChanges: any(named: 'allowAssetChanges'),
               allowNativeChanges: any(named: 'allowNativeChanges'),
+              warnOnlyOnLayoutNoise: any(named: 'warnOnlyOnLayoutNoise'),
             ),
           ).thenAnswer((_) async => noChangeDiffStatus);
         });
@@ -437,6 +438,7 @@ $body
               archiveDiffer: any(named: 'archiveDiffer'),
               allowAssetChanges: any(named: 'allowAssetChanges'),
               allowNativeChanges: any(named: 'allowNativeChanges'),
+              warnOnlyOnLayoutNoise: any(named: 'warnOnlyOnLayoutNoise'),
             ),
           ).thenAnswer((_) async => nativeChangeDiffStatus);
         });
@@ -787,6 +789,71 @@ This may indicate that the patch contains native changes, which cannot be applie
                 ),
               ),
             ).called(1);
+          },
+        );
+
+        test(
+          'layout-noise mock: unchanged Podfile.lock with __DATA,__const '
+          'change warns and continues in CI, while added __swift5_types blocks',
+          () async {
+            const runnerPath = 'Products/Applications/Runner.app/Runner';
+            final releaseRunner = MachOBuilder.buildThin(
+              constSections: {
+                '__const': Uint8List.fromList([1, 2, 3, 4]),
+              },
+            );
+            final layoutNoiseRunner = MachOBuilder.buildThin(
+              constSections: {
+                '__const': Uint8List.fromList([1, 2, 3, 5]),
+              },
+            );
+            final swiftSectionAddedRunner = MachOBuilder.buildThin(
+              constSections: {
+                '__const': Uint8List.fromList([1, 2, 3, 4]),
+              },
+              swiftSections: {
+                '__swift5_types': Uint8List.fromList([9, 8, 7, 6]),
+              },
+            );
+            const releaseArtifact = ReleaseArtifact(
+              id: 0,
+              releaseId: 0,
+              arch: 'aarch64',
+              platform: ReleasePlatform.ios,
+              hash: '#',
+              size: 42,
+              url: 'https://example.com',
+              podfileLockHash: podfileLockHash,
+              canSideload: true,
+            );
+
+            final releaseZip = writeSyntheticArchive('release_layout.zip', {
+              runnerPath: releaseRunner,
+            });
+            final status = await runWithRealPatchDiffChecker(
+              () => patcher.assertUnpatchableDiffs(
+                releaseArtifact: releaseArtifact,
+                releaseArchive: releaseZip,
+                patchArchive: writeSyntheticArchive('patch_layout.zip', {
+                  runnerPath: layoutNoiseRunner,
+                }),
+              ),
+            );
+            expect(status.hasNativeChanges, isTrue);
+            verifyNever(() => logger.err(any()));
+
+            await expectLater(
+              () => runWithRealPatchDiffChecker(
+                () => patcher.assertUnpatchableDiffs(
+                  releaseArtifact: releaseArtifact,
+                  releaseArchive: releaseZip,
+                  patchArchive: writeSyntheticArchive('patch_swift_add.zip', {
+                    runnerPath: swiftSectionAddedRunner,
+                  }),
+                ),
+              ),
+              throwsA(isA<UnpatchableChangeException>()),
+            );
           },
         );
       });
