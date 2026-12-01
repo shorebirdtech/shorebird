@@ -90,6 +90,7 @@ export 'package:shorebird_code_push_protocol/src/messages/set_enterprise_member_
 export 'package:shorebird_code_push_protocol/src/messages/set_enterprise_member_role/set_enterprise_member_role_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/set_enterprise_organization_member_role/set_enterprise_organization_member_role_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/set_patch_rollout/set_patch_rollout_request.dart';
+export 'package:shorebird_code_push_protocol/src/messages/set_release_platform_production/set_release_platform_production_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/transfer_organization_app/transfer_organization_app_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/update_app/update_app_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/update_app_collaborator/update_app_collaborator_request.dart';
@@ -196,6 +197,8 @@ export 'package:shorebird_code_push_protocol/src/models/release_artifact.dart';
 export 'package:shorebird_code_push_protocol/src/models/release_patch.dart';
 export 'package:shorebird_code_push_protocol/src/models/release_platform.dart';
 export 'package:shorebird_code_push_protocol/src/models/release_platform_details.dart';
+export 'package:shorebird_code_push_protocol/src/models/release_platform_production.dart';
+export 'package:shorebird_code_push_protocol/src/models/release_production.dart';
 export 'package:shorebird_code_push_protocol/src/models/release_signing_mode.dart';
 export 'package:shorebird_code_push_protocol/src/models/release_status.dart';
 export 'package:shorebird_code_push_protocol/src/models/role.dart';

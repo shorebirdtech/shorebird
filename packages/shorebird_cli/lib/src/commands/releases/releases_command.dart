@@ -11,6 +11,7 @@ class ReleasesCommand extends ShorebirdCommand {
     addSubcommand(ReleasesDeleteCommand());
     addSubcommand(ReleasesInfoCommand());
     addSubcommand(ReleasesListCommand());
+    addSubcommand(ReleasesProductionCommand());
   }
 
   @override

@@ -894,6 +894,57 @@ class CodePushClient {
     }
   }
 
+  /// Gets whether the release with [releaseId] is production on each of its
+  /// iOS and Android platforms, and why.
+  ///
+  /// Platforms the release does not have are absent from the answer.
+  Future<ReleaseProduction> getReleaseProduction({
+    required String appId,
+    required int releaseId,
+  }) async {
+    final response = await _httpClient.get(
+      Uri.parse('$_v1/apps/$appId/releases/$releaseId/production'),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+
+    return ReleaseProduction.fromJson(
+      json.decode(response.body) as Json,
+    );
+  }
+
+  /// Sets the production [setting] of the [platform] of the release with
+  /// [releaseId]: `production`, `not_production`, or `automatic` to let the
+  /// App Store or Google Play status decide.
+  ///
+  /// Returns the platform's production answer with the new setting applied.
+  /// The server answers 404 when the release has no [platform].
+  Future<ReleasePlatformProduction> setReleasePlatformProduction({
+    required String appId,
+    required int releaseId,
+    required ReleasePlatform platform,
+    required String setting,
+  }) async {
+    final response = await _httpClient.put(
+      Uri.parse(
+        '$_v1/apps/$appId/releases/$releaseId/production/${platform.value}',
+      ),
+      body: json.encode(
+        SetReleasePlatformProductionRequest(setting: setting).toJson(),
+      ),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+
+    return ReleasePlatformProduction.fromJson(
+      json.decode(response.body) as Json,
+    );
+  }
+
   /// Delete the app with the provided [appId].
   Future<void> deleteApp({required String appId}) async {
     final response = await _httpClient.delete(Uri.parse('$_v1/apps/$appId'));
