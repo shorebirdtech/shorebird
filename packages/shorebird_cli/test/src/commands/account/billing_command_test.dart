@@ -96,7 +96,9 @@ void main() {
         checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
       ),
     ).thenAnswer((_) async {});
-    when(() => codePushClientWrapper.getPlan()).thenAnswer((_) async => _plan());
+    when(
+      () => codePushClientWrapper.getPlan(),
+    ).thenAnswer((_) async => _plan());
   });
 
   setUpAll(() {
