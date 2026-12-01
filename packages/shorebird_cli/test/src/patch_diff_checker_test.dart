@@ -771,6 +771,189 @@ Remove these lines before your next release'''),
           ).called(1);
           verifyNever(() => logger.warn(any()));
         });
+
+        group('when Apple diff has only data or Swift descriptor changes', () {
+          const runnerPath = 'Products/Applications/Runner.app/Runner';
+          const dataDiff = MachODifference(
+            kind: MachODifferenceKind.dataChanged,
+            description: 'Data section changed: __DATA,__const',
+          );
+
+          void stubAppleDiff({
+            required List<MachODifference> differences,
+            Set<String> addedPaths = const {},
+            Set<String> removedPaths = const {},
+            Set<String>? changedPaths,
+            List<DependencyVersionChange> frameworkVersionChanges = const [],
+          }) {
+            final diff = AppleFileSetDiff(
+              addedPaths: addedPaths,
+              removedPaths: removedPaths,
+              changedPaths: changedPaths ?? {runnerPath},
+              machODiffResults: {
+                runnerPath: MachODiffResult(differences: differences),
+              },
+              frameworkVersionChanges: frameworkVersionChanges,
+            );
+            when(
+              () => archiveDiffer.changedFiles(any(), any()),
+            ).thenAnswer((_) async => diff);
+            when(
+              () => archiveDiffer.nativeFileSetDiff(any()),
+            ).thenReturn(diff);
+          }
+
+          Future<DiffStatus> confirm({bool allowWarnOnlyNativeDiffs = true}) =>
+              runWithOverrides(
+                () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+                  localArchive: localArtifact,
+                  releaseArchive: releaseArtifact,
+                  archiveDiffer: archiveDiffer,
+                  allowAssetChanges: false,
+                  allowNativeChanges: false,
+                  allowWarnOnlyNativeDiffs: allowWarnOnlyNativeDiffs,
+                ),
+              );
+
+          test(
+            'warns and continues in CI for dataChanged and '
+            'swiftDescriptorChanged when allowWarnOnlyNativeDiffs is true',
+            () async {
+              when(() => shorebirdEnv.canAcceptUserInput).thenReturn(false);
+              stubAppleDiff(
+                differences: const [
+                  MachODifference(
+                    kind: MachODifferenceKind.uuidChanged,
+                    description: 'LC_UUID changed',
+                  ),
+                  dataDiff,
+                  MachODifference(
+                    kind: MachODifferenceKind.swiftDescriptorChanged,
+                    description:
+                        'Swift descriptor changed: __TEXT,__swift5_types',
+                  ),
+                ],
+              );
+
+              final status = await confirm();
+
+              expect(status.hasNativeChanges, isTrue);
+              verifyNever(() => logger.err(any()));
+              verify(
+                () => logger.warn(
+                  'Your app contains native changes, which cannot be applied '
+                  'with a patch.',
+                ),
+              ).called(1);
+              verify(
+                () => logger.warn(
+                  'Continuing because only data or Swift metadata sections '
+                  'changed.',
+                ),
+              ).called(1);
+              verifyNever(
+                () => logger.confirm(any(), hint: any(named: 'hint')),
+              );
+            },
+          );
+
+          test(
+            'prompts interactively for dataChanged when '
+            'allowWarnOnlyNativeDiffs is true',
+            () async {
+              when(() => shorebirdEnv.canAcceptUserInput).thenReturn(true);
+              when(
+                () => logger.confirm(any(), hint: any(named: 'hint')),
+              ).thenReturn(false);
+              stubAppleDiff(differences: const [dataDiff]);
+
+              await expectLater(
+                confirm,
+                throwsA(isA<UserCancelledException>()),
+              );
+
+              verify(
+                () => logger.confirm(
+                  'Continue anyway?',
+                  hint: any(named: 'hint'),
+                ),
+              ).called(1);
+            },
+          );
+
+          test(
+            'blocks in CI when allowWarnOnlyNativeDiffs is false',
+            () async {
+              when(() => shorebirdEnv.canAcceptUserInput).thenReturn(false);
+              stubAppleDiff(differences: const [dataDiff]);
+
+              await expectLater(
+                () => confirm(allowWarnOnlyNativeDiffs: false),
+                throwsA(
+                  isA<UnpatchableChangeException>().having(
+                    (e) => e.changes,
+                    'changes',
+                    {UnpatchableChange.native},
+                  ),
+                ),
+              );
+            },
+          );
+
+          test(
+            'blocks in CI when framework versions, real native diffs, added '
+            'files, or unanalyzed native paths are present',
+            () async {
+              when(() => shorebirdEnv.canAcceptUserInput).thenReturn(false);
+              final blockingCases = <void Function()>[
+                () => stubAppleDiff(
+                  differences: const [dataDiff],
+                  frameworkVersionChanges: const [
+                    DependencyVersionChange(
+                      name: 'PostHog.framework',
+                      oldVersion: '3.71.6',
+                      newVersion: '3.71.7',
+                    ),
+                  ],
+                ),
+                () => stubAppleDiff(
+                  differences: const [
+                    dataDiff,
+                    MachODifference(
+                      kind: MachODifferenceKind.functionCodeChanged,
+                      description: 'Function code changed in _main',
+                    ),
+                  ],
+                ),
+                () => stubAppleDiff(
+                  differences: const [dataDiff],
+                  addedPaths: const {'Frameworks/New.framework/New'},
+                ),
+                () => stubAppleDiff(
+                  differences: const [dataDiff],
+                  changedPaths: const {
+                    runnerPath,
+                    'Frameworks/Other.framework/Other',
+                  },
+                ),
+              ];
+
+              for (final stubCase in blockingCases) {
+                stubCase();
+                await expectLater(
+                  confirm,
+                  throwsA(
+                    isA<UnpatchableChangeException>().having(
+                      (e) => e.changes,
+                      'changes',
+                      {UnpatchableChange.native},
+                    ),
+                  ),
+                );
+              }
+            },
+          );
+        });
       });
 
       group('when asset diffs are detected', () {

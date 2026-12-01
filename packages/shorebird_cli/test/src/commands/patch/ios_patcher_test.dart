@@ -356,6 +356,7 @@ $body
               archiveDiffer: any(named: 'archiveDiffer'),
               allowAssetChanges: any(named: 'allowAssetChanges'),
               allowNativeChanges: any(named: 'allowNativeChanges'),
+              allowWarnOnlyNativeDiffs: any(named: 'allowWarnOnlyNativeDiffs'),
             ),
           ).thenAnswer((_) async => noChangeDiffStatus);
         });
@@ -437,6 +438,7 @@ $body
               archiveDiffer: any(named: 'archiveDiffer'),
               allowAssetChanges: any(named: 'allowAssetChanges'),
               allowNativeChanges: any(named: 'allowNativeChanges'),
+              allowWarnOnlyNativeDiffs: any(named: 'allowWarnOnlyNativeDiffs'),
             ),
           ).thenAnswer((_) async => nativeChangeDiffStatus);
         });

@@ -167,6 +167,7 @@ class PatchDiffChecker {
     required bool allowAssetChanges,
     required bool allowNativeChanges,
     bool confirmNativeChanges = true,
+    bool allowWarnOnlyNativeDiffs = false,
     bool showDexDiff = false,
   }) async {
     final progress = logger.progress(
@@ -202,29 +203,29 @@ class PatchDiffChecker {
     final blocked = <UnpatchableChange>{};
 
     if (status.hasNativeChanges && confirmNativeChanges) {
+      final nativeDiff = archiveDiffer.nativeFileSetDiff(contentDiffs);
+      final isWarnOnlyNativeDiff =
+          allowWarnOnlyNativeDiffs &&
+          contentDiffs is AppleFileSetDiff &&
+          contentDiffs.hasOnlyWarnOnlyNativeDiffs(nativeDiff);
+
       const nativeMessage =
           'Your app contains native changes, which cannot be applied with a '
           'patch.';
-      if (!allowNativeChanges && !canPrompt) {
+      if (!allowNativeChanges && !canPrompt && !isWarnOnlyNativeDiff) {
         logger.err(nativeMessage);
       } else {
         logger.warn(nativeMessage);
       }
-      logger.info(
-        yellow.wrap(
-          archiveDiffer.nativeFileSetDiff(contentDiffs).prettyString,
-        ),
-      );
+      logger.info(yellow.wrap(nativeDiff.prettyString));
 
       // Show detailed DEX diff information if available.
       var dexDetailWasHidden = false;
       if (contentDiffs is AndroidFileSetDiff &&
           contentDiffs.dexDiffResults.isNotEmpty) {
-        for (final dexPath
-            in archiveDiffer
-                .nativeFileSetDiff(contentDiffs)
-                .changedPaths
-                .where((p) => p.endsWith('.dex'))) {
+        for (final dexPath in nativeDiff.changedPaths.where(
+          (p) => p.endsWith('.dex'),
+        )) {
           final dexResult = contentDiffs.dexDiffResults[dexPath];
           if (dexResult != null) {
             if (dexResult.hasHiddenCodeDiff) dexDetailWasHidden = true;
@@ -247,11 +248,9 @@ class PatchDiffChecker {
       // Show detailed ELF (.so) diff information if available.
       if (contentDiffs is AndroidFileSetDiff &&
           contentDiffs.elfDiffResults.isNotEmpty) {
-        for (final elfPath
-            in archiveDiffer
-                .nativeFileSetDiff(contentDiffs)
-                .changedPaths
-                .where((p) => p.endsWith('.so'))) {
+        for (final elfPath in nativeDiff.changedPaths.where(
+          (p) => p.endsWith('.so'),
+        )) {
           final elfResult = contentDiffs.elfDiffResults[elfPath];
           if (elfResult != null) {
             logger.info(
@@ -280,8 +279,7 @@ class PatchDiffChecker {
       // Show detailed Mach-O diff information if available.
       if (contentDiffs is AppleFileSetDiff &&
           contentDiffs.machODiffResults.isNotEmpty) {
-        for (final machOPath
-            in archiveDiffer.nativeFileSetDiff(contentDiffs).changedPaths) {
+        for (final machOPath in nativeDiff.changedPaths) {
           final machOResult = contentDiffs.machODiffResults[machOPath];
           if (machOResult != null) {
             logger.info(
@@ -319,7 +317,14 @@ If you don't know why you're seeing this, visit our troubleshooting page at ${na
 
       if (!allowNativeChanges) {
         if (!canPrompt) {
-          blocked.add(UnpatchableChange.native);
+          if (isWarnOnlyNativeDiff) {
+            logger.warn(
+              'Continuing because only data or Swift metadata sections '
+              'changed.',
+            );
+          } else {
+            blocked.add(UnpatchableChange.native);
+          }
         } else if (!logger.confirm(
           'Continue anyway?',
           hint: allowNativeDiffsHint,

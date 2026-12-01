@@ -38,6 +38,37 @@ class AppleFileSetDiff extends FileSetDiff {
   /// Embedded `.framework` bundles whose `Info.plist` versions differ between
   /// the two archives.
   final List<DependencyVersionChange> frameworkVersionChanges;
+
+  /// Mach-O difference kinds that commonly appear from Xcode compiler or linker
+  /// non-determinism without a native source change.
+  static const warnOnlyMachODifferenceKinds = {
+    MachODifferenceKind.dataChanged,
+    MachODifferenceKind.swiftDescriptorChanged,
+  };
+
+  /// Whether every native difference in [nativeDiff] is explained solely by
+  /// [warnOnlyMachODifferenceKinds] Mach-O changes, with no added or removed
+  /// native files and no embedded framework version changes.
+  bool hasOnlyWarnOnlyNativeDiffs(FileSetDiff nativeDiff) {
+    if (frameworkVersionChanges.isNotEmpty) return false;
+    if (nativeDiff.addedPaths.isNotEmpty ||
+        nativeDiff.removedPaths.isNotEmpty) {
+      return false;
+    }
+    if (nativeDiff.changedPaths.isEmpty) return false;
+    for (final path in nativeDiff.changedPaths) {
+      final result = machODiffResults[path];
+      if (result == null) return false;
+      final breaking = result.breakingDifferences;
+      if (breaking.isEmpty) return false;
+      if (breaking.any(
+        (d) => !warnOnlyMachODifferenceKinds.contains(d.kind),
+      )) {
+        return false;
+      }
+    }
+    return true;
+  }
 }
 
 /// {@template apple_archive_differ}

@@ -690,6 +690,7 @@ void main() {
             archiveDiffer: any(named: 'archiveDiffer'),
             allowAssetChanges: any(named: 'allowAssetChanges'),
             allowNativeChanges: any(named: 'allowNativeChanges'),
+            allowWarnOnlyNativeDiffs: any(named: 'allowWarnOnlyNativeDiffs'),
           ),
         ).thenAnswer(
           (_) async => const DiffStatus(
@@ -714,9 +715,66 @@ void main() {
 
         expect(status.hasNativeChanges, isFalse);
         verify(
+          () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+            localArchive: any(named: 'localArchive'),
+            releaseArchive: any(named: 'releaseArchive'),
+            archiveDiffer: any(named: 'archiveDiffer'),
+            allowAssetChanges: false,
+            allowNativeChanges: false,
+          ),
+        ).called(1);
+        verify(
           () => logger.info(
             'Your ios/Podfile.lock changed from the release, but all '
             'compiled native binaries are identical.',
+          ),
+        ).called(1);
+        verifyNever(() => logger.warn(any()));
+      },
+    );
+
+    test(
+      'allows warn-only native diffs when Podfile.lock matches',
+      () async {
+        when(
+          () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+            localArchive: any(named: 'localArchive'),
+            releaseArchive: any(named: 'releaseArchive'),
+            archiveDiffer: any(named: 'archiveDiffer'),
+            allowAssetChanges: any(named: 'allowAssetChanges'),
+            allowNativeChanges: any(named: 'allowNativeChanges'),
+            allowWarnOnlyNativeDiffs: any(named: 'allowWarnOnlyNativeDiffs'),
+          ),
+        ).thenAnswer(
+          (_) async => const DiffStatus(
+            hasAssetChanges: false,
+            hasNativeChanges: true,
+          ),
+        );
+
+        final patcher = _TestApplePatcher(
+          argParser: argParser,
+          argResults: argResults,
+          localPodfileLockHash: 'release-lock',
+        );
+
+        final status = await runWithOverrides(
+          () => patcher.assertUnpatchableDiffs(
+            releaseArtifact: releaseArtifact(),
+            releaseArchive: File('release.zip'),
+            patchArchive: File('patch.zip'),
+          ),
+        );
+
+        expect(status.hasNativeChanges, isTrue);
+        verify(
+          () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+            localArchive: any(named: 'localArchive'),
+            releaseArchive: any(named: 'releaseArchive'),
+            archiveDiffer: any(named: 'archiveDiffer'),
+            allowAssetChanges: false,
+            allowNativeChanges: false,
+            allowWarnOnlyNativeDiffs: true,
           ),
         ).called(1);
         verifyNever(() => logger.warn(any()));
@@ -733,6 +791,7 @@ void main() {
             archiveDiffer: any(named: 'archiveDiffer'),
             allowAssetChanges: any(named: 'allowAssetChanges'),
             allowNativeChanges: any(named: 'allowNativeChanges'),
+            allowWarnOnlyNativeDiffs: any(named: 'allowWarnOnlyNativeDiffs'),
           ),
         ).thenAnswer(
           (_) async => const DiffStatus(
@@ -756,6 +815,15 @@ void main() {
         );
 
         expect(status.hasNativeChanges, isTrue);
+        verify(
+          () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+            localArchive: any(named: 'localArchive'),
+            releaseArchive: any(named: 'releaseArchive'),
+            archiveDiffer: any(named: 'archiveDiffer'),
+            allowAssetChanges: false,
+            allowNativeChanges: false,
+          ),
+        ).called(1);
         verify(
           () => logger.warn(
             '''
