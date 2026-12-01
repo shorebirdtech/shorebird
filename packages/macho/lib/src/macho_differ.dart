@@ -47,7 +47,7 @@ enum MachODifferenceKind {
   objcSelectorRemoved,
 
   /// A Swift nominal type, protocol, or field descriptor section
-  /// (`__swift5_*`) was added, removed, or modified.
+  /// (`__swift5_*`) was modified.
   swiftDescriptorChanged,
 
   /// A C string literal in `__TEXT,__cstring` was added, removed, or modified.
@@ -147,6 +147,52 @@ class MachOCodeDiff {
   bool get hasStringLiterals =>
       oldRegion.any((i) => i.hasStringLiteral) ||
       newRegion.any((i) => i.hasStringLiteral);
+
+  static final RegExp _sectionOffsetTarget = RegExp(
+    r'^([^,\s][^,+]*(?:,[^,+\s]+)*,[^,:+\s]+,[^,:+\s]+)\+0x[0-9a-fA-F]+$',
+  );
+
+  /// Whether every differing instruction pair keeps the same opcode and
+  /// operands and differs solely in a resolved `<segname>,<sectname>+0x<hex>`
+  /// offset.
+  bool get isDataOffsetOnly {
+    if (sizeChange != null ||
+        oldRegion.isEmpty ||
+        oldRegion.length != newRegion.length) {
+      return false;
+    }
+
+    var hasDifference = false;
+    for (var i = 0; i < oldRegion.length; i++) {
+      final oldInstruction = oldRegion[i];
+      final newInstruction = newRegion[i];
+      if (oldInstruction.tokens == newInstruction.tokens) continue;
+      hasDifference = true;
+      if (!_differsOnlyBySectionOffset(oldInstruction, newInstruction)) {
+        return false;
+      }
+    }
+    return hasDifference;
+  }
+
+  static bool _differsOnlyBySectionOffset(
+    MachOCanonicalInstruction oldInstruction,
+    MachOCanonicalInstruction newInstruction,
+  ) {
+    if (oldInstruction.hasStringLiteral || newInstruction.hasStringLiteral) {
+      return false;
+    }
+    final oldPrefix = _sectionOffsetPrefix(oldInstruction.tokens);
+    if (oldPrefix == null) return false;
+    return oldPrefix == _sectionOffsetPrefix(newInstruction.tokens);
+  }
+
+  static String? _sectionOffsetPrefix(String tokens) {
+    final trimmed = tokens.endsWith(',')
+        ? tokens.substring(0, tokens.length - 1)
+        : tokens;
+    return _sectionOffsetTarget.firstMatch(trimmed)?.group(1);
+  }
 
   /// Renders the instruction diff window as indented `-`/`+` lines.
   String describe({int? limit, bool showStringLiterals = false}) {
@@ -569,7 +615,6 @@ class MachODiffer {
   ) {
     bool isTrackedSeparately(MachOSection s) =>
         s.segname == '__DWARF' ||
-        s.sectname.startsWith('__swift5_') ||
         s.sectname == '__stubs' ||
         s.sectname == '__auth_stubs' ||
         s.sectname == '__stub_helper';
@@ -639,28 +684,11 @@ class MachODiffer {
   ) {
     final oldSwift = oldSlice.swiftSections;
     final newSwift = newSlice.swiftSections;
-    final oldKeys = oldSwift.keys.toSet();
-    final newKeys = newSwift.keys.toSet();
+    final commonKeys = oldSwift.keys.toSet().intersection(
+      newSwift.keys.toSet(),
+    );
 
-    for (final added in newKeys.difference(oldKeys)) {
-      differences.add(
-        MachODifference(
-          kind: MachODifferenceKind.swiftDescriptorChanged,
-          description: 'Swift descriptor section added: $added',
-        ),
-      );
-    }
-
-    for (final removed in oldKeys.difference(newKeys)) {
-      differences.add(
-        MachODifference(
-          kind: MachODifferenceKind.swiftDescriptorChanged,
-          description: 'Swift descriptor section removed: $removed',
-        ),
-      );
-    }
-
-    for (final key in oldKeys.intersection(newKeys)) {
+    for (final key in commonKeys) {
       // Type references point at descriptors and GOT slots by relative
       // offset, which change when the linker lays those out differently;
       // compare what they point at.
