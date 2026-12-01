@@ -12,8 +12,9 @@ it. The next release branch is cut from `main`, so each release moves
 `stable` to a commit that doesn't descend from the previous one. Users don't
 notice (`shorebird upgrade` resets to `stable`), but a developer's local
 `stable` checkout ends up both ahead of and behind `origin/stable`: ahead by
-the old release's commits from its branch. Nothing is lost; reset with
-`git reset --hard origin/stable`, not `git pull`.
+the old release's prepare and notes commits. The old tip is still reachable
+from its tag. If you have no local changes on `stable`, reset with
+`git fetch && git reset --hard origin/stable`, not `git pull`.
 
 A release runs as `release_cli.yaml` in `shorebirdtech/_build_engine`
 (described in its `release_skill/release-workflow.md`). A Flutter release
