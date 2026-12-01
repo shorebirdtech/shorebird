@@ -110,20 +110,13 @@ paths:
         a request that is refused changes nothing; a request that fails
         partway (a `424`) may have saved the display name.
 
-        Removing the limit is `remove_patch_overage_limit: true`. A null
-        `patch_overage_limit` means the same thing and is still accepted,
-        for clients generated against the spec that spelled it that way;
-        it is no longer the documented spelling because a client cannot
-        tell an explicit null from a field it never set.
-
         Changing any overage setting needs a signed-in session that is not
         narrowed to a subset of permissions: an API key is refused with a
         `403` (`personal_access_token_forbidden`), and a narrowed session
         with `api_key_insufficient_permissions`.
 
         Turning `patch_overage_enabled` on creates the companion monthly
-        subscription an annual plan needs to invoice overage, as a nonzero
-        `patch_overage_limit` does.
+        subscription an annual plan needs to invoice overage.
       operationId: updateCurrentUser
       requestBody:
         required: true
