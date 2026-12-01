@@ -342,8 +342,10 @@ paths:
         a `403` (`billing_portal_negotiated`) on a negotiated plan, whose
         billing details the account team holds, and a `403`
         (`billing_managed_by_enterprise`) when an enterprise pays for the
-        user. Audited on their personal organization.
-      operationId: openBillingPortal
+        user. An API key is refused with a `403`
+        (`personal_access_token_forbidden`), whatever its scopes. Audited
+        on their personal organization.
+      operationId: createBillingPortalSession
       requestBody:
         required: true
         content:
@@ -378,8 +380,10 @@ paths:
                     description: The portal session's URL, on billing.stripe.com.
         '403':
           description: |
-            The plan is negotiated (`billing_portal_negotiated`), or an
-            enterprise pays for the user (`billing_managed_by_enterprise`).
+            The credential is an API key
+            (`personal_access_token_forbidden`), the plan is negotiated
+            (`billing_portal_negotiated`), or an enterprise pays for the
+            user (`billing_managed_by_enterprise`).
           content:
             application/json:
               schema:

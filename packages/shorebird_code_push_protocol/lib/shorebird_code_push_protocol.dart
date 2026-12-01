@@ -19,6 +19,8 @@ export 'package:shorebird_code_push_protocol/src/messages/commit_patch_asset_man
 export 'package:shorebird_code_push_protocol/src/messages/commit_patch_asset_manifest/commit_patch_asset_manifest_response.dart';
 export 'package:shorebird_code_push_protocol/src/messages/create_app/create_app_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/create_app_collaborator/create_app_collaborator_request.dart';
+export 'package:shorebird_code_push_protocol/src/messages/create_billing_portal_session/create_billing_portal_session200_response.dart';
+export 'package:shorebird_code_push_protocol/src/messages/create_billing_portal_session/create_billing_portal_session_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/create_build_run/create_build_run_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/create_build_run/create_build_run_response.dart';
 export 'package:shorebird_code_push_protocol/src/messages/create_channel/create_channel_request.dart';
@@ -78,8 +80,6 @@ export 'package:shorebird_code_push_protocol/src/messages/get_signing_key_respon
 export 'package:shorebird_code_push_protocol/src/messages/get_unique_users/get_unique_users_response.dart';
 export 'package:shorebird_code_push_protocol/src/messages/get_usage/get_usage_response.dart';
 export 'package:shorebird_code_push_protocol/src/messages/get_version_distribution/get_version_distribution_response.dart';
-export 'package:shorebird_code_push_protocol/src/messages/open_billing_portal/open_billing_portal200_response.dart';
-export 'package:shorebird_code_push_protocol/src/messages/open_billing_portal/open_billing_portal_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/patch_asset_blob_upload_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/patch_check/patch_check_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/patch_check/patch_check_response.dart';

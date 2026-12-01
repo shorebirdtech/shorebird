@@ -2,18 +2,21 @@ import 'package:meta/meta.dart';
 import 'package:shorebird_code_push_protocol/model_helpers.dart';
 
 @immutable
-class OpenBillingPortalRequest {
-  const OpenBillingPortalRequest({
+class CreateBillingPortalSessionRequest {
+  const CreateBillingPortalSessionRequest({
     required this.returnUrl,
     this.flow,
   });
 
-  /// Converts a `Map<String, dynamic>` to an [OpenBillingPortalRequest].
-  factory OpenBillingPortalRequest.fromJson(Map<String, dynamic> json) {
+  /// Converts a `Map<String, dynamic>` to a
+  /// [CreateBillingPortalSessionRequest].
+  factory CreateBillingPortalSessionRequest.fromJson(
+    Map<String, dynamic> json,
+  ) {
     return parseFromJson(
-      'OpenBillingPortalRequest',
+      'CreateBillingPortalSessionRequest',
       json,
-      () => OpenBillingPortalRequest(
+      () => CreateBillingPortalSessionRequest(
         returnUrl: Uri.parse(json['return_url'] as String),
         flow: json['flow'] as String?,
       ),
@@ -22,11 +25,13 @@ class OpenBillingPortalRequest {
 
   /// Convenience to create a nullable type from a nullable json object.
   /// Useful when parsing optional fields.
-  static OpenBillingPortalRequest? maybeFromJson(Map<String, dynamic>? json) {
+  static CreateBillingPortalSessionRequest? maybeFromJson(
+    Map<String, dynamic>? json,
+  ) {
     if (json == null) {
       return null;
     }
-    return OpenBillingPortalRequest.fromJson(json);
+    return CreateBillingPortalSessionRequest.fromJson(json);
   }
 
   /// The single legal value of `flow`, exposed so it can be set explicitly.
@@ -39,7 +44,8 @@ class OpenBillingPortalRequest {
   /// Open straight on the payment method form, and return once it is saved.
   final String? flow;
 
-  /// Converts an [OpenBillingPortalRequest] to a `Map<String, dynamic>`.
+  /// Converts a [CreateBillingPortalSessionRequest]
+  /// to a `Map<String, dynamic>`.
   Map<String, dynamic> toJson() {
     return {
       'return_url': returnUrl.toString(),
@@ -56,7 +62,7 @@ class OpenBillingPortalRequest {
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) return true;
-    return other is OpenBillingPortalRequest &&
+    return other is CreateBillingPortalSessionRequest &&
         returnUrl == other.returnUrl &&
         flow == other.flow;
   }
