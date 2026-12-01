@@ -22,6 +22,7 @@ Plan _plan({
   String overageState = 'capped',
   String? overageBlockedBy,
   int? overageSpendCapCents = 50000,
+  int? billingIntervalCount = 1,
 }) => Plan(
   name: 'Pro',
   currency: currency,
@@ -47,7 +48,7 @@ Plan _plan({
   maxTeamSize: null,
   availableRoles: const [Role.owner],
   billingInterval: billingInterval,
-  billingIntervalCount: 1,
+  billingIntervalCount: billingIntervalCount,
   subscriberSince: null,
   appOverageCentsPerApp: 2000,
   patchOverageEnabled: true,
@@ -186,15 +187,24 @@ void main() {
       verify(() => logger.info('Plan:               Pro'));
     });
 
-    test('says when the plan has no overage', () async {
+    test('shows the settings when overage is not set up yet', () async {
+      // An annual plan reports `unavailable` until overage is turned on,
+      // which `update --patch-overage on` does.
       when(
         () => codePushClientWrapper.getPlan(),
       ).thenAnswer((_) async => _plan(overageState: 'unavailable'));
       await runWithOverrides(command.run);
-      verify(
-        () => logger.info('Overage:            not available on this plan'),
+      verify(() => logger.info('Patch overage:      on'));
+    });
+
+    test('shows a multi-unit billing interval', () async {
+      when(() => codePushClientWrapper.getPlan()).thenAnswer(
+        (_) async => _plan(billingIntervalCount: 3),
       );
-      verifyNever(() => logger.info(any(that: startsWith('Patch overage'))));
+      await runWithOverrides(command.run);
+      verify(
+        () => logger.info('Plan:               Pro, billed every 3 months'),
+      );
     });
 
     test('warns when overage is held for an overdue payment', () async {
@@ -313,13 +323,40 @@ void main() {
     });
 
     test('removes the cap with "none"', () async {
-      when(() => argResults['spend-cap']).thenReturn('None');
+      when(() => argResults['spend-cap']).thenReturn('NONE');
       await runWithOverrides(command.run);
       verify(
         () => codePushClientWrapper.updateOverageSettings(
           removeOverageSpendCap: true,
         ),
       ).called(1);
+    });
+
+    test('sets a zero cap', () async {
+      when(() => argResults['spend-cap']).thenReturn('0');
+      await runWithOverrides(command.run);
+      verify(
+        () => codePushClientWrapper.updateOverageSettings(
+          overageSpendCapCents: 0,
+        ),
+      ).called(1);
+    });
+
+    test('says the change saved when only reading it back fails', () async {
+      when(() => argResults['spend-cap']).thenReturn('500');
+      when(
+        () => codePushClientWrapper.getPlan(),
+      ).thenThrow(ProcessExit(ExitCode.software.code));
+      final (:exitCode, :json) = await captureJson(
+        () => runWithOverrides(command.run, json: true),
+      );
+      expect(exitCode, equals(ExitCode.software.code));
+      expect(json['error'], {
+        'code': 'fetch_failed',
+        'message':
+            'Updated your billing settings, but failed to read them back. '
+            'Run: shorebird account billing',
+      });
     });
 
     test('emits the updated plan as JSON', () async {
@@ -365,6 +402,8 @@ void main() {
           '1,000',
           'ten',
           '21474837',
+          '184467440737095517',
+          '1234567890',
           '99999999999999999999999',
         ]) {
           expect(

@@ -11,6 +11,40 @@ class _MockHttpClient extends Mock implements http.Client {}
 
 class _FakeBaseRequest extends Fake implements http.BaseRequest {}
 
+/// A `GET /plan` body shaped as the server sends it, with explicit nulls.
+Map<String, dynamic> _planJson() => {
+  'name': 'Pro',
+  'currency': 'usd',
+  'base_price': 2000,
+  'base_install_count': 50000,
+  'patch_install_credit': 0,
+  'patch_overage_limit': null,
+  'price_per_overage_install': null,
+  'current_period_start': '2026-12-01T00:00:00.000Z',
+  'current_period_end': '2027-01-01T00:00:00.000Z',
+  'cancel_at_period_end': false,
+  'is_tiered': false,
+  'is_trial': false,
+  'base_standing': 'paid',
+  'overage_standing': 'none',
+  'overage_state': 'unavailable',
+  'overage_blocked_by': null,
+  'overage_period_start': null,
+  'overage_period_end': null,
+  'features': <String>[],
+  'level': 'pro',
+  'minimum_releases_kept': null,
+  'max_team_size': null,
+  'available_roles': ['owner'],
+  'billing_interval': 'month',
+  'billing_interval_count': 1,
+  'subscriber_since': null,
+  'app_overage_cents_per_app': 2000,
+  'patch_overage_enabled': false,
+  'app_overage_enabled': false,
+  'overage_spend_cap_cents': 50000,
+};
+
 void main() {
   group(CodePushClient, () {
     const appId = 'app-id';
@@ -5838,6 +5872,17 @@ void main() {
         expect(request.method, equals('GET'));
         expect(request.url, equals(v1('plan')));
       });
+    });
+
+    test('getPlan parses an explicit null spend cap', () async {
+      final body = _planJson()..['overage_spend_cap_cents'] = null;
+      when(() => httpClient.send(any())).thenAnswer(
+        (_) async => http.StreamedResponse(
+          Stream.value(utf8.encode(json.encode(body))),
+          HttpStatus.ok,
+        ),
+      );
+      expect((await codePushClient.getPlan()).overageSpendCapCents, isNull);
     });
 
     group('updateOverageSettings', () {

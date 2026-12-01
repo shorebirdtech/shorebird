@@ -30,9 +30,11 @@ class AccountBillingCommand extends ShorebirdCommand {
   @override
   String get description =>
       'Show or change your billing: your plan, its overage settings, and '
-      'your payment details. Billing is on your own account and covers every '
-      'organization you own. With no subcommand, shows it (the same as '
-      '`shorebird account billing show`).\n\n'
+      'your payment details. Billing belongs to the account that pays: '
+      'yours, covering every organization you own, or the enterprise that '
+      'pays for you, whose billing managers change it. On a negotiated plan, '
+      'the account team sets overage. With no subcommand, shows it (the '
+      'same as `shorebird account billing show`).\n\n'
       'To change plans, use the Shorebird console.';
 
   @override
@@ -191,21 +193,28 @@ class AccountBillingUpdateCommand extends ShorebirdCommand {
     final signInError = await _requireSignIn(this);
     if (signInError != null) return signInError;
 
-    late final Plan plan;
     final updateError = await guardApiCall(
-      () async {
-        await codePushClientWrapper.updateOverageSettings(
-          patchOverageEnabled: patchOverage,
-          appOverageEnabled: appOverage,
-          overageSpendCapCents: spendCapCents,
-          removeOverageSpendCap: removeSpendCap,
-        );
-        plan = await codePushClientWrapper.getPlan();
-      },
+      () => codePushClientWrapper.updateOverageSettings(
+        patchOverageEnabled: patchOverage,
+        appOverageEnabled: appOverage,
+        overageSpendCapCents: spendCapCents,
+        removeOverageSpendCap: removeSpendCap,
+      ),
       code: JsonErrorCode.softwareError,
       message: 'Failed to update your billing settings.',
     );
     if (updateError != null) return updateError;
+
+    // The change is saved; a failure from here on is only reading it back.
+    late final Plan plan;
+    final fetchError = await guardApiCall(
+      () async => plan = await codePushClientWrapper.getPlan(),
+      code: JsonErrorCode.fetchFailed,
+      message:
+          'Updated your billing settings, but failed to read them back. '
+          'Run: shorebird account billing',
+    );
+    if (fetchError != null) return fetchError;
 
     if (isJsonMode) {
       emitJsonSuccess({'plan': plan.toJson()});
@@ -222,10 +231,10 @@ class AccountBillingUpdateCommand extends ShorebirdCommand {
   /// Parses [text], an amount in dollars such as `500`, `499.99` or `$500`,
   /// into cents. Null when it is not one, or is above [maxSpendCapCents].
   static int? parseDollarsToCents(String text) {
-    final match = RegExp(r'^\$?(\d+)(?:\.(\d{1,2}))?$').firstMatch(text);
+    // At most 9 digits of dollars, so the sum below cannot overflow.
+    final match = RegExp(r'^\$?(\d{1,9})(?:\.(\d{1,2}))?$').firstMatch(text);
     if (match == null) return null;
-    final dollars = int.tryParse(match.group(1)!);
-    if (dollars == null) return null;
+    final dollars = int.parse(match.group(1)!);
     final cents = int.parse((match.group(2) ?? '0').padRight(2, '0'));
     final total = dollars * 100 + cents;
     return total > maxSpendCapCents ? null : total;
@@ -308,9 +317,11 @@ void printBillingSettings(Plan plan) {
 
   String onOff(bool on) => on ? 'on' : 'off';
 
+  final count = plan.billingIntervalCount ?? 1;
   final interval = switch (plan.billingInterval) {
-    'day' => 'daily',
     null => null,
+    final unit when count > 1 => 'every $count ${unit}s',
+    'day' => 'daily',
     final unit => '${unit}ly',
   };
   final day = DateFormat('yyyy-MM-dd');
@@ -323,12 +334,7 @@ void printBillingSettings(Plan plan) {
     ..info(
       'Period:             ${day.format(plan.currentPeriodStart.toUtc())} '
       'to ${day.format(plan.currentPeriodEnd.toUtc())}',
-    );
-  if (plan.overageState == 'unavailable') {
-    logger.info('Overage:            not available on this plan');
-    return;
-  }
-  logger
+    )
     ..info('Patch overage:      ${onOff(plan.patchOverageEnabled)}')
     ..info(
       'App overage:        ${onOff(plan.appOverageEnabled)} '

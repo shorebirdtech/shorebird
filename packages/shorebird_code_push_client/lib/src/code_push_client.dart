@@ -329,7 +329,7 @@ class CodePushClient {
       body: json.encode(
         OpenBillingPortalRequest(
           returnUrl: returnUrl,
-          flow: paymentMethodUpdate ? 'payment_method_update' : null,
+          flow: paymentMethodUpdate ? OpenBillingPortalRequest.flowValue : null,
         ).toJson(),
       ),
     );
