@@ -4,6 +4,28 @@
 cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkishan appbundle proto tlsv kingdomseed Peetee Aditya serde bipatch GLES lipo impellerc cmdline symbolicate VoiceOver OverlayPortal Reorderable XCUITest rustls webpki xcconfig boringssl NSURLSession HttpURLConnection DWARF dSYM notarization ContextMenuButtonKind monorepos symlinked GHSA
  -->
 
+## 1.6.150 (December 1, 2026)
+
+- ✨ `shorebird patch` gives patches for different platforms built from the same
+  commit one shared patch number, with `--patch-key` to choose the link key and
+  `--no-link` to opt out, and `--json` reports each platform's link result
+- ✨ `shorebird patches rollback`, `rollforward`, `set-track`, `rollout` and
+  `info` act on every platform under a patch number, with `--platforms` to pick
+  some, and `shorebird patches list` shows one line per patch number with its
+  platforms
+- ✨ `shorebird release` and `shorebird patch` upload a symbol index for crash
+  symbolication when crash reporting is enabled for the app
+- 🐛 `shorebird patch ios` and `shorebird patch macos` no longer flag native
+  changes when a rebuild shifts the app's data sections
+- 🐛 An interrupted `shorebird preview` no longer leaves partial downloads that
+  later runs reuse
+- 🐛 Windows installs fall back to building the CLI when the prebuilt CLI fails
+  to unzip, instead of failing at startup
+- 🔧 `shorebird flutter path` no longer downloads a missing Flutter, and exits
+  with a hint to run `shorebird flutter precache` instead
+
+Flutter 3.50.1 and Dart 3.14.0 are unchanged from 1.6.149.
+
 ## 1.6.149 (November 23, 2026)
 
 - ✨ The first run after an install or `shorebird upgrade` downloads a
