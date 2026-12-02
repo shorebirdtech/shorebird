@@ -95,6 +95,7 @@ export 'package:shorebird_code_push_protocol/src/messages/set_patch_rollout/set_
 export 'package:shorebird_code_push_protocol/src/messages/transfer_organization_app/transfer_organization_app_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/update_app/update_app_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/update_app_collaborator/update_app_collaborator_request.dart';
+export 'package:shorebird_code_push_protocol/src/messages/update_build_run/update_build_run_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/update_notification_preferences/update_notification_preferences_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/update_organization/update_organization_request.dart';
 export 'package:shorebird_code_push_protocol/src/messages/update_organization_user/update_organization_user_request.dart';
