@@ -15,6 +15,7 @@ import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/config/config.dart';
 import 'package:shorebird_cli/src/deployment_track.dart';
 import 'package:shorebird_cli/src/extensions/arg_results.dart';
+import 'package:shorebird_cli/src/extensions/directory.dart';
 import 'package:shorebird_cli/src/extensions/iterable.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
@@ -129,10 +130,25 @@ More info: ${linkPercentageUrl.toLink()}.
   /// [obfuscate] is true and the release's Flutter supports loading the map.
   String? obfuscationMapPath;
 
+  List<String> _extraBuildArgs = const [];
+
   /// Extra build arguments injected by the patch command. These are included
   /// in the Flutter build command args by patchers. Currently used to inject
-  /// obfuscation flags when the release was built with obfuscation.
-  List<String> extraBuildArgs = const [];
+  /// obfuscation flags when the release was built with obfuscation, and a
+  /// temporary `--split-debug-info` directory when [crashReportingEnabled] is
+  /// true on a build that did not pass one.
+  List<String> get extraBuildArgs {
+    final tempDir = _ensureTempSplitDebugInfoDirectory();
+    if (tempDir == null) return _extraBuildArgs;
+    return [..._extraBuildArgs, '--split-debug-info=${tempDir.path}'];
+  }
+
+  set extraBuildArgs(List<String> value) {
+    _extraBuildArgs = value;
+    if (splitDebugInfoDirectory(value) != null) {
+      _deleteTempSplitDebugInfoDirectory();
+    }
+  }
 
   /// The release's extracted supplement, if it has one. Set by the patch
   /// command before building; Android patch builds read the release's object
@@ -465,16 +481,40 @@ More info: ${linkPercentageUrl.toLink()}.
   /// sit behind this gate.
   bool crashReportingEnabled = false;
 
-  /// Where the patch's Dart symbols go: the `--split-debug-info` directory the
-  /// user passed, or the default added to [extraBuildArgs] for an obfuscated
-  /// patch.
-  String? get splitDebugInfoPath {
-    return argResults.findOption(
-          CommonArguments.splitDebugInfoArg.name,
-          argParser: argParser,
-        ) ??
-        splitDebugInfoDirectory(extraBuildArgs);
+  /// Temporary `--split-debug-info` directory created when
+  /// [crashReportingEnabled] is true on a build that did not pass one.
+  /// Deleted once [uploadSymbolArtifacts] finishes.
+  Directory? _tempSplitDebugInfoDirectory;
+
+  String? get _configuredSplitDebugInfoPath =>
+      argResults.findOption(
+        CommonArguments.splitDebugInfoArg.name,
+        argParser: argParser,
+      ) ??
+      splitDebugInfoDirectory(_extraBuildArgs);
+
+  Directory? _ensureTempSplitDebugInfoDirectory() {
+    if (!crashReportingEnabled || debugInfoFileNames.isEmpty) return null;
+    if (_configuredSplitDebugInfoPath != null) return null;
+    return _tempSplitDebugInfoDirectory ??= Directory.systemTemp.createTempSync(
+      'shorebird_symbols_',
+    );
   }
+
+  void _deleteTempSplitDebugInfoDirectory() {
+    final directory = _tempSplitDebugInfoDirectory;
+    if (directory == null) return;
+    _tempSplitDebugInfoDirectory = null;
+    directory.deleteTemporarySync();
+  }
+
+  /// Where the patch's Dart symbols go: the `--split-debug-info` directory the
+  /// user passed, the default added to [extraBuildArgs] for an obfuscated
+  /// patch, or the temporary directory created for crash reporting symbol
+  /// extraction.
+  String? get splitDebugInfoPath =>
+      _configuredSplitDebugInfoPath ??
+      _ensureTempSplitDebugInfoDirectory()?.path;
 
   /// The name gen_snapshot or Flutter gives each architecture's debug info in
   /// [splitDebugInfoPath]. Empty for a patcher that does not upload symbol
@@ -487,7 +527,8 @@ More info: ${linkPercentageUrl.toLink()}.
   /// skipped, and a build that was given no `--split-debug-info`, leave
   /// nothing here even when an earlier build wrote to the shared directory.
   Map<Arch, File> debugInfoFiles({required Iterable<Arch> architectures}) {
-    final directory = splitDebugInfoPath;
+    final directory =
+        _configuredSplitDebugInfoPath ?? _tempSplitDebugInfoDirectory?.path;
     if (directory == null) return const {};
     final files = <Arch, File>{};
     for (final arch in architectures) {
@@ -512,27 +553,31 @@ More info: ${linkPercentageUrl.toLink()}.
     required int patchId,
     required Iterable<Arch> architectures,
   }) async {
-    if (!crashReportingEnabled) return;
-    for (final MapEntry(key: arch, value: debugInfo) in debugInfoFiles(
-      architectures: architectures,
-    ).entries) {
-      final index = symbolExtractor.writeIndex(
-        debugInfo: debugInfo,
-        output: File(p.setExtension(debugInfo.path, '.sbsymbols')),
-        image: SymbolImage.vmcode,
-      );
-      if (index != null) {
-        await codePushClientWrapper.createPatchSymbols(
-          appId: appId,
-          patchId: patchId,
-          platform: releaseType.releasePlatform,
-          arch: arch.arch,
-          format: SymbolsFormat.sbsymbols,
-          symbols: index,
+    try {
+      if (!crashReportingEnabled) return;
+      for (final MapEntry(key: arch, value: debugInfo) in debugInfoFiles(
+        architectures: architectures,
+      ).entries) {
+        final index = symbolExtractor.writeIndex(
+          debugInfo: debugInfo,
+          output: File(p.setExtension(debugInfo.path, '.sbsymbols')),
+          image: SymbolImage.vmcode,
         );
-      } else {
-        logger.detail('No symbol index extracted from ${debugInfo.path}');
+        if (index != null) {
+          await codePushClientWrapper.createPatchSymbols(
+            appId: appId,
+            patchId: patchId,
+            platform: releaseType.releasePlatform,
+            arch: arch.arch,
+            format: SymbolsFormat.sbsymbols,
+            symbols: index,
+          );
+        } else {
+          logger.detail('No symbol index extracted from ${debugInfo.path}');
+        }
       }
+    } finally {
+      _deleteTempSplitDebugInfoDirectory();
     }
   }
 
