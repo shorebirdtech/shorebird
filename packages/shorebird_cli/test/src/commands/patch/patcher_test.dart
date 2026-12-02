@@ -21,6 +21,7 @@ import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/rollout_schedule.dart';
 import 'package:shorebird_cli/src/shorebird_documentation.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
+import 'package:shorebird_cli/src/split_debug_info.dart';
 import 'package:shorebird_cli/src/symbols/sbsymbols.dart';
 import 'package:shorebird_cli/src/symbols/symbol_extractor.dart';
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
@@ -749,6 +750,161 @@ void main() {
           },
         );
       });
+
+      group('when crash reporting is on without --split-debug-info', () {
+        setUp(() {
+          when(
+            () => argResults.wasParsed(CommonArguments.splitDebugInfoArg.name),
+          ).thenReturn(false);
+          when(() => argResults.rest).thenReturn([]);
+        });
+
+        test(
+          'generates, uploads, and cleans up temporary debug info on default '
+          'builds',
+          () async {
+            final tempPath = splitDebugInfoDirectory(patcher.extraBuildArgs);
+            expect(tempPath, isNotNull);
+            expect(patcher.splitDebugInfoPath, equals(tempPath));
+            final tempDir = Directory(tempPath!);
+            expect(tempDir.existsSync(), isTrue);
+
+            final tempSymbols = File(p.join(tempPath, 'app.test-arm64.symbols'))
+              ..createSync(recursive: true)
+              ..writeAsStringSync('debug info');
+
+            await runWithOverrides(
+              () => patcher.uploadSymbolArtifacts(
+                appId: appId,
+                patchId: patchId,
+                architectures: const [Arch.arm64],
+              ),
+            );
+
+            verify(
+              () => symbolExtractor.writeIndex(
+                debugInfo: any(
+                  named: 'debugInfo',
+                  that: isA<File>().having(
+                    (f) => f.path,
+                    'path',
+                    tempSymbols.path,
+                  ),
+                ),
+                output: any(
+                  named: 'output',
+                  that: isA<File>().having(
+                    (f) => f.path,
+                    'path',
+                    p.setExtension(tempSymbols.path, '.sbsymbols'),
+                  ),
+                ),
+                image: SymbolImage.vmcode,
+              ),
+            ).called(1);
+            verify(
+              () => codePushClientWrapper.createPatchSymbols(
+                appId: appId,
+                patchId: patchId,
+                platform: ReleasePlatform.ios,
+                arch: 'aarch64',
+                format: SymbolsFormat.sbsymbols,
+                symbols: any(
+                  named: 'symbols',
+                  that: isA<File>().having(
+                    (f) => f.path,
+                    'path',
+                    p.setExtension(tempSymbols.path, '.sbsymbols'),
+                  ),
+                ),
+              ),
+            ).called(1);
+            expect(tempDir.existsSync(), isFalse);
+          },
+        );
+
+        test('cleans up temporary debug info when upload fails', () async {
+          final tempDir = Directory(
+            splitDebugInfoDirectory(patcher.extraBuildArgs)!,
+          );
+          File(p.join(tempDir.path, 'app.test-arm64.symbols'))
+            ..createSync(recursive: true)
+            ..writeAsStringSync('debug info');
+
+          when(
+            () => codePushClientWrapper.createPatchSymbols(
+              appId: any(named: 'appId'),
+              patchId: any(named: 'patchId'),
+              platform: any(named: 'platform'),
+              arch: any(named: 'arch'),
+              format: any(named: 'format'),
+              symbols: any(named: 'symbols'),
+            ),
+          ).thenThrow(Exception('upload failed'));
+
+          await expectLater(
+            () => runWithOverrides(
+              () => patcher.uploadSymbolArtifacts(
+                appId: appId,
+                patchId: patchId,
+                architectures: const [Arch.arm64],
+              ),
+            ),
+            throwsException,
+          );
+          expect(tempDir.existsSync(), isFalse);
+        });
+
+        test(
+          'cleans up temporary debug info when extraBuildArgs later sets '
+          '--split-debug-info',
+          () {
+            final tempDir = Directory(
+              splitDebugInfoDirectory(patcher.extraBuildArgs)!,
+            );
+            expect(tempDir.existsSync(), isTrue);
+
+            patcher.extraBuildArgs = ['--split-debug-info=build/symbols'];
+
+            expect(tempDir.existsSync(), isFalse);
+            expect(patcher.splitDebugInfoPath, equals('build/symbols'));
+          },
+        );
+
+        test(
+          'does not create a temporary directory when crash reporting is off '
+          'or debugInfoFileNames is empty',
+          () {
+            patcher.crashReportingEnabled = false;
+            expect(patcher.extraBuildArgs, isEmpty);
+            expect(patcher.splitDebugInfoPath, isNull);
+
+            patcher
+              ..crashReportingEnabled = true
+              ..testDebugInfoFileNames = null;
+            expect(patcher.extraBuildArgs, isEmpty);
+            expect(patcher.splitDebugInfoPath, isNull);
+          },
+        );
+      });
+
+      test(
+        'does not delete user-provided --split-debug-info after upload',
+        () async {
+          debugInfo();
+          final userDir = Directory(p.join(projectRoot.path, 'symbols'));
+
+          await runWithOverrides(
+            () => patcher.uploadSymbolArtifacts(
+              appId: appId,
+              patchId: patchId,
+              architectures: const [Arch.arm64],
+            ),
+          );
+
+          expect(userDir.existsSync(), isTrue);
+        },
+      );
     });
 
     group('createDiffBundle', () {

@@ -980,6 +980,54 @@ void main() {
         expect(func.tokensAt(2), 'insn,0xf9800120,x9,__DATA,__data+0x8,');
         expect(func.tokensAt(3), 'insn,0xf940000a,x0,__DATA,__data+0x8,');
       });
+
+      test('parseSectionOffset parses resolved section+offset tokens and '
+          'rejects non-offset or string-literal tokens', () {
+        expect(
+          MachOCanonicalInstruction.parseSectionOffset(
+            'add,x8,x8,__TEXT,__const+0x4,',
+          ),
+          (
+            prefix: 'add,x8,x8,__TEXT,__const',
+            sectionName: '__TEXT,__const',
+            offset: 0x4,
+          ),
+        );
+        expect(
+          MachOCanonicalInstruction.parseSectionOffset(
+            'insn,0xf940012a,x9,__DATA,__data+0x10',
+          ),
+          (
+            prefix: 'insn,0xf940012a,x9,__DATA,__data',
+            sectionName: '__DATA,__data',
+            offset: 0x10,
+          ),
+        );
+        expect(
+          MachOCanonicalInstruction.parseSectionOffset(
+            'adrp,x8,__DATA,__data+0x1000,',
+          ),
+          (
+            prefix: 'adrp,x8,__DATA,__data',
+            sectionName: '__DATA,__data',
+            offset: 0x1000,
+          ),
+        );
+
+        for (final nonOffset in const [
+          'add,x8,x8,S:__DATA,__const+0x4,',
+          'bl,+0x8,',
+          'insn,0x52800020,',
+          'ldr,x8,x8,G:_objc_msgSend,',
+          'add,x8,x8,__TEXT,__const+0x10000000000000000,',
+        ]) {
+          expect(
+            MachOCanonicalInstruction.parseSectionOffset(nonOffset),
+            isNull,
+            reason: nonOffset,
+          );
+        }
+      });
     });
 
     group('GOT slot canonicalization', () {

@@ -1028,6 +1028,250 @@ void main() {
         expect(diff.kind, MachODifferenceKind.functionCodeChanged);
         expect(diff.codeDiff!.isDataOffsetOnly, isTrue);
       });
+
+      group('content alignment for __const and __DATA,__data', () {
+        const constA = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+        const constB = [0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8];
+        const constC = [0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8];
+        const constNew1 = [0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8];
+        const constNew2 = [0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8];
+
+        const dataChanged = MachODifferenceKind.dataChanged;
+        const codeChanged = MachODifferenceKind.functionCodeChanged;
+
+        Uint8List buildAligned(
+          List<int> constBytes,
+          List<int> constOffsets, {
+          List<int>? dataBytes,
+          List<int>? dataOffsets,
+        }) => MachOBuilder.buildThin(
+          textInstructions: [
+            for (final off in constOffsets) ...[
+              Arm64Encoder.adrp(8, 2),
+              Arm64Encoder.addImm(8, 8, off),
+            ],
+            for (final off in dataOffsets ?? constOffsets) ...[
+              Arm64Encoder.adrp(9, 3),
+              Arm64Encoder.ldr(10, 9, off),
+            ],
+            Arm64Encoder.ret(),
+          ],
+          extraSections: [
+            MachOSectionSpec(
+              segname: '__TEXT',
+              sectname: '__const',
+              bytes: Uint8List.fromList(constBytes),
+              addr: 0x3000,
+            ),
+            MachOSectionSpec(
+              segname: '__DATA',
+              sectname: '__data',
+              bytes: Uint8List.fromList(dataBytes ?? constBytes),
+              addr: 0x4000,
+            ),
+          ],
+          symbols: const [MachOSymbolSpec(name: '_main')],
+        );
+
+        List<MachODifferenceKind> breakingKinds(Uint8List a, Uint8List b) =>
+            differ
+                .diffBytes(a, b)
+                .breakingDifferences
+                .map((d) => d.kind)
+                .toList();
+
+        test('reordered blocks compare equal without code or data diffs', () {
+          final result = differ.diffBytes(
+            buildAligned(
+              [...constA, ...constB],
+              const [0x0, 0x8],
+              dataBytes: [...constB, ...constC],
+            ),
+            buildAligned(
+              [...constB, ...constA],
+              const [0x8, 0x0],
+              dataBytes: [...constC, ...constB],
+            ),
+          );
+          expect(result.isSafe, isTrue);
+          expect(result.differences, isEmpty);
+        });
+
+        test('inserted or edited constants report breaking dataChanged '
+            'while shifted unchanged references avoid functionCodeChanged', () {
+          // Non-uniform shifts (+8 for constA, +16 for constB/constC).
+          expect(
+            breakingKinds(
+              buildAligned([...constA, ...constB, ...constC], const [0, 8, 16]),
+              buildAligned(
+                [...constNew1, ...constA, ...constNew2, ...constB, ...constC],
+                const [8, 24, 32],
+              ),
+            ),
+            [dataChanged, dataChanged],
+          );
+
+          const editedA = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x99];
+          expect(
+            breakingKinds(
+              buildAligned([...constA, ...constB], const [0x0, 0x8]),
+              buildAligned(
+                [...editedA, ...constNew1, ...constB],
+                const [0x0, 0x10],
+              ),
+            ),
+            [dataChanged, dataChanged],
+          );
+        });
+
+        test('redirecting a reference to an inserted, removed, or swapped '
+            'constant reports functionCodeChanged', () {
+          final base = buildAligned([...constA, ...constB], const [0x0]);
+          final cases = [
+            (
+              'inserted',
+              [...constNew1, ...constA, ...constB],
+              [dataChanged, codeChanged],
+            ),
+            ('removed', [...constB], [dataChanged, codeChanged]),
+            ('swapped', [...constB, ...constA], [codeChanged]),
+          ];
+          for (final (label, newConst, expectedKinds) in cases) {
+            expect(
+              breakingKinds(
+                base,
+                buildAligned(
+                  newConst,
+                  const [0x0],
+                  dataBytes: [...constA, ...constB],
+                ),
+              ),
+              expectedKinds,
+              reason: label,
+            );
+          }
+        });
+
+        test('reordered constants sharing leading or trailing bytes compare '
+            'equal', () {
+          const leInt1 = [0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+          const leInt2 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+          const sharedLead1 = [0x00, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+          const sharedLead2 = [0x00, 0x00, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44];
+
+          final result = differ.diffBytes(
+            buildAligned(
+              [...leInt1, ...leInt2],
+              const [0x0, 0x8],
+              dataBytes: [...sharedLead1, ...sharedLead2],
+            ),
+            buildAligned(
+              [...leInt2, ...leInt1],
+              const [0x8, 0x0],
+              dataBytes: [...sharedLead2, ...sharedLead1],
+            ),
+          );
+          expect(result.isSafe, isTrue);
+          expect(result.differences, isEmpty);
+        });
+
+        test('inserting a constant at +0x0 that shares leading bytes with '
+            'the shifted constant maps to the shifted offset', () {
+          const oldConst = [0x00, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+          const inserted = [0x00, 0x00, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44];
+          final base = buildAligned(oldConst, const [0x0]);
+
+          expect(
+            breakingKinds(
+              base,
+              buildAligned([...inserted, ...oldConst], const [0x8]),
+            ),
+            [dataChanged, dataChanged],
+          );
+          expect(
+            breakingKinds(
+              base,
+              buildAligned(
+                [...inserted, ...oldConst],
+                const [0x0],
+                dataBytes: oldConst,
+              ),
+            ),
+            [dataChanged, codeChanged],
+          );
+        });
+
+        test('aligns zero-prefixed constants after many repeated zero '
+            'windows', () {
+          final zeros24 = List<int>.filled(24, 0);
+          final leInts = [
+            for (var v = 1; v <= 4; v++) ...[v, 0, 0, 0, 0, 0, 0, 0],
+          ];
+          const structA = [0x00, 0x00, 0x00, 0x00, 0xaa, 0xbb, 0xcc, 0xdd];
+
+          // Pure reorder after 24 zeros and after 4 little-endian 64-bit ints.
+          final reordered = differ.diffBytes(
+            buildAligned(
+              [...zeros24, ...structA, ...constB],
+              const [0x18, 0x20],
+              dataBytes: [...leInts, ...structA, ...constB],
+              dataOffsets: const [0x20, 0x28],
+            ),
+            buildAligned(
+              [...zeros24, ...constB, ...structA],
+              const [0x20, 0x18],
+              dataBytes: [...leInts, ...constB, ...structA],
+              dataOffsets: const [0x28, 0x20],
+            ),
+          );
+          expect(reordered.isSafe, isTrue);
+          expect(reordered.differences, isEmpty);
+
+          // Insertion before structA still maps its shifted reference cleanly.
+          expect(
+            breakingKinds(
+              buildAligned([...zeros24, ...structA], const [0x18]),
+              buildAligned(
+                [...zeros24, ...constNew1, ...structA],
+                const [0x20],
+              ),
+            ),
+            [dataChanged, dataChanged],
+          );
+        });
+
+        test('handles empty, short, duplicate, and exhausted runs', () {
+          expect(
+            breakingKinds(
+              buildAligned(
+                const [],
+                const [],
+                dataBytes: constA,
+                dataOffsets: const [0x0],
+              ),
+              buildAligned(constA, const [], dataOffsets: const [0x0]),
+            ),
+            [dataChanged],
+          );
+          expect(
+            breakingKinds(
+              buildAligned(
+                [...constA, ...constB, ...constA],
+                const [0x0, 0x10],
+                dataBytes: [...constA, 0x01],
+                dataOffsets: const [0x0],
+              ),
+              buildAligned(
+                [...constNew1, ...constA, ...constNew2],
+                const [0x0, 0x10],
+                dataBytes: [...constNew1, ...constB, 0x01],
+                dataOffsets: const [0x0],
+              ),
+            ),
+            containsAll([dataChanged, codeChanged]),
+          );
+        });
+      });
     });
 
     group('GOT layout (shorebird#4492)', () {

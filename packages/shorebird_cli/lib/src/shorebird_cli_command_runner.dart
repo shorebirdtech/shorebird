@@ -236,13 +236,6 @@ class ShorebirdCliCommandRunner extends CompletionCommandRunner<int> {
       final jsonMode = topLevelResults['json'] == true;
       final devMode = topLevelResults['dev'] == true;
 
-      // In JSON mode, suppress verbose logging — it writes to stdout and
-      // would corrupt the JSON output. Verbose output still goes to the
-      // log file via ShorebirdLogger.detail.
-      if (!jsonMode && topLevelResults['verbose'] == true) {
-        logger.level = Level.verbose;
-      }
-
       final process = ShorebirdProcess();
       final shorebirdArtifacts = engineConfig.localEngineSrcPath != null
           ? const ShorebirdLocalEngineArtifacts()
@@ -263,7 +256,15 @@ class ShorebirdCliCommandRunner extends CompletionCommandRunner<int> {
       // package already disables ANSI automatically.
       final notices = ServerNotices();
       Future<int?> runWithRefs() => runScoped<Future<int?>>(
-        () => runCommand(topLevelResults),
+        () {
+          // Set here, inside the --json redirect, because a logger writes to
+          // the stdout of the zone it is first read in: read outside, it
+          // would print verbose (and all other) lines into the envelope.
+          if (topLevelResults['verbose'] == true) {
+            logger.level = Level.verbose;
+          }
+          return runCommand(topLevelResults);
+        },
         values: {
           serverNoticesRef.overrideWith(() => notices),
           engineConfigRef.overrideWith(() => engineConfig),

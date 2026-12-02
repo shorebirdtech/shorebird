@@ -277,6 +277,73 @@ class CodePushClient {
     return json['level'] as String?;
   }
 
+  /// The plan the currently logged-in user's own account is on, with its
+  /// overage settings.
+  Future<Plan> getPlan() async {
+    final response = await _httpClient.get(Uri.parse('$_v1/plan'));
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+
+    return Plan.fromJson(json.decode(response.body) as Map<String, dynamic>);
+  }
+
+  /// Changes the overage settings on the billing account the currently
+  /// logged-in user owns. A null argument leaves that setting unchanged;
+  /// [removeOverageSpendCap] removes the spending cap.
+  Future<void> updateOverageSettings({
+    bool? patchOverageEnabled,
+    bool? appOverageEnabled,
+    int? overageSpendCapCents,
+    bool removeOverageSpendCap = false,
+  }) async {
+    final response = await _httpClient.patch(
+      Uri.parse('$_v1/users/me'),
+      body: json.encode(
+        UpdateUserRequest(
+          patchOverageEnabled: patchOverageEnabled,
+          appOverageEnabled: appOverageEnabled,
+          overageSpendCapCents: overageSpendCapCents,
+          removeOverageSpendCap: removeOverageSpendCap ? true : null,
+        ).toJson(),
+      ),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+  }
+
+  /// Creates a Stripe billing portal session on the currently logged-in
+  /// user's own Stripe customer and returns its URL. Stripe sends the
+  /// person to [returnUrl] when they leave. With [paymentMethodUpdate], the
+  /// portal opens straight on the payment method form.
+  Future<Uri> createBillingPortalSession({
+    required Uri returnUrl,
+    bool paymentMethodUpdate = false,
+  }) async {
+    final response = await _httpClient.post(
+      Uri.parse('$_v1/users/me/billing/portal'),
+      body: json.encode(
+        CreateBillingPortalSessionRequest(
+          returnUrl: returnUrl,
+          flow: paymentMethodUpdate
+              ? CreateBillingPortalSessionRequest.flowValue
+              : null,
+        ).toJson(),
+      ),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+
+    return CreateBillingPortalSession200Response.fromJson(
+      json.decode(response.body) as Map<String, dynamic>,
+    ).url;
+  }
+
   /// Sets the currently logged-in user's display name to [displayName].
   Future<void> updateCurrentUser({required String displayName}) async {
     final response = await _httpClient.patch(

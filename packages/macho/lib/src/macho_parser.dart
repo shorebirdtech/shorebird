@@ -571,6 +571,34 @@ class MachOCanonicalInstruction {
   /// Whether this instruction carries a resolved string literal (`S:...`).
   bool get hasStringLiteral => tokens.contains('S:');
 
+  static final RegExp _sectionOffsetTarget = RegExp(
+    r'^([^,\s][^,+]*(?:,[^,+\s]+)*,([^,:+\s]+,[^,:+\s]+))\+0x([0-9a-fA-F]+)$',
+  );
+
+  /// Parses a trailing `<segname>,<sectname>+0x<hex>` reference from canonical
+  /// instruction [tokens].
+  ///
+  /// Returns the prefix before `+0x<hex>`, the `<segname>,<sectname>` section
+  /// name, and the parsed byte offset, or `null` if [tokens] carries a string
+  /// literal or does not end in a section-relative offset.
+  static ({String prefix, String sectionName, int offset})? parseSectionOffset(
+    String tokens,
+  ) {
+    if (!tokens.contains('+0x') || tokens.contains('S:')) return null;
+    final trimmed = tokens.endsWith(',')
+        ? tokens.substring(0, tokens.length - 1)
+        : tokens;
+    final match = _sectionOffsetTarget.firstMatch(trimmed);
+    if (match == null) return null;
+    final offset = int.tryParse(match.group(3)!, radix: 16);
+    if (offset == null) return null;
+    return (
+      prefix: match.group(1)!,
+      sectionName: match.group(2)!,
+      offset: offset,
+    );
+  }
+
   /// Splits [tokens] into comma-separated tokens.
   List<String> _splitTokens() {
     final trimmed = tokens.endsWith(',')

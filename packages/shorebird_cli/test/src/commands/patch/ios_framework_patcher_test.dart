@@ -278,6 +278,7 @@ void main() {
             archiveDiffer: any(named: 'archiveDiffer'),
             allowAssetChanges: any(named: 'allowAssetChanges'),
             allowNativeChanges: any(named: 'allowNativeChanges'),
+            warnOnlyOnLayoutNoise: any(named: 'warnOnlyOnLayoutNoise'),
           ),
         ).thenAnswer((_) async => diffStatus);
       });
@@ -298,6 +299,7 @@ void main() {
             archiveDiffer: any(named: 'archiveDiffer'),
             allowAssetChanges: any(named: 'allowAssetChanges'),
             allowNativeChanges: any(named: 'allowNativeChanges'),
+            warnOnlyOnLayoutNoise: true,
           ),
         ).called(1);
       });
