@@ -29,7 +29,7 @@ class AndroidReleaser extends Releaser {
 
   /// The architectures the built app bundle actually produced, once
   /// [prepareReleaseArtifacts] has inspected it.
-  Set<Arch>? _uploadedArchitectures;
+  Set<Arch>? _preparedArchitectures;
 
   @override
   ReleaseType get releaseType => ReleaseType.android;
@@ -41,7 +41,7 @@ class AndroidReleaser extends Releaser {
   };
 
   @override
-  Set<Arch> get builtArchitectures => _uploadedArchitectures ?? architectures;
+  Set<Arch> get builtArchitectures => _preparedArchitectures ?? architectures;
 
   @override
   String get supplementPlatformSubdir => 'android';
@@ -88,7 +88,7 @@ class AndroidReleaser extends Releaser {
 
   @override
   Future<FileSystemEntity> buildReleaseArtifacts() async {
-    _uploadedArchitectures = null;
+    _preparedArchitectures = null;
     // The APK is built after the obfuscation map check, with the same
     // arguments as the AAB.
     final (aab, buildArgs, base64PublicKey) = await runReleaseBuild(
@@ -183,7 +183,7 @@ class AndroidReleaser extends Releaser {
           stagingDirectory: stagingDirectory,
           flavor: flavor,
         );
-    _uploadedArchitectures = {
+    _preparedArchitectures = {
       for (final arch in architectures)
         if (artifacts.any((artifact) => artifact.arch == arch.arch)) arch,
     };

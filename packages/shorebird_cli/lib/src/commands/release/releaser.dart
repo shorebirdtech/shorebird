@@ -66,6 +66,12 @@ abstract class Releaser {
   /// one architecture per machine and adds the other to the same release.
   Future<bool> addsToActiveRelease(Release release) async => false;
 
+  /// What sets this run's release bundle (`--no-upload`) apart from another
+  /// of the same version and platform, added to its file name. Null on
+  /// platforms that build every architecture in one run; Windows names the
+  /// architecture, so an x64 and an arm64 bundle don't replace each other.
+  String? get bundleNameSuffix => null;
+
   /// The root directory of the current project.
   Directory get projectRoot => shorebirdEnv.getShorebirdProjectRoot()!;
 
@@ -229,7 +235,7 @@ abstract class Releaser {
       verifyObfuscationMap();
       return result;
     } on Object {
-      _deleteTempSplitDebugInfoDirectory();
+      deleteTempSplitDebugInfoDirectory();
       rethrow;
     }
   }
@@ -487,7 +493,10 @@ abstract class Releaser {
   /// Deleted once [uploadSymbolArtifacts] finishes or [runReleaseBuild] fails.
   Directory? _tempSplitDebugInfoDirectory;
 
-  void _deleteTempSplitDebugInfoDirectory() {
+  /// Deletes the temporary `--split-debug-info` directory, if this run made
+  /// one, and forgets the symbol indexes written into it. `shorebird release`
+  /// calls this once the indexes are uploaded, or saved into a bundle.
+  void deleteTempSplitDebugInfoDirectory() {
     final directory = _tempSplitDebugInfoDirectory;
     if (directory == null) return;
     _tempSplitDebugInfoDirectory = null;
@@ -561,6 +570,10 @@ abstract class Releaser {
   /// own would otherwise upload a patch's index as its own and name every
   /// frame after the patch's code.
   Map<Arch, File> _symbolIndexes = const {};
+
+  /// The SBSY v1 indexes [extractSymbolIndexes] wrote, by architecture: what
+  /// [uploadSymbolArtifacts] uploads.
+  Map<Arch, File> get symbolIndexes => _symbolIndexes;
 
   /// Platform subdirectory for the supplement directory (e.g. 'android',
   /// 'ios'). Used to construct `build/<platformSubdir>/shorebird/`.
@@ -719,7 +732,7 @@ abstract class Releaser {
         );
       }
     } finally {
-      _deleteTempSplitDebugInfoDirectory();
+      deleteTempSplitDebugInfoDirectory();
     }
   }
 

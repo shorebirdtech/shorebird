@@ -23,6 +23,11 @@ class ReleaseBundleException implements Exception {
   String toString() => message;
 }
 
+/// One architecture's SBSY v1 symbol index in a [ReleaseBundle]: what crash
+/// symbolication reads to name a crash report's frames. `arch` is the name
+/// the server knows the architecture by (e.g. `aarch64`).
+typedef ReleaseBundleSymbols = ({String arch, File file});
+
 /// {@template release_bundle}
 /// A release that was built but not uploaded: everything `shorebird upload`
 /// needs to publish it, in one zip file.
@@ -31,8 +36,9 @@ class ReleaseBundleException implements Exception {
 /// one place (or before QA, or before signing) and published later from
 /// anywhere, without the project or a rebuild.
 ///
-/// The zip holds a JSON manifest, [manifestFileName], and the artifact files
-/// under `artifacts/`. The manifest records each artifact's SHA-256, so a
+/// The zip holds a JSON manifest, [manifestFileName], the artifact files
+/// under `artifacts/` and the symbol indexes under `symbols/`. The manifest
+/// records each file's SHA-256, so a
 /// bundle that was changed or truncated after it was written is refused
 /// rather than uploaded.
 /// {@endtemplate}
@@ -51,6 +57,7 @@ class ReleaseBundle {
     this.target,
     this.supplement,
     this.signing,
+    this.symbols = const [],
   });
 
   /// The version of the bundle format this CLI writes and reads. Bump it when
@@ -102,6 +109,11 @@ class ReleaseBundle {
   /// is uploaded. Null for a build that predates patch signing.
   final ArtifactSigningRequest? signing;
 
+  /// The symbol indexes `shorebird release` would have uploaded, one per
+  /// architecture. Empty when the app had crash reporting off when the
+  /// release was built.
+  final List<ReleaseBundleSymbols> symbols;
+
   /// The platform of the release.
   ReleasePlatform get platform => releaseType.releasePlatform;
 
@@ -126,6 +138,19 @@ class ReleaseBundle {
       };
     }
 
+    Future<Json> describeSymbols(
+      ReleaseBundleSymbols symbols,
+      int index,
+    ) async {
+      final path = 'symbols/$index/${p.basename(symbols.file.path)}';
+      entries.add((symbols.file, path));
+      return {
+        'path': path,
+        'arch': symbols.arch,
+        'sha256': await _sha256(symbols.file),
+      };
+    }
+
     final manifest = <String, dynamic>{
       'format_version': formatVersion,
       'app_id': appId,
@@ -145,6 +170,10 @@ class ReleaseBundle {
       'supplement': supplement == null
           ? null
           : await describe(supplement!, artifacts.length),
+      'symbols': [
+        for (final (index, entry) in symbols.indexed)
+          await describeSymbols(entry, index),
+      ],
     };
     final manifestJson = const JsonEncoder.withIndent('  ').convert(manifest);
 
@@ -182,9 +211,18 @@ class ReleaseBundle {
     final outPath = directory.path;
 
     try {
-      // The zip decoder reads what it can, so a file that isn't a zip reads
-      // as an empty one, with no manifest.
-      final manifestJson = await Isolate.run(() => _readManifest(zipPath));
+      final String? manifestJson;
+      try {
+        manifestJson = await Isolate.run(() => _readManifest(zipPath));
+      } on FormatException catch (error) {
+        // Not a zip, or a truncated or damaged one: the decoder checks each
+        // entry's CRC, so it refuses rather than reading what it can.
+        throw ReleaseBundleException(
+          '${file.path} is not a zip file, or it is damaged '
+          '(${error.message}). Pass the zip that `shorebird release '
+          '--no-upload` wrote, or build the bundle again.',
+        );
+      }
       if (manifestJson == null) {
         throw ReleaseBundleException(
           '${file.path} is not a release bundle (no $manifestFileName in '
@@ -230,7 +268,14 @@ class ReleaseBundle {
           '${file.path} lists no artifacts. Build the bundle again.',
         );
       }
-      final paths = [for (final a in artifactsJson) a['path'] as String];
+      // Absent from a bundle written before symbols were carried.
+      final symbolsJson = [
+        for (final entry in manifest['symbols'] as List<dynamic>? ?? const [])
+          entry as Json,
+      ];
+      final paths = [
+        for (final a in [...artifactsJson, ...symbolsJson]) a['path'] as String,
+      ];
       for (final path in paths) {
         if (!_isSafeRelativePath(path)) {
           throw ReleaseBundleException(
@@ -250,16 +295,21 @@ class ReleaseBundle {
         );
       }
 
-      Future<ReleaseArtifactUpload> readArtifact(Json json) async {
+      Future<File> readFile(Json json) async {
         final path = json['path'] as String;
-        final artifactFile = File(_localPath(outPath, path));
-        if (await _sha256(artifactFile) != json['sha256'] as String) {
+        final extracted = File(_localPath(outPath, path));
+        if (await _sha256(extracted) != json['sha256'] as String) {
           throw ReleaseBundleException(
             '$path in ${file.path} does not match the hash in its manifest. '
             'The bundle was changed or damaged after it was written; build '
             'it again.',
           );
         }
+        return extracted;
+      }
+
+      Future<ReleaseArtifactUpload> readArtifact(Json json) async {
+        final artifactFile = await readFile(json);
         return ReleaseArtifactUpload(
           file: artifactFile,
           name: json['name'] as String,
@@ -290,6 +340,10 @@ class ReleaseBundle {
         signing: ArtifactSigningRequest.maybeFromJson(
           manifest['signing'] as Json?,
         ),
+        symbols: [
+          for (final entry in symbolsJson)
+            (arch: entry['arch'] as String, file: await readFile(entry)),
+        ],
       );
     } on ReleaseBundleException {
       rethrow;
@@ -336,7 +390,9 @@ class ReleaseBundle {
   static String? _readManifest(String zipPath) {
     final input = InputFileStream(zipPath);
     try {
-      final entry = ZipDecoder().decodeStream(input).findFile(manifestFileName);
+      final entry = ZipDecoder()
+          .decodeStream(input, verify: true)
+          .findFile(manifestFileName);
       if (entry == null || !_isRegularFile(entry)) return null;
       return utf8.decode(entry.content);
     } finally {
@@ -354,7 +410,7 @@ class ReleaseBundle {
   ) {
     final input = InputFileStream(zipPath);
     try {
-      final archive = ZipDecoder().decodeStream(input);
+      final archive = ZipDecoder().decodeStream(input, verify: true);
       for (final path in paths) {
         final entry = archive.findFile(path);
         if (entry == null || !_isRegularFile(entry)) return path;

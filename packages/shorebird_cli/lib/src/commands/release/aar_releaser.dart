@@ -36,7 +36,7 @@ class AarReleaser extends Releaser {
 
   /// The architectures the built archive actually produced, once
   /// [prepareReleaseArtifacts] has inspected it.
-  Set<Arch>? _uploadedArchitectures;
+  Set<Arch>? _preparedArchitectures;
 
   @override
   ReleaseType get releaseType => ReleaseType.aar;
@@ -48,7 +48,7 @@ class AarReleaser extends Releaser {
   };
 
   @override
-  Set<Arch> get builtArchitectures => _uploadedArchitectures ?? architectures;
+  Set<Arch> get builtArchitectures => _preparedArchitectures ?? architectures;
 
   @override
   String get supplementPlatformSubdir => 'android';
@@ -72,7 +72,7 @@ class AarReleaser extends Releaser {
 
   @override
   Future<FileSystemEntity> buildReleaseArtifacts() async {
-    _uploadedArchitectures = null;
+    _preparedArchitectures = null;
     await assertReleaseVersionCanBeBuiltIn();
     await runReleaseBuild(
       (buildArgs, base64PublicKey) => artifactBuilder.buildAar(
@@ -134,7 +134,7 @@ class AarReleaser extends Releaser {
           extractedAarDir: extractedAarDir.path,
           architectures: architectures,
         );
-    _uploadedArchitectures = {
+    _preparedArchitectures = {
       for (final arch in architectures)
         if (artifacts.any((artifact) => artifact.arch == arch.arch)) arch,
     };
