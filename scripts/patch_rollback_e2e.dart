@@ -14,7 +14,8 @@
 //   patch 2 published          -> patch_2
 //   patch 2 rolled back        -> patch_1  (back to the prior patch)
 //   patch 2 rolled forward     -> patch_2
-//   patch 2 truncated on disk  -> release or patch_1, not a crash
+//   patch 2 truncated on disk  -> release or patch_1, refused by the updater
+//   and the next launch        -> release or patch_1
 //   patches 2 and 1 rolled back -> release (back to the release)
 //
 // Every launch also loads a JSON asset from the bundle and prints what it
@@ -23,7 +24,9 @@
 // patch yet.
 //
 // The truncated patch checks the updater's boot validation: an installed patch
-// whose file is shorter than the one downloaded must not be booted.
+// whose file is shorter than the one downloaded must not be booted. The check
+// requires the updater's own refusal in the log, since the engine falls back
+// to the release on its own when a patch fails to load.
 //
 // All of this is the updater's shared Rust and the engine's shared code, with
 // no Android or iOS code of its own (where patches are stored is passed in,
@@ -166,40 +169,61 @@ Future<void> main() async {
 String? assetIn(String log) =>
     RegExp(r'e2e-asset: (\S+)').firstMatch(log)?.group(1);
 
-/// Cuts installed patch 2 to half its size, then launches the install once and
-/// checks it boots the release or patch 1 rather than crashing.
+/// Cuts installed patch 2 to half its size, then launches the install twice
+/// and checks each boots the release or patch 1 rather than crashing. The
+/// first must be the updater's size check refusing patch 2, not the engine's
+/// own fallback when a patch fails to load, which would also boot the release.
+/// The second checks patch 2 stays refused.
 Future<void> checkTruncated(Directory install, Directory home) async {
-  const step = 'patch 2 truncated on disk';
-  final patch = home
+  final patches = home
       .listSync(recursive: true)
       .whereType<File>()
       .where((f) => f.path.endsWith('/patches/2/dlc.vmcode'))
-      .singleOrNull;
-  if (patch == null) throw Exception('Patch 2 is not installed under $home.');
+      .toList();
+  if (patches.length != 1) {
+    throw Exception('Expected one installed patch 2 under $home: $patches');
+  }
+  final patch = patches.single;
   final size = patch.lengthSync();
   patch.openSync(mode: FileMode.append)
     ..truncateSync(size ~/ 2)
     ..closeSync();
   print('Truncated ${patch.path} from $size to ${size ~/ 2} bytes.');
 
-  final stopwatch = Stopwatch()..start();
-  final process = await startLinux(install, home);
-  final (booted, log) = await watch(
-    process,
-    until: RegExp('e2e-label: '),
-    timeout: bootTimeout,
-  );
-  final exitCode = await process.exitCode;
-  final running = booted ? labelIn(log)! : 'nothing (exit code $exitCode)';
-  record(
-    step,
-    expected: 'release or patch_1',
-    pass: running == 'release' || running == 'patch_1',
-    running: running,
-    asset: assetIn(log),
-    elapsed: stopwatch.elapsed,
-    logs: {'launch': log},
-  );
+  for (final (step, refusal) in [
+    ('patch 2 truncated on disk', true),
+    ('next launch', false),
+  ]) {
+    final stopwatch = Stopwatch()..start();
+    final process = await startLinux(install, home);
+    final (booted, log) = await watch(
+      process,
+      until: RegExp('e2e-label: '),
+      timeout: bootTimeout,
+    );
+    final exitCode = await process.exitCode;
+    var running = booted ? labelIn(log)! : 'nothing (exit code $exitCode)';
+    var pass = running == 'release' || running == 'patch_1';
+    // The updater's line (lifecycle.rs) when a patch fails its boot check,
+    // and the engine's (shorebird.cc) when a patch it was given won't load.
+    if (refusal && !log.contains('Patch 2 failed validation')) {
+      pass = false;
+      running += ', updater logged no refusal';
+    }
+    if (log.contains('Shorebird: patch load failed')) {
+      pass = false;
+      running += ', engine fell back on a failed load';
+    }
+    record(
+      step,
+      expected: 'release or patch_1',
+      pass: pass,
+      running: running,
+      asset: assetIn(log),
+      elapsed: stopwatch.elapsed,
+      logs: {'launch': log},
+    );
+  }
 }
 
 /// Adds [step]'s row to the report: what it [expected], what was [running],
