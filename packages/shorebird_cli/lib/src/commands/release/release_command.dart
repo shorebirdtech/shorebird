@@ -91,10 +91,12 @@ class ReleaseCommand extends ShorebirdCommand {
         'upload',
         defaultsTo: true,
         help:
-            'Upload the release to Shorebird once it is built. With '
-            '--no-upload, the release is built and checked, then saved as a '
-            'bundle under build/shorebird/ for `shorebird upload` to publish '
-            'later (e.g. after QA or signing, or from another machine).',
+            'Upload the release to Shorebird once it is built (the default). '
+            'Advanced: with --no-upload, the release is built and checked, '
+            'then saved as a bundle under build/shorebird/ for '
+            '`shorebird upload` to publish later, for pipelines that build '
+            'and publish on different machines. Most apps should not need '
+            'it.',
       )
       ..addOption(
         CommonArguments.exportOptionsPlistArg.name,

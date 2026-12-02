@@ -27,13 +27,14 @@ class UploadCommand extends ShorebirdCommand {
   @override
   String get description =>
       'Publishes a release that `shorebird release --no-upload` built.\n\n'
-      '`shorebird release --no-upload` builds a release, checks it, and saves '
-      'it as a bundle (a zip under build/shorebird/) instead of uploading it. '
-      'This command uploads that bundle and publishes the release, exactly as '
-      '`shorebird release` would have. It does not need the project or a '
-      'rebuild, so a release can be built before QA or signing, or on another '
-      'machine, and published once it is approved. Patches can be made for '
-      'the release once it is published.\n\n'
+      'Advanced: most apps should use `shorebird release`, which builds and '
+      'publishes in one step. For pipelines that build and publish on '
+      'different machines, `shorebird release --no-upload` builds a release, '
+      'checks it, and saves it as a bundle (a zip under build/shorebird/) '
+      'instead of uploading it. This command uploads that bundle and '
+      'publishes the release, exactly as `shorebird release` would have. It '
+      'does not need the project or a rebuild. Patches can be made for the '
+      'release once it is published.\n\n'
       '${ShorebirdCommand.jsonHint(
         'shorebird upload build/shorebird/release-1.0.0+1-android.zip '
         '--json',

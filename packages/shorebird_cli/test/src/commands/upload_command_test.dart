@@ -230,6 +230,7 @@ void main() {
       expect(command.name, equals('upload'));
       expect(command.invocation, equals('shorebird upload <bundle>'));
       expect(command.description, contains('--no-upload'));
+      expect(command.description, contains('Advanced'));
     });
 
     test('requires exactly one bundle path', () async {

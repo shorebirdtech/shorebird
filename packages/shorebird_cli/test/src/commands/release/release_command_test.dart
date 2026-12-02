@@ -277,6 +277,12 @@ void main() {
       expect(command.description, isNotEmpty);
     });
 
+    test('presents --no-upload as the advanced path, uploading by default', () {
+      final option = command.argParser.options['upload']!;
+      expect(option.defaultsTo, isTrue);
+      expect(option.help, contains('Advanced'));
+    });
+
     test('accepts a hidden --dd-max-bytes option with no default', () {
       final option = ReleaseCommand()
           .argParser
