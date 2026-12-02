@@ -5,12 +5,14 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as p;
 import 'package:platform/platform.dart';
+import 'package:pub_semver/pub_semver.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/archive_analysis/archive_analysis.dart';
 import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/code_signer.dart';
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/commands/apple_build_helpers.dart';
 import 'package:shorebird_cli/src/commands/patch/patch.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
@@ -268,6 +270,26 @@ void main() {
     group('assertPreconditions', () {
       setUp(() {
         when(() => doctor.macosCommandValidators).thenReturn([flavorValidator]);
+      });
+
+      test('leaves the executable memory entitlement to the build', () {
+        when(() => doctor.macosCommandValidators).thenReturn([
+          MacosEntitlementsValidator(),
+          flavorValidator,
+        ]);
+        final validators = runWithOverrides(
+          () => patcher.applePlatformValidators,
+        );
+        expect(validators, hasLength(2));
+        expect(
+          validators.first,
+          isA<MacosEntitlementsValidator>().having(
+            (v) => v.checkExecutableMemory,
+            'checkExecutableMemory',
+            isFalse,
+          ),
+        );
+        expect(validators.last, flavorValidator);
       });
 
       group('when validation succeeds', () {
@@ -548,6 +570,55 @@ This may indicate that the patch contains native changes, which cannot be applie
           File(
             invocation.namedArguments[#destination] as String,
           ).createSync(recursive: true);
+        });
+      });
+
+      group('when the executable memory entitlement is missing', () {
+        setUp(() {
+          when(
+            () => shorebirdEnv.getFlutterProjectRoot(),
+          ).thenReturn(projectRoot);
+          when(() => shorebirdEnv.getPubspecYaml()).thenReturn(null);
+          when(() => shorebirdFlutter.getConfig()).thenReturn({
+            'enable-macos-arm64-only': 'true',
+          });
+          File(
+              p.join(
+                projectRoot.path,
+                'macos',
+                'Runner',
+                'Release.entitlements',
+              ),
+            )
+            ..createSync(recursive: true)
+            ..writeAsStringSync('''
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.network.client</key>
+	<true/>
+</dict>
+</plist>
+''');
+        });
+
+        test("fails before building with the release's Flutter before "
+            '3.50.2', () async {
+          when(
+            () => shorebirdFlutter.getVersion(),
+          ).thenAnswer((_) async => Version(3, 50, 1));
+          await expectLater(
+            () => runWithOverrides(patcher.buildPatchArtifact),
+            throwsA(isA<CommandError>()),
+          );
+          verifyNever(
+            () => artifactBuilder.buildMacos(
+              args: any(named: 'args'),
+              flavor: any(named: 'flavor'),
+              target: any(named: 'target'),
+            ),
+          );
         });
       });
 

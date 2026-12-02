@@ -390,20 +390,99 @@ void main() {
           );
         });
 
-        test('builds an arm64-only app with the target Flutter '
-            '3.50.2', () async {
+        test('fails before building a universal app with the target '
+            'Flutter 3.50.2', () async {
           when(
             () => shorebirdFlutter.getVersion(),
           ).thenAnswer((_) async => Version(3, 50, 2));
-          await runWithOverrides(releaser.buildReleaseArtifacts);
-          verify(
+          when(() => shorebirdFlutter.getConfig()).thenReturn({});
+          await expectLater(
+            () => runWithOverrides(releaser.buildReleaseArtifacts),
+            throwsA(isA<CommandError>()),
+          );
+          verifyNever(
             () => artifactBuilder.buildMacos(
               flavor: any(named: 'flavor'),
               target: any(named: 'target'),
               args: any(named: 'args'),
               base64PublicKey: any(named: 'base64PublicKey'),
             ),
-          ).called(1);
+          );
+        });
+
+        group('with the target Flutter 3.50.2, arm64 only', () {
+          late Directory supplementDirectory;
+
+          void writeAppBinary({required int cpuType}) {
+            final header = Uint8List(32);
+            ByteData.sublistView(header)
+              ..setUint32(0, 0xfeedfacf, Endian.little)
+              ..setUint32(4, cpuType, Endian.little);
+            File(
+                p.join(
+                  appDirectory.path,
+                  'Contents',
+                  'Frameworks',
+                  'App.framework',
+                  'App',
+                ),
+              )
+              ..createSync(recursive: true)
+              ..writeAsBytesSync(header);
+          }
+
+          setUp(() {
+            when(
+              () => shorebirdFlutter.getVersion(),
+            ).thenAnswer((_) async => Version(3, 50, 2));
+            supplementDirectory = Directory.systemTemp.createTempSync();
+            when(
+              () => shorebirdEnv.macosSupplementDirectory,
+            ).thenReturn(supplementDirectory);
+          });
+
+          test('builds an app that runs arm64 patches through the '
+              'interpreter', () async {
+            writeAppBinary(cpuType: 0x0100000c);
+            File(
+              p.join(supplementDirectory.path, 'App.ref.link'),
+            ).createSync();
+            await runWithOverrides(releaser.buildReleaseArtifacts);
+            expect(releaser.builtArchitectures, equals({Arch.arm64}));
+          });
+
+          test('fails after the build when the app has an x86_64 '
+              'slice', () async {
+            writeAppBinary(cpuType: 0x01000007);
+            File(
+              p.join(supplementDirectory.path, 'App.ref.link'),
+            ).createSync();
+            await expectLater(
+              () => runWithOverrides(releaser.buildReleaseArtifacts),
+              throwsA(
+                isA<CommandError>().having(
+                  (e) => e.message,
+                  'message',
+                  contains('the app includes x86_64'),
+                ),
+              ),
+            );
+          });
+
+          test('fails after the build when the arm64 snapshot was not '
+              'linked for the interpreter', () async {
+            writeAppBinary(cpuType: 0x0100000c);
+            await expectLater(
+              () => runWithOverrides(releaser.buildReleaseArtifacts),
+              throwsA(
+                isA<CommandError>().having(
+                  (e) => e.message,
+                  'message',
+                  contains('loads arm64 patches as machine code'),
+                ),
+              ),
+            );
+          });
         });
       });
 

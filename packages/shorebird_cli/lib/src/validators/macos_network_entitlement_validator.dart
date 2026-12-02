@@ -1,10 +1,14 @@
 import 'dart:io';
 
+import 'package:mason_logger/mason_logger.dart';
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
+import 'package:shorebird_cli/src/command_error.dart';
+import 'package:shorebird_cli/src/commands/patch/macos_patcher.dart';
 import 'package:shorebird_cli/src/flutter_version_constraints.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/platform/apple/plist.dart';
+import 'package:shorebird_cli/src/platform/platform.dart' show Arch;
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
 import 'package:shorebird_cli/src/validators/validators.dart';
@@ -97,22 +101,114 @@ The command you are running must be run within a Flutter app project that suppor
     }
 
     final plistFile = _releaseEntitlementsPlist!;
-    final required = {
-      networkClientEntitlementKey: 'Outgoing Connections',
-      if (checkExecutableMemory && await requiresExecutableMemory())
-        allowUnsignedExecutableMemoryKey: 'Allow Unsigned Executable Memory',
-    };
+    ValidationIssue missing(String key, String name) => ValidationIssue(
+      severity: ValidationIssueSeverity.error,
+      message: '${plistFile.path} is missing the $name ($key) entitlement.',
+      fix: () => addEntitlementToPlist(plistFile, key: key),
+    );
     return [
-      for (final MapEntry(key: key, value: name) in required.entries)
-        if (!hasEntitlement(plistFile: plistFile, key: key))
-          ValidationIssue(
-            severity: ValidationIssueSeverity.error,
-            message:
-                '${plistFile.path} is missing the $name ($key) entitlement.',
-            fix: () => addEntitlementToPlist(plistFile, key: key),
-          ),
+      if (!hasEntitlement(
+        plistFile: plistFile,
+        key: networkClientEntitlementKey,
+      ))
+        missing(networkClientEntitlementKey, 'Outgoing Connections'),
+      // Only an app missing the entitlement asks which Flutter and which
+      // architectures it builds with, which runs git and `flutter config`.
+      if (checkExecutableMemory &&
+          !hasEntitlement(
+            plistFile: plistFile,
+            key: allowUnsignedExecutableMemoryKey,
+          ) &&
+          await requiresExecutableMemory())
+        missing(
+          allowUnsignedExecutableMemoryKey,
+          'Allow Unsigned Executable Memory',
+        ),
     ];
   }
+
+  /// [validators] with this validator's executable memory check left out, for
+  /// a command's preconditions, which run before the Flutter it builds with is
+  /// installed. The command checks it with [assertBeforeBuild] instead.
+  static List<Validator> withoutExecutableMemoryCheck(
+    List<Validator> validators,
+  ) => [
+    for (final validator in validators)
+      if (validator is MacosEntitlementsValidator)
+        MacosEntitlementsValidator(checkExecutableMemory: false)
+      else
+        validator,
+  ];
+
+  /// Checks the entitlements with the Flutter the command builds with in
+  /// scope, and throws a [CommandError] for the first one missing. Call
+  /// before building.
+  static Future<void> assertBeforeBuild() async {
+    final validator = MacosEntitlementsValidator();
+    if (!validator.canRunInCurrentContext()) return;
+    final issue = (await validator.validate())
+        .where((issue) => issue.severity == ValidationIssueSeverity.error)
+        .firstOrNull;
+    if (issue == null) return;
+    throw CommandError(
+      message: issue.message,
+      hint: _executableMemoryHint,
+      exitCode: ExitCode.config,
+    );
+  }
+
+  /// Checks a built release App against its entitlements. Without the allow
+  /// unsigned executable memory entitlement, the App may hold only an arm64
+  /// slice ([architectures]), and its arm64 snapshot must have been built to
+  /// run patches through the interpreter, which leaves
+  /// [MacosPatcher.arm64LinkMarkerFileName] in
+  /// [ShorebirdEnv.macosSupplementDirectory].
+  ///
+  /// [assertBeforeBuild] decides from the Flutter version and settings; this
+  /// checks what was built, so a Flutter that turns out not to run arm64
+  /// patches through the interpreter can't ship an app whose patches won't
+  /// load.
+  static void assertBuiltAppCanLoadPatches({
+    required Set<Arch> architectures,
+  }) {
+    final validator = MacosEntitlementsValidator();
+    if (!validator.canRunInCurrentContext()) return;
+    final plistFile = validator._releaseEntitlementsPlist;
+    if (plistFile == null ||
+        hasEntitlement(
+          plistFile: plistFile,
+          key: allowUnsignedExecutableMemoryKey,
+        )) {
+      return;
+    }
+    final String reason;
+    if (architectures.any((arch) => arch != Arch.arm64)) {
+      reason =
+          'the app includes ${architectures.map((a) => a.name).join(', ')}';
+    } else if (!File(
+      p.join(
+        shorebirdEnv.macosSupplementDirectory.path,
+        MacosPatcher.arm64LinkMarkerFileName,
+      ),
+    ).existsSync()) {
+      reason = 'this Flutter loads arm64 patches as machine code';
+    } else {
+      return;
+    }
+    throw CommandError(
+      message:
+          '${plistFile.path} is missing the Allow Unsigned Executable Memory '
+          '($allowUnsignedExecutableMemoryKey) entitlement, which patches '
+          'need because $reason.',
+      hint: _executableMemoryHint,
+      exitCode: ExitCode.config,
+    );
+  }
+
+  static const _executableMemoryHint =
+      'Add the entitlement to that file, or build for Apple Silicon only '
+      '(flutter config --enable-macos-arm64-only) with Flutter 3.50.2 or '
+      'later.';
 
   /// Flutter's setting that builds macOS release and profile apps for arm64
   /// only, rather than universal (arm64 and x86_64).
