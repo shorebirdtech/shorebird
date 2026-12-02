@@ -1236,6 +1236,18 @@ void main() {
         // nested actions, not subosito/flutter-action, which calls
         // actions/cache by tag and fails in SHA-pinning-required repos.
         expect(_readAll(dir), isNot(contains('flutter-action')));
+        // Without flutter-version, setup-shorebird installs only the CLI
+        // and every Flutter job fails at `flutter pub get`.
+        final source = style == 'static' ? 'inputs' : 'matrix';
+        expect(
+          _readAll(dir),
+          contains(
+            'uses: $setupShorebirdAction\n'
+            '        with:\n'
+            '          flutter-version: '
+            "\${{ $source.flutter_version || 'latest' }}\n",
+          ),
+        );
         // Every action the templates can emit showed up, so each was
         // checked.
         expect(
