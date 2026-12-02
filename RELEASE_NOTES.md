@@ -4,6 +4,21 @@
 cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkishan appbundle proto tlsv kingdomseed Peetee Aditya serde bipatch GLES lipo impellerc cmdline symbolicate VoiceOver OverlayPortal Reorderable XCUITest rustls webpki xcconfig boringssl NSURLSession HttpURLConnection DWARF dSYM notarization ContextMenuButtonKind monorepos symlinked GHSA
  -->
 
+## 1.6.152 (December 1, 2026)
+
+- ✨ iOS and macOS patches that remove a call, branch, class or tear-off keep
+  more of the release's unchanged code linked, so less of the app runs slower
+  after patching
+- ✨ iOS releases are smaller and `shorebird patch ios` builds faster
+- 🐛 `shorebird patch ios`, `shorebird patch macos` and `shorebird patch
+  ios-framework` in CI warn and continue on Xcode layout shifts with no native
+  change, instead of failing, when `Podfile.lock` and framework versions match
+  the release's
+- 🐛 iOS apps with no patch installed run virtual calls, closures and dynamic
+  calls faster, closer to stock Flutter
+
+Flutter 3.50.1 and Dart 3.14.0.
+
 ## 1.6.151 (December 1, 2026)
 
 Flutter 3.50.1 and Dart 3.14.0 are unchanged from 1.6.150.
