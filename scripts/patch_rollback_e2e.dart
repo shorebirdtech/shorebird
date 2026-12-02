@@ -125,14 +125,19 @@ Future<void> run(Directory work, String? flutter) async {
 /// The value the bundled asset holds, which every launch must read.
 const assetValue = 'from-the-bundle';
 
-/// Bundles assets/e2e.json with the app.
+/// Bundles assets/e2e.json with the app. Run after `shorebird init`.
 void addAsset(Directory app) {
   File('${app.path}/assets/e2e.json')
     ..createSync(recursive: true)
     ..writeAsStringSync('{"value": "$assetValue"}\n');
-  File('${app.path}/pubspec.yaml').writeAsStringSync(
-    'flutter:\n  assets:\n    - assets/e2e.json\n',
-    mode: FileMode.append,
+  // `shorebird init` has already listed shorebird.yaml there; a second
+  // `flutter:` section would replace that one.
+  final pubspec = File('${app.path}/pubspec.yaml');
+  final text = pubspec.readAsStringSync();
+  const assets = 'flutter:\n  assets:\n';
+  if (!text.contains(assets)) throw Exception('No assets list in $text');
+  pubspec.writeAsStringSync(
+    text.replaceFirst(assets, '$assets    - assets/e2e.json\n'),
   );
 }
 
