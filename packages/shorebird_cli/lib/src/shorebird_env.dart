@@ -252,6 +252,11 @@ class ShorebirdEnv {
   Directory get iosSupplementDirectory =>
       Directory(p.join(buildDirectory.path, 'ios', 'shorebird'));
 
+  /// Where `flutter build macos` writes the arm64 snapshot's link supplement
+  /// files, on Flutter versions that link macOS arm64 patches.
+  Directory get macosSupplementDirectory =>
+      Directory(p.join(buildDirectory.path, 'macos', 'shorebird'));
+
   /// The `shorebird.yaml` file for this project.
   File getShorebirdYamlFile({required Directory cwd}) {
     return File(p.join(cwd.path, 'shorebird.yaml'));
