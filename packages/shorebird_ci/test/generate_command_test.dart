@@ -1232,12 +1232,21 @@ void main() {
           }
         }
         expect(unpinnedActionRefs(_readAll(dir)), isEmpty);
-        // Flutter installs in a run: step, not an action that could call
-        // a nested action by tag, which SHA-pinning-required repos refuse.
+        // Flutter installs through setup-shorebird, which pins its own
+        // nested actions, not subosito/flutter-action, which calls
+        // actions/cache by tag and fails in SHA-pinning-required repos.
         expect(_readAll(dir), isNot(contains('flutter-action')));
+        // Without flutter-version, setup-shorebird installs only the CLI
+        // and every Flutter job fails at `flutter pub get`.
+        final source = style == 'static' ? 'inputs' : 'matrix';
         expect(
           _readAll(dir),
-          contains('storage.googleapis.com/flutter_infra_release/releases'),
+          contains(
+            'uses: $setupShorebirdAction\n'
+            '        with:\n'
+            '          flutter-version: '
+            "\${{ $source.flutter_version || 'latest' }}\n",
+          ),
         );
         // Every action the templates can emit showed up, so each was
         // checked.
@@ -1247,6 +1256,7 @@ void main() {
             'actions/checkout',
             'dart-lang/setup-dart',
             'codecov/codecov-action',
+            'shorebirdtech/setup-shorebird',
             if (style == 'static') 'dorny/paths-filter',
           ]),
         );

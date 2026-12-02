@@ -1305,73 +1305,20 @@ ${_checkoutStep(hasSubmodules: hasSubmodules)}''';
     return _flutterSetupStep(source: 'matrix');
   }
 
-  /// Installs the Flutter release named by `<source>.flutter_version` (the
-  /// latest stable when it's empty) from Flutter's release archives,
-  /// checking the archive against the manifest's SHA-256.
+  /// Installs Shorebird's Flutter at `<source>.flutter_version` (the
+  /// Flutter the Shorebird CLI builds with when it's empty) with
+  /// shorebirdtech/setup-shorebird, which puts `flutter`, `dart` and the
+  /// pub cache's `bin` on PATH.
   ///
-  /// A `run:` step rather than an action: `subosito/flutter-action` calls
-  /// `actions/cache` by tag, so a repo that requires SHA-pinned actions
-  /// (nested ones included) fails every job using it before its first
-  /// step. A step with no `uses:` has nothing to pin.
+  /// setup-shorebird pins every action it calls by commit SHA, so a repo
+  /// that requires SHA-pinned actions (nested ones included) can run it,
+  /// which `subosito/flutter-action` (`actions/cache` by tag) couldn't.
   static String _flutterSetupStep({required String source}) =>
       '''
       - name: Setup Flutter
-        shell: bash
-        env:
-          FLUTTER_VERSION: \${{ $source.flutter_version || '' }}
-'''
-      r'''
-        run: |
-          set -euo pipefail
-          case "$RUNNER_OS" in
-            Linux) os=linux ;;
-            macOS) os=macos ;;
-            Windows) os=windows ;;
-            *) echo "::error::No Flutter release for $RUNNER_OS"; exit 1 ;;
-          esac
-          case "$RUNNER_ARCH" in
-            X64) arch=x64 ;;
-            ARM64) arch=arm64 ;;
-            *) echo "::error::No Flutter release for $RUNNER_ARCH"; exit 1 ;;
-          esac
-          base=https://storage.googleapis.com/flutter_infra_release/releases
-          # Releases from before arm64 builds have no dart_sdk_arch: x64.
-          release=$(curl -fsSL --retry 5 "$base/releases_$os.json" | jq -c \
-            --arg version "$FLUTTER_VERSION" --arg arch "$arch" '
-              .current_release.stable as $stable
-              | [.releases[]
-                  | select(if $version == ""
-                      then .hash == $stable and .channel == "stable"
-                      else (.version | ltrimstr("v")) == $version end)
-                  | select((.dart_sdk_arch // "x64") == $arch)
-                ][0] // empty')
-          if [ -z "$release" ]; then
-            echo "::error::No Flutter release '${FLUTTER_VERSION:-stable}' for $os/$arch"
-            exit 1
-          fi
-          archive="$RUNNER_TEMP/$(basename "$(jq -r .archive <<<"$release")")"
-          curl -fsSL --retry 5 -o "$archive" "$base/$(jq -r .archive <<<"$release")"
-          sum="$(jq -r .sha256 <<<"$release")  $archive"
-          if command -v sha256sum >/dev/null; then
-            sha256sum -c - <<<"$sum"
-          else
-            shasum -a 256 -c - <<<"$sum"
-          fi
-          case "$archive" in
-            *.zip) unzip -q -o "$archive" -d "$RUNNER_TEMP" ;;
-            *) tar -xf "$archive" -C "$RUNNER_TEMP" ;;
-          esac
-          rm "$archive"
-          # GITHUB_PATH and GITHUB_ENV take native paths: pwd -W gives them on Windows.
-          root=$(cd "$RUNNER_TEMP/flutter" && (pwd -W 2>/dev/null || pwd))
-          echo "FLUTTER_ROOT=$root" >> "$GITHUB_ENV"
-          echo "$root/bin" >> "$GITHUB_PATH"
-          if [ "$os" = windows ]; then
-            echo "$LOCALAPPDATA\Pub\Cache\bin" >> "$GITHUB_PATH"
-          else
-            echo "$HOME/.pub-cache/bin" >> "$GITHUB_PATH"
-          fi
-          "$RUNNER_TEMP/flutter/bin/flutter" --version
+        uses: $setupShorebirdAction
+        with:
+          flutter-version: \${{ $source.flutter_version || 'latest' }}
 ''';
 
   static const _blocToolsSetupStep =

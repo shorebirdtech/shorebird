@@ -39,6 +39,11 @@ const pathsFilterAction =
 const codecovAction =
     'codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1';
 
+/// See [checkoutAction]. Installs Shorebird's Flutter in generated
+/// Flutter jobs (its `flutter-version` input, v1.5.0+).
+const setupShorebirdAction =
+    'shorebirdtech/setup-shorebird@2735756df02d15fa193960618e941c3d2f22d867 # v1.5.0';
+
 /// An action release: its tag (e.g. `'v5.1.0'`) and the commit [sha] the
 /// tag points at.
 class ActionRelease {
