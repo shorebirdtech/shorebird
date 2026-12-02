@@ -2,6 +2,7 @@
 
 # Unreleased
 
+- Generated Flutter jobs install Flutter with [`shorebirdtech/setup-shorebird`](https://github.com/shorebirdtech/setup-shorebird) (`flutter-version`, pinned by commit SHA) instead of a `run:` step that downloaded Flutter's release archive, so they build with Shorebird's Flutter: the version a package pins in `environment.flutter`, or the Flutter the latest Shorebird CLI builds with. setup-shorebird pins every action it calls by commit SHA, so the jobs run in repositories that require SHA-pinned actions. A package pinning a Flutter version Shorebird doesn't ship (`shorebird flutter versions list`) now fails its Setup Flutter step. Run `generate` again to pick this up.
 - The generated `cspell` job checks dot directories, with `--dot --exclude ".git/**"`. A bare `"**"` skips every dot directory, so `.github/` and `.vscode/` went unchecked and typos in workflows and editor settings never failed a run. `.git/` stays excluded because its hooks and object text are machine-written and no word list closes them. A repository's first run on the new pin reports the words its dot directories need, which it adds to its own cspell config.
 
 # 0.3.4
