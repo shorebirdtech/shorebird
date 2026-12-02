@@ -124,6 +124,69 @@ patch_verification: invalid_value
       );
     });
 
+    test('can be deserialized without crash_reporting', () {
+      const yaml = '''
+app_id: test_app_id
+''';
+      final shorebirdYaml = checkedYamlDecode(
+        yaml,
+        (m) => ShorebirdYaml.fromJson(m!),
+      );
+      expect(shorebirdYaml.appId, 'test_app_id');
+      expect(shorebirdYaml.crashReporting, isNull);
+    });
+
+    test('can be deserialized with crash_reporting: true', () {
+      const yaml = '''
+app_id: test_app_id
+crash_reporting: true
+''';
+      final shorebirdYaml = checkedYamlDecode(
+        yaml,
+        (m) => ShorebirdYaml.fromJson(m!),
+      );
+      expect(shorebirdYaml.appId, 'test_app_id');
+      expect(shorebirdYaml.crashReporting, isTrue);
+    });
+
+    test('can be deserialized with crash_reporting: false', () {
+      const yaml = '''
+app_id: test_app_id
+crash_reporting: false
+''';
+      final shorebirdYaml = checkedYamlDecode(
+        yaml,
+        (m) => ShorebirdYaml.fromJson(m!),
+      );
+      expect(shorebirdYaml.appId, 'test_app_id');
+      expect(shorebirdYaml.crashReporting, isFalse);
+    });
+
+    test('throws when crash_reporting has non-boolean value', () {
+      const yaml = '''
+app_id: test_app_id
+crash_reporting: yes
+''';
+      expect(
+        () => checkedYamlDecode(yaml, (m) => ShorebirdYaml.fromJson(m!)),
+        throwsA(
+          isA<ParsedYamlException>().having(
+            (e) => e.message,
+            'message',
+            contains('crash_reporting'),
+          ),
+        ),
+      );
+    });
+
+    test('serializes crash_reporting to json', () {
+      const shorebirdYaml = ShorebirdYaml(
+        appId: 'test_app_id',
+        crashReporting: false,
+      );
+      expect(shorebirdYaml.toJson()['crash_reporting'], isFalse);
+    });
+
     group('AppIdExtension', () {
       test('getAppId returns base app id when no flavor is provided', () {
         const shorebirdYaml = ShorebirdYaml(appId: 'test_app_id');
