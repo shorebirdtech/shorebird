@@ -5,18 +5,26 @@ import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
+import 'package:shorebird_cli/src/third_party/flutter_tools/lib/flutter_tools.dart';
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 
-/// The platforms whose releases can be production: the ones an app store
-/// reports on.
-const _productionPlatforms = [ReleasePlatform.android, ReleasePlatform.ios];
+/// The platforms whose releases can be production, the ones an app store
+/// reports on, each with its field in [ReleaseProduction].
+final _productionPlatforms =
+    <ReleasePlatform, ReleasePlatformProduction? Function(ReleaseProduction)>{
+      ReleasePlatform.android: (production) => production.android,
+      ReleasePlatform.ios: (production) => production.ios,
+    };
 
 /// `--set` values, mapped to the API's settings.
 const _settings = {
-  'production': 'production',
-  'not-production': 'not_production',
-  'automatic': 'automatic',
+  'production': ReleaseProductionSetting.production,
+  'not-production': ReleaseProductionSetting.notProduction,
+  'automatic': ReleaseProductionSetting.automatic,
 };
+
+/// The API's production sources, as the CLI names them.
+const _sources = {'app_store': 'App Store', 'google_play': 'Google Play'};
 
 /// {@template releases_production_command}
 /// `shorebird releases production`
@@ -33,7 +41,7 @@ class ReleasesProductionCommand extends ShorebirdCommand with AppScopedCommand {
       )
       ..addOption(
         'platform',
-        allowed: _productionPlatforms.map((p) => p.value),
+        allowed: _productionPlatforms.keys.map((p) => p.value),
         help:
             'Show or set only this platform. When omitted, every Android and '
             'iOS platform the release has.',
@@ -110,7 +118,7 @@ class ReleasesProductionCommand extends ShorebirdCommand with AppScopedCommand {
     }
 
     final platforms = [
-      for (final p in _productionPlatforms)
+      for (final p in _productionPlatforms.keys)
         if (release.hasPlatform(p) && (platform == null || p == platform)) p,
     ];
     if (platforms.isEmpty) {
@@ -143,27 +151,41 @@ class ReleasesProductionCommand extends ShorebirdCommand with AppScopedCommand {
       );
       if (getError != null) return getError;
       for (final p in platforms) {
-        final answer = switch (p) {
-          ReleasePlatform.ios => production.ios,
-          _ => production.android,
-        };
-        if (answer != null) answers[p] = answer;
+        if (_productionPlatforms[p]!(production) case final answer?) {
+          answers[p] = answer;
+        } else if (!isJsonMode) {
+          logger.warn(
+            'The server sent no production answer for ${p.value}.',
+          );
+        }
       }
     } else {
       for (final p in platforms) {
-        final setError = await guardApiCall(
-          () async => answers[p] = await codePushClientWrapper
-              .setReleasePlatformProduction(
-                appId: appId,
-                releaseId: release.id,
-                platform: p,
-                setting: setting,
-              ),
-          code: JsonErrorCode.softwareError,
-          message:
-              'Failed to set the ${p.value} production setting of release '
-              '"$releaseVersion".',
-        );
+        // A platform set before this one stays set when this one fails.
+        // Setting is idempotent, so rerunning the command is safe.
+        final alreadySet = answers.isEmpty
+            ? ''
+            : ' ${answers.keys.map((p) => p.value).join(', ')} was already '
+                  'set to $setArg; rerunning the command is safe.';
+        final int? setError;
+        try {
+          setError = await guardApiCall(
+            () async => answers[p] = await codePushClientWrapper
+                .setReleasePlatformProduction(
+                  appId: appId,
+                  releaseId: release.id,
+                  platform: p,
+                  setting: setting,
+                ),
+            code: JsonErrorCode.softwareError,
+            message:
+                'Failed to set the ${p.value} production setting of release '
+                '"$releaseVersion".$alreadySet',
+          );
+        } on ProcessExit {
+          if (alreadySet.isNotEmpty) logger.warn(alreadySet.trim());
+          rethrow;
+        }
         if (setError != null) return setError;
       }
     }
@@ -194,21 +216,16 @@ class ReleasesProductionCommand extends ShorebirdCommand with AppScopedCommand {
 
   /// Describes [answer] in one line: whether the platform is production and
   /// why.
-  static String describe(ReleasePlatformProduction answer) {
-    final source = answer.source;
-    if (source != null) {
-      final reason = switch (source) {
-        'app_store' => 'App Store',
-        'google_play' => 'Google Play',
-        'user' => 'marked production',
-        _ => source,
-      };
-      return 'production ($reason)';
-    }
-    final reason = switch (answer.setting) {
-      'not_production' => 'marked not production',
-      _ => answer.setting,
-    };
-    return 'not production ($reason)';
-  }
+  ///
+  /// A marked setting decides on its own; otherwise the platform is
+  /// production when the server names a store as the source.
+  static String describe(ReleasePlatformProduction answer) => switch ((
+    answer.setting,
+    answer.source,
+  )) {
+    ('production', _) => 'production (marked production)',
+    ('not_production', _) => 'not production (marked not production)',
+    (final setting, null) => 'not production ($setting)',
+    (_, final String source) => 'production (${_sources[source] ?? source})',
+  };
 }

@@ -876,10 +876,10 @@ class CodePushClientWrapper {
     required String appId,
     required int releaseId,
     required ReleasePlatform platform,
-    required String setting,
+    required ReleaseProductionSetting setting,
   }) {
     return _withProgress(
-      'Setting the ${platform.value} production setting to $setting',
+      'Setting the ${platform.value} production setting to ${setting.value}',
       () => codePushClient.setReleasePlatformProduction(
         appId: appId,
         releaseId: releaseId,

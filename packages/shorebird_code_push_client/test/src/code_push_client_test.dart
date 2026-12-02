@@ -3256,7 +3256,7 @@ void main() {
               appId: appId,
               releaseId: releaseId,
               platform: ReleasePlatform.android,
-              setting: 'production',
+              setting: ReleaseProductionSetting.production,
             )
             .ignore();
         final request =
@@ -3287,7 +3287,7 @@ void main() {
             appId: appId,
             releaseId: releaseId,
             platform: ReleasePlatform.android,
-            setting: 'production',
+            setting: ReleaseProductionSetting.production,
           ),
           throwsA(
             isA<CodePushForbiddenException>().having(
@@ -3312,7 +3312,7 @@ void main() {
             appId: appId,
             releaseId: releaseId,
             platform: ReleasePlatform.ios,
-            setting: 'automatic',
+            setting: ReleaseProductionSetting.automatic,
           ),
           throwsA(isA<CodePushNotFoundException>()),
         );
@@ -3331,7 +3331,7 @@ void main() {
             appId: appId,
             releaseId: releaseId,
             platform: ReleasePlatform.android,
-            setting: 'production',
+            setting: ReleaseProductionSetting.production,
           ),
           completion(equals(answer)),
         );

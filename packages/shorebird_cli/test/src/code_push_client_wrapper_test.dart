@@ -220,6 +220,7 @@ void main() {
 
     setUpAll(() {
       registerFallbackValue(ReleasePlatform.android);
+      registerFallbackValue(ReleaseProductionSetting.automatic);
       registerFallbackValue(
         const SetPatchRolloutPercentageRequest(rolloutPercentage: 100),
       );
@@ -1886,7 +1887,7 @@ void main() {
                 appId: appId,
                 releaseId: releaseId,
                 platform: ReleasePlatform.ios,
-                setting: 'production',
+                setting: ReleaseProductionSetting.production,
               ),
             ),
             exitsWithCode(ExitCode.software),
@@ -1904,7 +1905,7 @@ void main() {
               appId: appId,
               releaseId: releaseId,
               platform: ReleasePlatform.ios,
-              setting: 'production',
+              setting: ReleaseProductionSetting.production,
             ),
           ).thenAnswer((_) async => answer);
 
@@ -1914,7 +1915,7 @@ void main() {
                 appId: appId,
                 releaseId: releaseId,
                 platform: ReleasePlatform.ios,
-                setting: 'production',
+                setting: ReleaseProductionSetting.production,
               ),
             ),
             completion(equals(answer)),

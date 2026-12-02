@@ -83,6 +83,7 @@ void main() {
 
     setUpAll(() {
       registerFallbackValue(ReleasePlatform.android);
+      registerFallbackValue(ReleaseProductionSetting.automatic);
     });
 
     setUp(() {
@@ -129,10 +130,13 @@ void main() {
           setting: any(named: 'setting'),
         ),
       ).thenAnswer((invocation) async {
-        final setting = invocation.namedArguments[#setting] as String;
+        final setting =
+            invocation.namedArguments[#setting] as ReleaseProductionSetting;
         return ReleasePlatformProduction(
-          setting: setting,
-          source: setting == 'production' ? 'user' : null,
+          setting: setting.value,
+          source: setting == ReleaseProductionSetting.production
+              ? 'user'
+              : null,
         );
       });
 
@@ -212,7 +216,36 @@ void main() {
 
         expect(result, equals(ExitCode.success.code));
         verifyNever(() => logger.info(any(that: startsWith('android'))));
+        verify(
+          () =>
+              logger.warn('The server sent no production answer for android.'),
+        ).called(1);
       });
+
+      test(
+        'leaves a platform the server does not answer for out of --json',
+        () async {
+          when(
+            () => codePushClientWrapper.getReleaseProduction(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+            ),
+          ).thenAnswer(
+            (_) async => const ReleaseProduction(
+              ios: ReleasePlatformProduction(setting: 'automatic'),
+            ),
+          );
+
+          final (:exitCode, :json) = await runJson();
+
+          expect(exitCode, equals(ExitCode.success.code));
+          final data = json['data'] as Map<String, dynamic>;
+          expect(data['production'], {
+            'ios': {'setting': 'automatic'},
+          });
+          verifyNever(() => logger.warn(any()));
+        },
+      );
 
       test('emits each platform under --json', () async {
         final (:exitCode, :json) = await runJson();
@@ -261,48 +294,59 @@ void main() {
 
     group('with --set', () {
       for (final (arg, setting, line) in [
-        ('production', 'production', 'production (marked production)'),
+        (
+          'production',
+          ReleaseProductionSetting.production,
+          'production (marked production)',
+        ),
         (
           'not-production',
-          'not_production',
+          ReleaseProductionSetting.notProduction,
           'not production (marked not production)',
         ),
-        ('automatic', 'automatic', 'not production (automatic)'),
+        (
+          'automatic',
+          ReleaseProductionSetting.automatic,
+          'not production (automatic)',
+        ),
       ]) {
-        test('$arg sets $setting on each platform the release has', () async {
-          when(() => argResults['set']).thenReturn(arg);
+        test(
+          '$arg sets ${setting.value} on each platform the release has',
+          () async {
+            when(() => argResults['set']).thenReturn(arg);
 
-          final result = await runWithOverrides(command.run);
+            final result = await runWithOverrides(command.run);
 
-          expect(result, equals(ExitCode.success.code));
-          for (final platform in [
-            ReleasePlatform.android,
-            ReleasePlatform.ios,
-          ]) {
+            expect(result, equals(ExitCode.success.code));
+            for (final platform in [
+              ReleasePlatform.android,
+              ReleasePlatform.ios,
+            ]) {
+              verify(
+                () => codePushClientWrapper.setReleasePlatformProduction(
+                  appId: appId,
+                  releaseId: release.id,
+                  platform: platform,
+                  setting: setting,
+                ),
+              ).called(1);
+            }
             verify(
-              () => codePushClientWrapper.setReleasePlatformProduction(
-                appId: appId,
-                releaseId: release.id,
-                platform: platform,
-                setting: setting,
+              () => logger.success(
+                'Set the production setting of release "$releaseVersion" to '
+                '$arg.',
               ),
             ).called(1);
-          }
-          verify(
-            () => logger.success(
-              'Set the production setting of release "$releaseVersion" to '
-              '$arg.',
-            ),
-          ).called(1);
-          verify(() => logger.info('android:  $line')).called(1);
-          verify(() => logger.info('ios:      $line')).called(1);
-          verifyNever(
-            () => codePushClientWrapper.getReleaseProduction(
-              appId: any(named: 'appId'),
-              releaseId: any(named: 'releaseId'),
-            ),
-          );
-        });
+            verify(() => logger.info('android:  $line')).called(1);
+            verify(() => logger.info('ios:      $line')).called(1);
+            verifyNever(
+              () => codePushClientWrapper.getReleaseProduction(
+                appId: any(named: 'appId'),
+                releaseId: any(named: 'releaseId'),
+              ),
+            );
+          },
+        );
       }
 
       test('with --platform, sets only that platform', () async {
@@ -317,7 +361,7 @@ void main() {
             appId: appId,
             releaseId: release.id,
             platform: ReleasePlatform.android,
-            setting: 'production',
+            setting: ReleaseProductionSetting.production,
           ),
         ).called(1);
         verifyNever(
@@ -342,7 +386,7 @@ void main() {
             appId: appId,
             releaseId: release.id,
             platform: ReleasePlatform.ios,
-            setting: 'production',
+            setting: ReleaseProductionSetting.production,
           ),
         ).called(1);
         verifyNever(
@@ -416,6 +460,72 @@ void main() {
             ),
           ).called(1);
         });
+      });
+
+      group('when the second platform fails', () {
+        const error = CodePushException(message: 'Service unavailable');
+
+        setUp(() {
+          when(() => argResults['set']).thenReturn('production');
+          when(
+            () => codePushClientWrapper.setReleasePlatformProduction(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              platform: ReleasePlatform.ios,
+              setting: any(named: 'setting'),
+            ),
+          ).thenThrow(ApiErrorExit(error, ExitCode.software.code));
+        });
+
+        test('warns that the first platform stays set', () async {
+          await expectLater(
+            runWithOverrides(command.run),
+            throwsA(isA<ApiErrorExit>()),
+          );
+          verify(
+            () => logger.warn(
+              'android was already set to production; rerunning the command '
+              'is safe.',
+            ),
+          ).called(1);
+          verifyNever(() => logger.success(any()));
+        });
+
+        test('names the first platform in the --json error', () async {
+          final (:exitCode, :json) = await runJson();
+
+          expect(exitCode, equals(ExitCode.software.code));
+          final jsonError = json['error'] as Map<String, dynamic>;
+          expect(
+            jsonError['message'],
+            'Failed to set the ios production setting of release '
+            '"$releaseVersion". android was already set to production; '
+            'rerunning the command is safe. ${error.message}',
+          );
+        });
+      });
+
+      test('a first-platform failure does not warn', () async {
+        when(() => argResults['set']).thenReturn('production');
+        when(
+          () => codePushClientWrapper.setReleasePlatformProduction(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            platform: any(named: 'platform'),
+            setting: any(named: 'setting'),
+          ),
+        ).thenThrow(
+          ApiErrorExit(
+            const CodePushException(message: 'Service unavailable'),
+            ExitCode.software.code,
+          ),
+        );
+
+        await expectLater(
+          runWithOverrides(command.run),
+          throwsA(isA<ApiErrorExit>()),
+        );
+        verifyNever(() => logger.warn(any()));
       });
     });
 
@@ -530,6 +640,24 @@ void main() {
             const ReleasePlatformProduction(setting: 'paused'),
           ),
           'not production (paused)',
+        );
+      });
+
+      test('a marked setting decides whatever the source', () {
+        expect(
+          ReleasesProductionCommand.describe(
+            const ReleasePlatformProduction(setting: 'production'),
+          ),
+          'production (marked production)',
+        );
+        expect(
+          ReleasesProductionCommand.describe(
+            const ReleasePlatformProduction(
+              setting: 'not_production',
+              source: 'app_store',
+            ),
+          ),
+          'not production (marked not production)',
         );
       });
 

@@ -1279,8 +1279,8 @@ paths:
       summary: Get whether a release is production on each platform.
       description: |
         The release's production answer for each of its iOS and Android
-        platforms, worked out as `getReleaseProduction` does. Each of those
-        platforms has an entry, Automatic and not production included.
+        platforms. Each of those platforms has an entry, Automatic and not
+        production included.
 
         Requires the `releases.view` permission.
       operationId: getReleaseProductionForRelease

@@ -6,7 +6,6 @@ import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 import 'package:shorebird_code_push_client/src/version.dart';
-import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
 
 /// {@template code_push_exception}
 /// Base class for all CodePush exceptions.
@@ -916,8 +915,7 @@ class CodePushClient {
   }
 
   /// Sets the production [setting] of the [platform] of the release with
-  /// [releaseId]: `production`, `not_production`, or `automatic` to let the
-  /// App Store or Google Play status decide.
+  /// [releaseId].
   ///
   /// Returns the platform's production answer with the new setting applied.
   /// The server answers 404 when the release has no [platform].
@@ -925,14 +923,14 @@ class CodePushClient {
     required String appId,
     required int releaseId,
     required ReleasePlatform platform,
-    required String setting,
+    required ReleaseProductionSetting setting,
   }) async {
     final response = await _httpClient.put(
       Uri.parse(
         '$_v1/apps/$appId/releases/$releaseId/production/${platform.value}',
       ),
       body: json.encode(
-        SetReleasePlatformProductionRequest(setting: setting).toJson(),
+        SetReleasePlatformProductionRequest(setting: setting.value).toJson(),
       ),
     );
 
