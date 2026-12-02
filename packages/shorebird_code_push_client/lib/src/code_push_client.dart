@@ -869,6 +869,24 @@ class CodePushClient {
     );
   }
 
+  /// Links the run [runId] of the app with the provided [appId], recorded
+  /// when its build ended (see [createBuildRun]), to [releaseId], the
+  /// release its build was published as.
+  Future<void> updateBuildRun({
+    required String appId,
+    required int runId,
+    required int releaseId,
+  }) async {
+    final response = await _httpClient.patch(
+      Uri.parse('$_v1/apps/$appId/runs/$runId'),
+      body: json.encode(UpdateBuildRunRequest(releaseId: releaseId).toJson()),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+  }
+
   /// Uploads the file at [path] to [upload], the session the server opened
   /// for one of a run's artifacts in [CreateBuildRunResponse.artifactUploads].
   Future<void> uploadRunArtifact({

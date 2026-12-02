@@ -1467,6 +1467,31 @@ paths:
                 $ref: '#/components/schemas/CreateBuildRunResponse'
         default:
           $ref: '#/components/responses/Error'
+  /apps/{appId}/runs/{runId}:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - $ref: '#/components/parameters/BuildRunId'
+    patch:
+      tags:
+        - build-history
+      summary: Link a recorded run to the release it made.
+      description: |
+        `shorebird release --no-upload` records its build when the build
+        ends, before any release exists. The CLI calls this once it has
+        published that build, so the run shows the release it made.
+        Linking a run to the release it is already linked to does nothing.
+      operationId: updateBuildRun
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateBuildRunRequest'
+      responses:
+        '204':
+          description: The run is linked to the release.
+        default:
+          $ref: '#/components/responses/Error'
   /apps/{appId}/patches/{patchId}/artifacts:
     parameters:
       - $ref: '#/components/parameters/AppId'
@@ -5309,6 +5334,14 @@ components:
         type: integer
         format: int64
       description: The ID of the release.
+    BuildRunId:
+      name: runId
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+      description: The id of a recorded run, as `createBuildRun` returned it.
     PatchId:
       name: patchId
       in: path
@@ -6891,6 +6924,16 @@ components:
           A patch run's `build/patch-debug.zip`. Shared when the run asked
           with `share_debug_info`, or when it failed and the organization's
           "Share debugging information with Shorebird" setting is on.
+    UpdateBuildRunRequest:
+      type: object
+      description: The request body for PATCH /apps/{appId}/runs/{runId}.
+      required:
+        - release_id
+      properties:
+        release_id:
+          type: integer
+          format: int64
+          description: The release the run's build was published as.
     CreateBuildRunResponse:
       type: object
       description: The response body for POST /apps/{appId}/runs.
