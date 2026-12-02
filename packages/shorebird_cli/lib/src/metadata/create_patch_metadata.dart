@@ -31,6 +31,7 @@ class CreatePatchMetadata extends Equatable {
     this.linkPercentage,
     this.linkMetadata,
     this.buildTraceSummary,
+    this.attemptedAssetBytes,
   });
 
   // coverage:ignore-start
@@ -48,6 +49,7 @@ class CreatePatchMetadata extends Equatable {
     double? linkPercentage,
     Json? linkMetadata,
     Json? buildTraceSummary,
+    int? attemptedAssetBytes,
     BuildEnvironmentMetadata? environment,
   }) => CreatePatchMetadata(
     releasePlatform: releasePlatform,
@@ -61,6 +63,7 @@ class CreatePatchMetadata extends Equatable {
     linkPercentage: linkPercentage,
     linkMetadata: linkMetadata,
     buildTraceSummary: buildTraceSummary,
+    attemptedAssetBytes: attemptedAssetBytes,
     environment: environment ?? BuildEnvironmentMetadata.forTest(),
   );
   // coverage:ignore-end
@@ -86,6 +89,7 @@ class CreatePatchMetadata extends Equatable {
     double? linkPercentage,
     Json? linkMetadata,
     Json? buildTraceSummary,
+    int? attemptedAssetBytes,
     BuildEnvironmentMetadata? environment,
   }) => CreatePatchMetadata(
     releasePlatform: releasePlatform ?? this.releasePlatform,
@@ -102,6 +106,7 @@ class CreatePatchMetadata extends Equatable {
     linkPercentage: linkPercentage ?? this.linkPercentage,
     linkMetadata: linkMetadata ?? this.linkMetadata,
     buildTraceSummary: buildTraceSummary ?? this.buildTraceSummary,
+    attemptedAssetBytes: attemptedAssetBytes ?? this.attemptedAssetBytes,
     environment: environment ?? this.environment,
   );
 
@@ -175,6 +180,9 @@ class CreatePatchMetadata extends Equatable {
   /// server consumes the blob as-is.
   final Json? buildTraceSummary;
 
+  /// Total unique changed asset bytes planned for this patch, if any.
+  final int? attemptedAssetBytes;
+
   @override
   List<Object?> get props => [
     releasePlatform,
@@ -189,5 +197,6 @@ class CreatePatchMetadata extends Equatable {
     isSigned,
     environment,
     buildTraceSummary,
+    attemptedAssetBytes,
   ];
 }

@@ -2,11 +2,14 @@ import 'package:args/args.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:scoped_deps/scoped_deps.dart';
+import 'package:shorebird_cli/src/api_error_exit.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/commands/patches/set_track_command.dart';
 import 'package:shorebird_cli/src/config/config.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/shorebird_logger.dart';
+import 'package:shorebird_cli/src/rollout_percentage.dart';
+import 'package:shorebird_cli/src/rollout_schedule.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_validator.dart';
 import 'package:shorebird_cli/src/third_party/flutter_tools/lib/src/base/process.dart';
@@ -131,6 +134,9 @@ void main() {
           appId: any(named: 'appId'),
           patchId: any(named: 'patchId'),
           channel: any(named: 'channel'),
+          rolloutPercentage: any(named: 'rolloutPercentage'),
+          rolloutSchedule: any(named: 'rolloutSchedule'),
+          platforms: any(named: 'platforms'),
         ),
       ).thenAnswer((_) async => {});
 
@@ -471,6 +477,246 @@ void main() {
           ),
         ).called(1);
       });
+
+      test('in --json mode, omits the replaced rollout schedule', () async {
+        when(
+          () => codePushClientWrapper.getReleasePatches(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+          ),
+        ).thenAnswer(
+          (_) async => [
+            ReleasePatch(
+              id: patch.id,
+              number: patch.number,
+              channel: patch.channel,
+              isRolledBack: patch.isRolledBack,
+              artifacts: patch.artifacts,
+              rolloutPercentage: 10,
+              rolloutSteps: const [
+                RolloutStep(percentage: 10, durationMinutes: 720),
+                RolloutStep(percentage: 100),
+              ],
+              rolloutNextStepAt: DateTime.utc(2026, 11, 11, 12),
+              rolloutPauseWeekends: true,
+              rolloutTimezone: 'America/New_York',
+            ),
+          ],
+        );
+
+        final (:exitCode, :json) = await captureJson(
+          () => runScoped(
+            command.run,
+            values: {
+              codePushClientWrapperRef.overrideWith(
+                () => codePushClientWrapper,
+              ),
+              isJsonModeRef.overrideWith(() => true),
+              loggerRef.overrideWith(() => logger),
+              shorebirdEnvRef.overrideWith(() => shorebirdEnv),
+              shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
+            },
+          ),
+        );
+
+        expect(exitCode, equals(ExitCode.success.code));
+        final emitted =
+            (json['data'] as Map<String, dynamic>)['patch']
+                as Map<String, dynamic>;
+        expect(
+          emitted.keys,
+          isNot(
+            anyElement(
+              isIn([
+                'rollout_steps',
+                'rollout_next_step_at',
+                'rollout_pause_weekends',
+                'rollout_timezone',
+              ]),
+            ),
+          ),
+        );
+      });
+    });
+
+    group('--rollout', () {
+      ReleasePatch patchOnTarget({double? rolloutPercentage}) => ReleasePatch(
+        id: 0,
+        number: patchNumber,
+        channel: targetChannel.name,
+        isRolledBack: false,
+        artifacts: const [],
+        rolloutPercentage: rolloutPercentage,
+      );
+
+      void setPatches(List<ReleasePatch> patches) {
+        when(
+          () => codePushClientWrapper.getReleasePatches(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+          ),
+        ).thenAnswer((_) async => patches);
+      }
+
+      void verifyNoPromotion() {
+        verifyNever(
+          () => codePushClientWrapper.promotePatch(
+            appId: any(named: 'appId'),
+            patchId: any(named: 'patchId'),
+            channel: any(named: 'channel'),
+            rolloutPercentage: any(named: 'rolloutPercentage'),
+            rolloutSchedule: any(named: 'rolloutSchedule'),
+          ),
+        );
+      }
+
+      test('is offered on set-track', () {
+        final parsed = SetTrackCommand().argParser.parse([
+          '--release-version=1.0.0+1',
+          '--patch-number=2',
+          '--track=beta',
+          '--rollout=10',
+        ]);
+        expect(parsed['rollout'], equals('10'));
+      });
+
+      test('exits with usage error before fetching when invalid', () async {
+        when(() => argResults['rollout']).thenReturn('150');
+
+        final result = await runWithOverrides(command.run);
+
+        expect(result, equals(ExitCode.usage.code));
+        verify(
+          () => logger.err(
+            '--rollout must be a percentage greater than 0 and at most 100, '
+            'with at most two decimal places, such as 10 or 0.5 '
+            '(got "150").',
+          ),
+        ).called(1);
+        verifyNever(
+          () => codePushClientWrapper.getRelease(
+            appId: any(named: 'appId'),
+            releaseVersion: any(named: 'releaseVersion'),
+          ),
+        );
+      });
+
+      group('when the patch is on another track', () {
+        setUp(() {
+          when(() => argResults['rollout']).thenReturn('10');
+        });
+
+        test('promotes it at that percentage', () async {
+          final result = await runWithOverrides(command.run);
+
+          expect(result, equals(ExitCode.success.code));
+          verify(
+            () => codePushClientWrapper.promotePatch(
+              appId: appId,
+              patchId: patch.id,
+              channel: targetChannel,
+              rolloutPercentage: 10,
+            ),
+          ).called(1);
+          verifyInOrder([
+            () => logger.success(
+              'Patch $patchNumber on release $releaseVersion '
+              'is now in channel ${targetChannel.name} (10%)!',
+            ),
+            () => logger.info(rolloutOlderDevicesNote),
+          ]);
+        });
+      });
+
+      group('when the patch is already on the track', () {
+        setUp(() {
+          setPatches([patchOnTarget(rolloutPercentage: 10)]);
+        });
+
+        test('reports it at its percentage without --rollout', () async {
+          final result = await runWithOverrides(command.run);
+
+          expect(result, equals(ExitCode.success.code));
+          verify(
+            () => logger.info(
+              'Patch $patchNumber on release $releaseVersion is already in '
+              'channel ${targetChannel.name} (10%).',
+            ),
+          ).called(1);
+          verifyNoPromotion();
+        });
+
+        test('succeeds without promoting at the same percentage', () async {
+          when(() => argResults['rollout']).thenReturn('10');
+
+          final result = await runWithOverrides(command.run);
+
+          expect(result, equals(ExitCode.success.code));
+          verifyNoPromotion();
+        });
+
+        test('treats a patch with no percentage as at 100', () async {
+          setPatches([patchOnTarget()]);
+          when(() => argResults['rollout']).thenReturn('100');
+
+          final result = await runWithOverrides(command.run);
+
+          expect(result, equals(ExitCode.success.code));
+          verifyNoPromotion();
+        });
+
+        test('refuses a lower percentage without suggesting a raise', () async {
+          when(() => argResults['rollout']).thenReturn('5');
+
+          final result = await runWithOverrides(command.run);
+
+          expect(result, equals(ExitCode.usage.code));
+          verify(
+            () => logger.err(
+              'Patch $patchNumber on release $releaseVersion is already '
+              'rolling out to 10% of devices on ${targetChannel.name}, and a '
+              'rollout can only be raised.',
+            ),
+          ).called(1);
+          verifyNever(
+            () => logger.info(any(that: contains('shorebird patches rollout'))),
+          );
+          verifyNoPromotion();
+        });
+
+        test(
+          'points at patches rollout rather than restarting the rollout',
+          () async {
+            when(() => argResults['rollout']).thenReturn('25');
+            when(() => argResults['flavor']).thenReturn('internal');
+            when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(
+              const ShorebirdYaml(
+                appId: appId,
+                flavors: {'internal': appId},
+              ),
+            );
+
+            final result = await runWithOverrides(command.run);
+
+            expect(result, equals(ExitCode.usage.code));
+            verify(
+              () => logger.err(
+                'Patch $patchNumber on release $releaseVersion is already in '
+                'channel ${targetChannel.name} (10%), and promoting it again '
+                'would restart its rollout.',
+              ),
+            ).called(1);
+            verify(
+              () => logger.info(
+                'To change its rollout, run: shorebird patches rollout '
+                '--release-version $releaseVersion --patch-number $patchNumber '
+                '--flavor internal --percentage 25',
+              ),
+            ).called(1);
+            verifyNoPromotion();
+          },
+        );
+      });
     });
 
     group('when API fetch fails', () {
@@ -503,6 +749,223 @@ void main() {
         expect(
           (json['error'] as Map<String, dynamic>)['code'],
           'fetch_failed',
+        );
+      });
+    });
+
+    group('--$rolloutStepsArgName', () {
+      const schedule = RolloutSchedule(
+        steps: [
+          RolloutStep(percentage: 1, durationMinutes: 240),
+          RolloutStep(percentage: 10, durationMinutes: 720),
+          RolloutStep(percentage: 100),
+        ],
+      );
+
+      void verifyNoPromotion() {
+        verifyNever(
+          () => codePushClientWrapper.promotePatch(
+            appId: any(named: 'appId'),
+            patchId: any(named: 'patchId'),
+            channel: any(named: 'channel'),
+            rolloutPercentage: any(named: 'rolloutPercentage'),
+            rolloutSchedule: any(named: 'rolloutSchedule'),
+          ),
+        );
+      }
+
+      setUp(() {
+        when(
+          () => argResults[rolloutStepsArgName],
+        ).thenReturn('1:4h,10:12h,100');
+      });
+
+      test('is offered on set-track', () {
+        final parsed = SetTrackCommand().argParser.parse([
+          '--release-version=1.0.0+1',
+          '--patch-number=2',
+          '--track=beta',
+          '--$rolloutStepsArgName=$rolloutStepsExample',
+          '--$pauseWeekendsArgName',
+          '--$timezoneArgName=America/New_York',
+        ]);
+        expect(parsed[rolloutStepsArgName], equals(rolloutStepsExample));
+        expect(parsed[pauseWeekendsArgName], isTrue);
+        expect(parsed[timezoneArgName], equals('America/New_York'));
+      });
+
+      test('promotes the patch on the schedule', () async {
+        final result = await runWithOverrides(command.run);
+
+        expect(result, equals(ExitCode.success.code));
+        verify(
+          () => codePushClientWrapper.promotePatch(
+            appId: appId,
+            patchId: patch.id,
+            channel: targetChannel,
+            rolloutSchedule: schedule,
+          ),
+        ).called(1);
+        verifyInOrder([
+          () => logger.success(
+            'Patch $patchNumber on release $releaseVersion '
+            'is now in channel ${targetChannel.name} (1%)!',
+          ),
+          () => logger.info(
+            'Its rollout rises on a schedule: 1% for 4h, then 10% for 12h, '
+            'then 100%.',
+          ),
+          () => logger.info(rolloutOlderDevicesNote),
+        ]);
+      });
+
+      test('passes --$pauseWeekendsArgName and --$timezoneArgName '
+          'through', () async {
+        when(() => argResults[pauseWeekendsArgName]).thenReturn(true);
+        when(
+          () => argResults[timezoneArgName],
+        ).thenReturn('America/New_York');
+
+        await runWithOverrides(command.run);
+
+        verify(
+          () => codePushClientWrapper.promotePatch(
+            appId: appId,
+            patchId: patch.id,
+            channel: targetChannel,
+            rolloutSchedule: const RolloutSchedule(
+              steps: [
+                RolloutStep(percentage: 1, durationMinutes: 240),
+                RolloutStep(percentage: 10, durationMinutes: 720),
+                RolloutStep(percentage: 100),
+              ],
+              pauseWeekends: true,
+              timezone: 'America/New_York',
+            ),
+          ),
+        ).called(1);
+      });
+
+      test('exits with usage error before fetching when invalid', () async {
+        when(() => argResults[rolloutStepsArgName]).thenReturn('100');
+
+        final result = await runWithOverrides(command.run);
+
+        expect(result, equals(ExitCode.usage.code));
+        verify(
+          () => logger.err(
+            '--$rolloutStepsArgName takes $minRolloutSteps to '
+            '$maxRolloutSteps steps (got 1 in "100").',
+          ),
+        ).called(1);
+        verifyNever(
+          () => codePushClientWrapper.getRelease(
+            appId: any(named: 'appId'),
+            releaseVersion: any(named: 'releaseVersion'),
+          ),
+        );
+      });
+
+      test('cannot be given with --$rolloutArgName', () async {
+        when(() => argResults[rolloutArgName]).thenReturn('10');
+
+        final result = await runWithOverrides(command.run);
+
+        expect(result, equals(ExitCode.usage.code));
+        verify(
+          () => logger.err(
+            '--$rolloutArgName and --$rolloutStepsArgName are mutually '
+            'exclusive: a rollout is either a fixed percentage or a '
+            'schedule.',
+          ),
+        ).called(1);
+      });
+
+      group('when the patch is already on the target track', () {
+        setUp(() {
+          when(
+            () => codePushClientWrapper.getReleasePatches(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+            ),
+          ).thenAnswer(
+            (_) async => [
+              ReleasePatch(
+                id: 0,
+                number: patchNumber,
+                channel: targetChannel.name,
+                isRolledBack: false,
+                artifacts: const [],
+              ),
+            ],
+          );
+        });
+
+        test('points at patches rollout, schedule and all', () async {
+          final result = await runWithOverrides(command.run);
+
+          expect(result, equals(ExitCode.usage.code));
+          verify(
+            () => logger.err(
+              'Patch $patchNumber on release $releaseVersion is already in '
+              'channel ${targetChannel.name}, and promoting it again would '
+              'restart its rollout.',
+            ),
+          ).called(1);
+          verify(
+            () => logger.info(
+              'To put its rollout on that schedule, run: '
+              'shorebird patches rollout '
+              '--release-version $releaseVersion '
+              '--patch-number $patchNumber '
+              '--$rolloutStepsArgName 1:4h,10:12h,100',
+            ),
+          ).called(1);
+          verifyNoPromotion();
+        });
+
+        test(
+          'points at patches rollout when it is at the first step',
+          () async {
+            when(
+              () => codePushClientWrapper.getReleasePatches(
+                appId: any(named: 'appId'),
+                releaseId: any(named: 'releaseId'),
+              ),
+            ).thenAnswer(
+              (_) async => [
+                ReleasePatch(
+                  id: 0,
+                  number: patchNumber,
+                  channel: targetChannel.name,
+                  isRolledBack: false,
+                  artifacts: const [],
+                  rolloutPercentage: 1,
+                ),
+              ],
+            );
+
+            final result = await runWithOverrides(command.run);
+
+            expect(result, equals(ExitCode.usage.code));
+            verify(
+              () => logger.err(
+                'Patch $patchNumber on release $releaseVersion is already in '
+                'channel ${targetChannel.name} (1%), and promoting it again '
+                'would restart its rollout.',
+              ),
+            ).called(1);
+            verify(
+              () => logger.info(
+                'To put its rollout on that schedule, run: '
+                'shorebird patches rollout '
+                '--release-version $releaseVersion '
+                '--patch-number $patchNumber '
+                '--$rolloutStepsArgName 1:4h,10:12h,100',
+              ),
+            ).called(1);
+            verifyNoPromotion();
+          },
         );
       });
     });
@@ -573,8 +1036,45 @@ void main() {
           final patch = data['patch'] as Map<String, dynamic>;
           expect(patch['number'], patchNumber);
           expect(patch['channel'], targetChannel.name);
+          expect(patch['rollout_percentage'], 100);
         },
       );
+
+      test('emits the rollout percentage given', () async {
+        when(() => argResults['rollout']).thenReturn('10');
+
+        final (:exitCode, :json) = await captureJson(
+          () => runJsonMode(command.run),
+        );
+
+        expect(exitCode, equals(ExitCode.success.code));
+        final data = json['data'] as Map<String, dynamic>;
+        final patch = data['patch'] as Map<String, dynamic>;
+        expect(patch['rollout_percentage'], 10);
+      });
+
+      test('emits the rollout schedule given', () async {
+        when(
+          () => argResults[rolloutStepsArgName],
+        ).thenReturn('1:4h,10:12h,100');
+
+        final (:exitCode, :json) = await captureJson(
+          () => runJsonMode(command.run),
+        );
+
+        expect(exitCode, equals(ExitCode.success.code));
+        final data = json['data'] as Map<String, dynamic>;
+        final patch = data['patch'] as Map<String, dynamic>;
+        expect(patch['rollout_percentage'], 1);
+        expect(
+          patch['rollout_steps'],
+          equals([
+            {'percentage': 1, 'duration_minutes': 240},
+            {'percentage': 10, 'duration_minutes': 720},
+            {'percentage': 100},
+          ]),
+        );
+      });
 
       group('when channel does not exist', () {
         setUp(() {
@@ -722,6 +1222,366 @@ void main() {
             ),
           );
         });
+      });
+    });
+
+    group('when patches for several platforms share the number', () {
+      const androidPatch = ReleasePatch(
+        id: 10,
+        number: patchNumber,
+        channel: 'stable',
+        isRolledBack: false,
+        artifacts: [],
+        platform: ReleasePlatform.android,
+      );
+      const iosPatch = ReleasePatch(
+        id: 11,
+        number: patchNumber,
+        channel: 'beta',
+        isRolledBack: false,
+        artifacts: [],
+        platform: ReleasePlatform.ios,
+      );
+
+      setUp(() {
+        when(
+          () => codePushClientWrapper.getReleasePatches(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+          ),
+        ).thenAnswer((_) async => [androidPatch, iosPatch]);
+        when(() => shorebirdEnv.canAcceptUserInput).thenReturn(true);
+        when(() => logger.confirm(any())).thenReturn(true);
+      });
+
+      test('with --platforms moves only those platforms', () async {
+        when(() => argResults['platforms']).thenReturn(['ios']);
+
+        final result = await runWithOverrides(command.run);
+
+        expect(result, equals(ExitCode.success.code));
+        verify(
+          () => codePushClientWrapper.promotePatch(
+            appId: appId,
+            patchId: iosPatch.id,
+            channel: targetChannel,
+            platforms: [ReleasePlatform.ios],
+          ),
+        ).called(1);
+        verifyNever(() => logger.confirm(any()));
+        verify(
+          () => logger.success(
+            'Patch $patchNumber on release $releaseVersion is now in channel '
+            '${targetChannel.name} (iOS)!',
+          ),
+        ).called(1);
+      });
+
+      test('says so when the platforms given are already there', () async {
+        when(() => argResults['platforms']).thenReturn(['android']);
+        when(() => argResults['track']).thenReturn('stable');
+
+        final result = await runWithOverrides(command.run);
+
+        expect(result, equals(ExitCode.success.code));
+        verify(
+          () => logger.info(
+            'Patch $patchNumber on release $releaseVersion is already in '
+            'channel stable (Android).',
+          ),
+        ).called(1);
+        verifyNever(
+          () => codePushClientWrapper.promotePatch(
+            appId: any(named: 'appId'),
+            patchId: any(named: 'patchId'),
+            channel: any(named: 'channel'),
+            rolloutPercentage: any(named: 'rolloutPercentage'),
+            platforms: any(named: 'platforms'),
+          ),
+        );
+      });
+
+      test('moves only the platforms not already on the track, so the '
+          "others' rollout does not restart", () async {
+        when(() => argResults['platforms']).thenReturn(['android', 'ios']);
+        when(() => argResults['track']).thenReturn('stable');
+
+        final result = await runWithOverrides(command.run);
+
+        expect(result, equals(ExitCode.success.code));
+        verify(
+          () => codePushClientWrapper.promotePatch(
+            appId: appId,
+            patchId: iosPatch.id,
+            channel: targetChannel,
+            platforms: [ReleasePlatform.ios],
+          ),
+        ).called(1);
+        verify(
+          () => logger.success(
+            'Patch $patchNumber on release $releaseVersion is now in channel '
+            'stable (iOS)!',
+          ),
+        ).called(1);
+        verify(
+          () => logger.info('Android stays in channel stable.'),
+        ).called(1);
+      });
+
+      test(
+        'in --json mode, reports the platform not moved as it was',
+        () async {
+          when(() => argResults['platforms']).thenReturn(['android', 'ios']);
+          when(() => argResults['track']).thenReturn('stable');
+
+          final (:exitCode, :json) = await captureJson(
+            () => runScoped(
+              command.run,
+              values: {
+                codePushClientWrapperRef.overrideWith(
+                  () => codePushClientWrapper,
+                ),
+                isJsonModeRef.overrideWith(() => true),
+                loggerRef.overrideWith(() => logger),
+                shorebirdEnvRef.overrideWith(() => shorebirdEnv),
+                shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
+              },
+            ),
+          );
+
+          expect(exitCode, equals(ExitCode.success.code));
+          final data = json['data'] as Map<String, dynamic>;
+          final patches = (data['patches'] as List)
+              .cast<Map<String, dynamic>>();
+          expect(
+            [for (final p in patches) (p['id'], p['channel'])],
+            equals([(androidPatch.id, 'stable'), (iosPatch.id, 'stable')]),
+          );
+          verify(
+            () => codePushClientWrapper.promotePatch(
+              appId: appId,
+              patchId: iosPatch.id,
+              channel: targetChannel,
+              platforms: [ReleasePlatform.ios],
+            ),
+          ).called(1);
+        },
+      );
+
+      test('names the chosen platforms in the patches rollout hint', () async {
+        when(
+          () => codePushClientWrapper.getReleasePatches(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+          ),
+        ).thenAnswer(
+          (_) async => [androidPatch.copyWith(rolloutPercentage: 20), iosPatch],
+        );
+        when(() => argResults['platforms']).thenReturn(['android']);
+        when(() => argResults['track']).thenReturn('stable');
+        when(() => argResults['rollout']).thenReturn('50');
+
+        final result = await runWithOverrides(command.run);
+
+        expect(result, equals(ExitCode.usage.code));
+        verify(
+          () => logger.info(
+            'To change its rollout, run: shorebird patches rollout '
+            '--release-version $releaseVersion --patch-number $patchNumber '
+            '--percentage 50 --platforms android',
+          ),
+        ).called(1);
+      });
+
+      test('without --platforms, refuses tracks that differ', () async {
+        final result = await runWithOverrides(command.run);
+
+        expect(result, equals(ExitCode.usage.code));
+        verify(
+          () => logger.err(
+            "Patch $patchNumber's platforms are on different tracks, so pass "
+            '--platforms to choose which to move.',
+          ),
+        ).called(1);
+        verify(
+          () => logger.info(
+            'To choose which to change, run:\n'
+            '  shorebird set-track --release-version=$releaseVersion '
+            '--patch-number=$patchNumber --track=${targetChannel.name} '
+            '--platforms=android,ios',
+          ),
+        ).called(1);
+        verifyNever(() => logger.confirm(any()));
+        verifyNever(
+          () => codePushClientWrapper.promotePatch(
+            appId: any(named: 'appId'),
+            patchId: any(named: 'patchId'),
+            channel: any(named: 'channel'),
+            rolloutPercentage: any(named: 'rolloutPercentage'),
+            platforms: any(named: 'platforms'),
+          ),
+        );
+      });
+
+      test('the suggested command keeps the requested rollout', () async {
+        when(() => argResults['rollout']).thenReturn('10');
+
+        final result = await runWithOverrides(command.run);
+
+        expect(result, equals(ExitCode.usage.code));
+        verify(
+          () => logger.info(
+            'To choose which to change, run:\n'
+            '  shorebird set-track --release-version=$releaseVersion '
+            '--patch-number=$patchNumber --track=${targetChannel.name} '
+            '--rollout=10 --platforms=android,ios',
+          ),
+        ).called(1);
+      });
+
+      test('the suggested command keeps the requested schedule', () async {
+        when(() => argResults['rollout-steps']).thenReturn('10:1d,50:2d,100');
+        when(() => argResults['pause-weekends']).thenReturn(true);
+
+        final result = await runWithOverrides(command.run);
+
+        expect(result, equals(ExitCode.usage.code));
+        verify(
+          () => logger.info(
+            any(
+              that: contains(
+                '--track=${targetChannel.name} --rollout-steps 10:1d,50:2d,100 '
+                '--pause-weekends --platforms=android,ios',
+              ),
+            ),
+          ),
+        ).called(1);
+      });
+
+      test('without --platforms asks before moving all of them', () async {
+        when(
+          () => codePushClientWrapper.getReleasePatches(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+          ),
+        ).thenAnswer(
+          (_) async => [androidPatch, iosPatch.copyWith(channel: 'stable')],
+        );
+
+        final result = await runWithOverrides(command.run);
+
+        expect(result, equals(ExitCode.success.code));
+        verify(
+          () => logger.confirm('Move all of them to ${targetChannel.name}?'),
+        ).called(1);
+        verify(
+          () => codePushClientWrapper.promotePatch(
+            appId: appId,
+            patchId: androidPatch.id,
+            channel: targetChannel,
+          ),
+        ).called(1);
+      });
+
+      test('prints each platform and the --platforms command when the '
+          'server says they differ', () async {
+        when(
+          () => codePushClientWrapper.promotePatch(
+            appId: any(named: 'appId'),
+            patchId: any(named: 'patchId'),
+            channel: any(named: 'channel'),
+            rolloutPercentage: any(named: 'rolloutPercentage'),
+            platforms: any(named: 'platforms'),
+          ),
+        ).thenThrow(
+          ApiErrorExit(
+            const CodePushConflictException(
+              message: 'The platforms differ.',
+              response: ErrorResponse(
+                code: 'patch_platforms_differ',
+                message: 'The platforms differ.',
+              ),
+            ),
+            ExitCode.software.code,
+          ),
+        );
+        // The tracks matched when read, then changed before the promote.
+        when(
+          () => codePushClientWrapper.getReleasePatches(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+          ),
+        ).thenAnswer(
+          (_) async => [androidPatch, iosPatch.copyWith(channel: 'stable')],
+        );
+
+        final result = await runWithOverrides(command.run);
+
+        expect(result, equals(ExitCode.software.code));
+        verifyInOrder([
+          () => logger.info('  Android: stable'),
+          () => logger.info('  iOS: stable'),
+          () => logger.info(
+            'To choose which to change, run:\n'
+            '  shorebird set-track --release-version=$releaseVersion '
+            '--patch-number=$patchNumber --track=${targetChannel.name} '
+            '--platforms=android,ios',
+          ),
+        ]);
+      });
+
+      test('in --json mode, reports the server saying they differ without '
+          "the server's message", () async {
+        when(
+          () => codePushClientWrapper.promotePatch(
+            appId: any(named: 'appId'),
+            patchId: any(named: 'patchId'),
+            channel: any(named: 'channel'),
+            rolloutPercentage: any(named: 'rolloutPercentage'),
+            platforms: any(named: 'platforms'),
+          ),
+        ).thenThrow(
+          ApiErrorExit(
+            const CodePushConflictException(
+              message: 'The platforms differ.',
+              response: ErrorResponse(
+                code: 'patch_platforms_differ',
+                message: 'The platforms differ.',
+              ),
+            ),
+            ExitCode.software.code,
+          ),
+        );
+        // The tracks matched when read, then changed before the promote.
+        when(
+          () => codePushClientWrapper.getReleasePatches(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+          ),
+        ).thenAnswer(
+          (_) async => [androidPatch, iosPatch.copyWith(channel: 'stable')],
+        );
+
+        final (:exitCode, :json) = await captureJson(
+          () => runScoped(
+            command.run,
+            values: {
+              codePushClientWrapperRef.overrideWith(
+                () => codePushClientWrapper,
+              ),
+              isJsonModeRef.overrideWith(() => true),
+              loggerRef.overrideWith(() => logger),
+              shorebirdEnvRef.overrideWith(() => shorebirdEnv),
+              shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
+            },
+          ),
+        );
+
+        expect(exitCode, equals(ExitCode.software.code));
+        final error = json['error'] as Map<String, dynamic>;
+        expect(error['api_code'], equals('patch_platforms_differ'));
+        expect(error['message'], isNot(contains('The platforms differ.')));
+        expect(error['hint'], contains('--platforms=android,ios'));
       });
     });
   });

@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:archive/archive.dart' show ArchiveException;
+import 'package:collection/collection.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
@@ -7,6 +9,10 @@ import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/artifact_builder/build_trace_session.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
+import 'package:shorebird_cli/src/asset_patching/asset_extractor.dart';
+import 'package:shorebird_cli/src/asset_patching/asset_patch_planner.dart';
+import 'package:shorebird_cli/src/build_flags.dart';
+import 'package:shorebird_cli/src/build_history.dart';
 import 'package:shorebird_cli/src/cache.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/command_error.dart';
@@ -16,8 +22,10 @@ import 'package:shorebird_cli/src/config/config.dart';
 import 'package:shorebird_cli/src/deployment_track.dart';
 import 'package:shorebird_cli/src/extensions/arg_results.dart';
 import 'package:shorebird_cli/src/extensions/directory.dart';
+import 'package:shorebird_cli/src/extensions/release_patch.dart';
 import 'package:shorebird_cli/src/extensions/string.dart';
 import 'package:shorebird_cli/src/extensions/version.dart';
+import 'package:shorebird_cli/src/flutter_build_options.dart';
 import 'package:shorebird_cli/src/formatters/formatters.dart';
 import 'package:shorebird_cli/src/interactive_mode.dart';
 import 'package:shorebird_cli/src/json_output.dart';
@@ -29,6 +37,8 @@ import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/release_chooser.dart';
 import 'package:shorebird_cli/src/release_type.dart';
+import 'package:shorebird_cli/src/rollout_percentage.dart';
+import 'package:shorebird_cli/src/rollout_schedule.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
 import 'package:shorebird_cli/src/shorebird_documentation.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
@@ -42,6 +52,12 @@ import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 /// Signature for a function that returns a [Patcher] for a given [ReleaseType].
 typedef ResolvePatcher = Patcher Function(ReleaseType releaseType);
 
+/// Added to the hint for a patch blocked by native changes.
+const _nativeCrashWarning =
+    "\nOnly do this if your Dart code doesn't depend on the native changes: "
+    "a mismatch between your Dart code and the release's native code can "
+    'crash your app.';
+
 /// {@template patch_command}
 /// A command that creates a shorebird patch for the provided target platforms.
 /// `shorebird patch --platforms=android,ios`
@@ -53,6 +69,8 @@ class PatchCommand extends ShorebirdCommand {
     argParser
       ..addMultiOption(
         CommonArguments.dartDefineArg.name,
+        abbr: 'D',
+        splitCommas: false,
         help: CommonArguments.dartDefineArg.description,
       )
       ..addMultiOption(
@@ -64,6 +82,21 @@ class PatchCommand extends ShorebirdCommand {
         abbr: 'p',
         help: 'The platform(s) to build this patch for.',
         allowed: ReleaseType.values.map((e) => e.cliName).toList(),
+      )
+      ..addOption(
+        patchKeyArgName,
+        help:
+            'Give this patch the same patch number as patches for other '
+            'platforms published with the same key on the release. Defaults '
+            "to the commit's SHA when the git working tree is clean.",
+        valueHelp: 'key',
+      )
+      ..addFlag(
+        noLinkArgName,
+        negatable: false,
+        help:
+            'Do not share a patch number with patches for other platforms, '
+            'even when built from the same commit.',
       )
       ..addOption(
         CommonArguments.buildNameArg.name,
@@ -102,6 +135,17 @@ To target the latest release (e.g. the release that was most recently updated) u
         negatable: false,
       )
       ..addFlag(
+        'assets',
+        defaultsTo: true,
+        help: 'Include changed Flutter assets in the patch when supported.',
+        hide: true,
+      )
+      ..addFlag(
+        'allow-build-flag-diffs',
+        help: allowBuildFlagDiffsHelpText,
+        negatable: false,
+      )
+      ..addFlag(
         'show-dex-diff',
         help: showDexDiffHelpText,
         negatable: false,
@@ -112,6 +156,40 @@ To target the latest release (e.g. the release that was most recently updated) u
         help:
             'The track to publish the patch to (staging, beta, stable, or a '
             'custom track). Asked for when not given.',
+      )
+      ..addOption(
+        addToPatchArgName,
+        valueHelp: 'number',
+        help:
+            "Add this machine's Windows build to an existing patch instead "
+            'of creating a new one. Flutter builds Windows apps for the '
+            'machine it runs on, so an app shipped for x64 and arm64 is '
+            'patched on each kind of machine: patch on one, then add to that '
+            'patch on the other, and the fix is one patch number on both. '
+            'Build from the same code as the patch. The patch keeps its '
+            'track and rollout. A patch on a protected track, or waiting for '
+            'approval, cannot be added to: add to it on staging, then '
+            'promote it.',
+      )
+      ..addOption(
+        rolloutArgName,
+        help: rolloutHelp('the patch'),
+        valueHelp: 'percentage',
+      )
+      ..addOption(
+        rolloutStepsArgName,
+        help: rolloutStepsHelp('the patch'),
+        valueHelp: 'steps',
+      )
+      ..addFlag(
+        pauseWeekendsArgName,
+        help: pauseWeekendsHelp,
+        negatable: false,
+      )
+      ..addOption(
+        timezoneArgName,
+        help: timezoneHelp,
+        valueHelp: 'name',
       )
       ..addFlag(
         'staging',
@@ -141,7 +219,7 @@ To target the latest release (e.g. the release that was most recently updated) u
       )
       ..addFlag(
         'codesign',
-        help: 'Codesign the app bundle or XCFrameworks (iOS and macOS only).',
+        help: 'Codesign the app bundle or XCFrameworks (iOS only).',
         defaultsTo: true,
       )
       ..addFlag(
@@ -181,11 +259,20 @@ To target the latest release (e.g. the release that was most recently updated) u
         help: CommonArguments.minLinkPercentage.description,
         defaultsTo: CommonArguments.minLinkPercentage.defaultValue,
       )
+      ..addFlag(
+        'share-debug-info',
+        negatable: false,
+        help:
+            "Share this patch's debugging information "
+            '(build/patch-debug.zip, written when patching iOS or macOS) '
+            "with Shorebird, whatever your organization's setting.",
+      )
       ..addOption(
         CommonArguments.ddMaxBytesArg.name,
         hide: true,
         help: CommonArguments.ddMaxBytesArg.description,
-      );
+      )
+      ..addFlutterBuildOptions();
   }
 
   /// Warning message for when native code diffs are detected.
@@ -203,7 +290,59 @@ Without this, the first few differing instructions of the first ten changed meth
 Patch even if asset diffs are detected.
 NOTE: this is ${styleBold.wrap('not')} recommended. Asset changes cannot be included in a patch can cause your app to behave unexpectedly.''';
 
+  /// Help text for the flag to patch despite build flag diffs.
+  static final allowBuildFlagDiffsHelpText = '''
+Patch even if the --dart-define values or --target differ from the release's.
+NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different values may fail to link or change code the release runs.''';
+
+  /// The option naming an existing patch to add this build to.
+  static const addToPatchArgName = 'add-to-patch';
+
+  /// The options that set where and to whom a new patch is published, and
+  /// what it links to, which a patch being added to already has.
+  static const _publishArgNames = [
+    'track',
+    rolloutArgName,
+    rolloutStepsArgName,
+    pauseWeekendsArgName,
+    timezoneArgName,
+    patchKeyArgName,
+    noLinkArgName,
+  ];
+
   late final ResolvePatcher _resolvePatcher;
+
+  /// The number of the existing patch to add this build to (--add-to-patch),
+  /// or null to create a new patch. [run] rejects a value that isn't a
+  /// positive integer.
+  int? get addToPatchNumber => switch (results[addToPatchArgName]) {
+    final String value => int.tryParse(value),
+    _ => null,
+  };
+
+  /// The patch this build is added to, once [createPatch] has found it.
+  ReleasePatch? _patchToAddTo;
+
+  // Installs the Flutter it builds with (see ShorebirdFlutter.installRevision).
+  @override
+  bool get usesPinnedFlutter => false;
+
+  /// The option that sets the key linking this patch to other platforms'.
+  static const patchKeyArgName = 'patch-key';
+
+  /// The flag that turns linking off.
+  static const noLinkArgName = 'no-link';
+
+  /// The longest key the server accepts.
+  static const patchKeyMaxLength = 255;
+
+  /// How this run links its platforms' patches, set by [run] before any
+  /// platform is built.
+  PatchLinkPlan _link = PatchLinkPlan.none;
+
+  /// The patches of each release this run checks for already published
+  /// platforms, by release id, fetched once per release.
+  final _releasePatches = <int, Future<List<ReleasePatch>>>{};
 
   @override
   String get description =>
@@ -211,6 +350,9 @@ NOTE: this is ${styleBold.wrap('not')} recommended. Asset changes cannot be incl
 
   @override
   String get name => 'patch';
+
+  @override
+  String get usageFooter => flutterBuildOptionsUsage('patch');
 
   /// The shorebird app ID for the current project.
   String get appId => shorebirdEnv.getShorebirdYaml()!.getAppId(flavor: flavor);
@@ -223,6 +365,14 @@ NOTE: this is ${styleBold.wrap('not')} recommended. Asset changes cannot be incl
 
   /// Whether to allow changes in assets (--allow-asset-diffs).
   bool get allowAssetDiffs => results['allow-asset-diffs'] == true;
+
+  /// Whether to bundle changed Flutter assets when supported (--assets /
+  /// --no-assets).
+  bool get includeAssets => results['assets'] != false;
+
+  /// Whether to patch despite build flags that differ from the release's
+  /// (--allow-build-flag-diffs).
+  bool get allowBuildFlagDiffs => results['allow-build-flag-diffs'] == true;
 
   /// Whether to allow changes in native code (--allow-native-diffs).
   bool get allowNativeDiffs => results['allow-native-diffs'] == true;
@@ -280,6 +430,41 @@ NOTE: this is ${styleBold.wrap('not')} recommended. Asset changes cannot be incl
     return DeploymentTrack.stable;
   }
 
+  /// The share of [track]'s devices to publish the patch to (`--rollout`), or
+  /// null for all of them. [run] rejects a value that does not parse.
+  /// When adding to a patch, its current share instead.
+  double? get rolloutPercentage {
+    if (_patchToAddTo case final patch?) return patch.rolloutPercentage;
+    return switch (results[rolloutArgName]) {
+      final String value => parseRolloutPercentage(
+        value,
+        argName: rolloutArgName,
+      ).percentage,
+      _ => null,
+    };
+  }
+
+  /// The timed schedule to raise the patch's rollout through
+  /// (`--rollout-steps`), or null when the patch is published at a fixed
+  /// percentage. [run] rejects a schedule that does not parse.
+  /// When adding to a patch, its schedule instead, if it has one.
+  RolloutSchedule? get rolloutSchedule {
+    if (_patchToAddTo case final patch?) {
+      return switch (patch.rolloutSteps) {
+        final steps? when steps.isNotEmpty => RolloutSchedule(
+          steps: steps,
+          pauseWeekends: patch.rolloutPauseWeekends ?? false,
+          timezone: patch.rolloutTimezone,
+        ),
+        _ => null,
+      };
+    }
+    return readRolloutSchedule(
+      results,
+      percentageArgName: rolloutArgName,
+    ).schedule;
+  }
+
   @override
   Future<int> run() async {
     final releaseTypes = releaseTypesOrUsageError(siblingCommand: 'patches');
@@ -292,11 +477,48 @@ NOTE: this is ${styleBold.wrap('not')} recommended. Asset changes cannot be incl
       );
     }
 
+    // Checked before anything is built or created, so a typo costs nothing.
+    if (results[rolloutArgName] case final String rollout) {
+      final error = parseRolloutPercentage(
+        rollout,
+        argName: rolloutArgName,
+      ).error;
+      if (error != null) usageException(error);
+    }
+    final scheduleError = readRolloutSchedule(
+      results,
+      percentageArgName: rolloutArgName,
+    ).error;
+    if (scheduleError != null) usageException(scheduleError);
+
+    if (results[addToPatchArgName] case final String value) {
+      _assertCanAddToPatch(value: value, releaseTypes: releaseTypes);
+    }
+
     if (results.wasParsed('staging')) {
       return reportError(
         message: '--staging is no longer supported.',
         hint: 'Pass --track=staging instead.',
       );
+    }
+
+    final patchKey = (results[patchKeyArgName] as String?)?.trim();
+    final noLink = results[noLinkArgName] == true;
+    if (patchKey != null) {
+      if (patchKey.isEmpty) {
+        usageException('--$patchKeyArgName cannot be empty.');
+      }
+      if (patchKey.length > patchKeyMaxLength) {
+        usageException(
+          '--$patchKeyArgName must be at most $patchKeyMaxLength characters '
+          '(got ${patchKey.length}).',
+        );
+      }
+      if (noLink) {
+        usageException(
+          'Pass --$patchKeyArgName or --$noLinkArgName, not both.',
+        );
+      }
     }
 
     final patchers = [
@@ -308,20 +530,235 @@ NOTE: this is ${styleBold.wrap('not')} recommended. Asset changes cannot be incl
       await _assertCanPatch(patcher);
     }
 
+    // Decided once, so every platform built by this run sends the same key.
+    // A build added to an existing patch joins that patch, so it has no key.
+    _link = addToPatchNumber != null
+        ? PatchLinkPlan.none
+        : await resolvePatchLink(
+            patchKey: patchKey,
+            noLink: noLink,
+            platforms: [
+              for (final p in patchers) p.releaseType.releasePlatform,
+            ],
+            projectRoot:
+                shorebirdEnv.getShorebirdProjectRoot() ?? Directory.current,
+          );
+
     final published = <PublishedPatch>[];
-    for (final patcher in patchers) {
-      published.add(await createPatch(patcher));
+    for (final (index, patcher) in patchers.indexed) {
+      try {
+        published.add(await _recordPatchRun(patcher));
+      } catch (_) {
+        if (published.any((p) => !p.alreadyPublished)) {
+          final unfinished = patchers.skip(index).toList();
+          if (isJsonMode) {
+            // A random key is not derived again on a rerun, so a script
+            // needs it to finish the remaining platforms under one number.
+            read(jsonEnvelopeTrackerRef, orElse: () => null)?.errorData = {
+              'link_key': _link.key,
+              'patches': [for (final p in published) p.toJson()],
+              'unfinished_platforms': [
+                for (final p in unfinished) p.releaseType.cliName,
+              ],
+            };
+          } else {
+            _logPublished(published);
+            if (_link.source == PatchLinkSource.random) {
+              _logResumeCommand(unfinished: unfinished);
+            }
+          }
+        }
+        rethrow;
+      }
     }
 
+    final schedule = rolloutSchedule;
     if (isJsonMode) {
       emitJsonSuccess({
         'app_id': appId,
         'track': track.channel,
+        'rollout_percentage':
+            _patchToAddTo?.rolloutPercentage ??
+            schedule?.initialPercentage ??
+            rolloutPercentage ??
+            100.0,
+        if (schedule != null) ...{
+          'rollout_steps': [for (final step in schedule.steps) step.toJson()],
+          'rollout_pause_weekends': schedule.pauseWeekends,
+          'rollout_timezone': ?schedule.timezone,
+        },
+        'link_key': _link.key,
         'patches': [for (final p in published) p.toJson()],
       });
+      return ExitCode.success.code;
+    }
+
+    if (_patchToAddTo == null) _logPublished(published);
+    // A skipped platform keeps the rollout an earlier run gave it.
+    final newlyPublished = [
+      for (final p in published)
+        if (!p.alreadyPublished) p,
+    ];
+    if (schedule != null) {
+      _logScheduledRollout(published: newlyPublished, schedule: schedule);
+    } else if (rolloutPercentage case final percentage? when percentage < 100) {
+      _logPartialRollout(published: newlyPublished, percentage: percentage);
     }
 
     return ExitCode.success.code;
+  }
+
+  /// Says which patch number each platform this run published in [published]
+  /// has, one line for each number, and that platforms on different releases
+  /// are not linked. Platforms an earlier run published are left out; they
+  /// were reported when skipped.
+  void _logPublished(List<PublishedPatch> published) {
+    final newlyPublished = published.where((p) => !p.alreadyPublished);
+    if (newlyPublished.isEmpty) {
+      logger.info('\nNothing new to publish.');
+      return;
+    }
+    final releaseVersions = {for (final p in published) p.release.version};
+    final groups = <(String, int), List<ReleasePlatform>>{};
+    for (final p in newlyPublished) {
+      groups
+          .putIfAbsent((p.release.version, p.patch.number), () => [])
+          .add(p.platform);
+    }
+    final parts = [
+      for (final MapEntry(key: (version, number), value: platforms)
+          in groups.entries)
+        [
+          'patch $number',
+          if (releaseVersions.length > 1) 'on release $version',
+          '(${platforms.map((p) => p.displayName).join(', ')})',
+        ].join(' '),
+    ];
+    logger.success('\n✅ Published ${parts.join(' and ')}!');
+
+    if (_link.key != null && releaseVersions.length > 1) {
+      final patched = [
+        for (final p in published)
+          '${p.platform.displayName} ${p.release.version}',
+      ].join(', ');
+      logger.info(
+        'Not linked across releases: patches share a number only within one '
+        'release, and these platforms patched different ones ($patched).',
+      );
+    }
+  }
+
+  /// Prints the command that publishes the [unfinished] platforms under this
+  /// run's key, for a run whose key no rerun would derive again: this run's
+  /// own arguments with the platforms and key replaced, quoted for a shell.
+  void _logResumeCommand({required List<Patcher> unfinished}) {
+    final args = [
+      '--platforms=${unfinished.map((p) => p.releaseType.cliName).join(',')}',
+      '--$patchKeyArgName=${_link.key}',
+      ..._argumentsWithoutPlatformsOrKey(),
+    ].map(shellQuote).join(' ');
+    logger.info(
+      'To give the remaining platforms the same patch number, run:\n'
+      '  ${lightCyan.wrap('shorebird $name $args')}',
+    );
+  }
+
+  /// This run's arguments without `--platforms` (`-p`) and `--patch-key`
+  /// and their values. Arguments after `--` are kept as given.
+  List<String> _argumentsWithoutPlatformsOrKey() {
+    const names = ['platforms', patchKeyArgName];
+    final args = results.arguments;
+    final kept = <String>[];
+    for (var i = 0; i < args.length; i++) {
+      final arg = args[i];
+      if (arg == '--') {
+        kept.addAll(args.skip(i));
+        break;
+      }
+      if (arg == '-p' || names.any((name) => arg == '--$name')) {
+        i++; // Skips the value in the next argument.
+        continue;
+      }
+      if ((arg.startsWith('-p') && !arg.startsWith('--')) ||
+          names.any((name) => arg.startsWith('--$name='))) {
+        continue;
+      }
+      kept.add(arg);
+    }
+    return kept;
+  }
+
+  /// [published] grouped by release and patch number, so platforms that
+  /// share a number get one line.
+  Iterable<({String releaseVersion, int patchNumber, List<String>? platforms})>
+  _publishedNumbers(List<PublishedPatch> published) {
+    final groups = <(String, int), List<String>>{};
+    for (final p in published) {
+      groups
+          .putIfAbsent((p.release.version, p.patch.number), () => [])
+          .add(p.platform.value);
+    }
+    return [
+      for (final MapEntry(key: (releaseVersion, patchNumber), value: platforms)
+          in groups.entries)
+        (
+          releaseVersion: releaseVersion,
+          patchNumber: patchNumber,
+          // A linked number can hold other platforms' patches, which
+          // `patches rollout` would raise too without --platforms.
+          platforms: _link.key == null ? null : platforms,
+        ),
+    ];
+  }
+
+  /// Says what a rollout below 100% means for each of [published] and how to
+  /// raise it.
+  void _logPartialRollout({
+    required List<PublishedPatch> published,
+    required double percentage,
+  }) {
+    final share = formatRolloutPercentage(percentage);
+    for (final (:releaseVersion, :patchNumber, :platforms) in _publishedNumbers(
+      published,
+    )) {
+      final raiseCommand = raiseRolloutCommand(
+        releaseVersion: releaseVersion,
+        patchNumber: patchNumber,
+        flavor: flavor,
+        platforms: platforms,
+      );
+      logger.info(
+        'Patch $patchNumber on release $releaseVersion is rolling out to '
+        '$share of devices on ${track.channel}. To raise it, run:\n'
+        '  ${lightCyan.wrap(raiseCommand)}',
+      );
+    }
+    logger.info(rolloutOlderDevicesNote);
+  }
+
+  /// Says what schedule each of [published] is rolling out on and how to
+  /// raise it sooner.
+  void _logScheduledRollout({
+    required List<PublishedPatch> published,
+    required RolloutSchedule schedule,
+  }) {
+    for (final (:releaseVersion, :patchNumber, :platforms) in _publishedNumbers(
+      published,
+    )) {
+      final raiseCommand = raiseRolloutCommand(
+        releaseVersion: releaseVersion,
+        patchNumber: patchNumber,
+        flavor: flavor,
+        platforms: platforms,
+      );
+      logger.info(
+        'Patch $patchNumber on release $releaseVersion is rolling out to '
+        '${track.channel} on a schedule: ${formatRolloutSchedule(schedule)}. '
+        'To raise it sooner, run:\n'
+        '  ${lightCyan.wrap(raiseCommand)}',
+      );
+    }
+    logger.info(rolloutOlderDevicesNote);
   }
 
   /// Returns a [Patcher] for the given [ReleaseType].
@@ -380,8 +817,57 @@ NOTE: this is ${styleBold.wrap('not')} recommended. Asset changes cannot be incl
     }
   }
 
-  /// The last built Flutter revision.
-  String? lastBuiltFlutterRevision;
+  /// The build history record of the platform being patched, if [run] is
+  /// patching.
+  BuildRun? _buildRun;
+
+  /// Whether the release being patched was guessed by building the app.
+  bool _inferredReleaseVersion = false;
+
+  /// What the diff check found, once it has run.
+  DiffStatus? _diffStatus;
+
+  /// Total unique changed asset bytes planned for this patch, if any.
+  int? _attemptedAssetBytes;
+
+  /// [shorebirdEnv] with the Flutter of the release being patched, once it
+  /// is known.
+  ShorebirdEnv? _releaseShorebirdEnv;
+
+  /// Creates the patch for [patcher] with [createPatch], recording the run in
+  /// the app's build history.
+  Future<PublishedPatch> _recordPatchRun(Patcher patcher) {
+    _inferredReleaseVersion = false;
+    _diffStatus = null;
+    _attemptedAssetBytes = null;
+    _releaseShorebirdEnv = null;
+    final run = _buildRun =
+        buildHistory.start(
+            command: BuildRunCommand.patch,
+            platform: patcher.releaseType.releasePlatform,
+            dryRun: results['dry-run'] == true,
+          )
+          ..shareDebugInfo = results['share-debug-info'] == true
+          ..watchDebugBundle(Patcher.debugInfoFile);
+    return buildHistory.record(
+      run,
+      () => createPatch(patcher),
+      // Described with the release's Flutter, as the published patch is.
+      metadata: () => runScoped(
+        () async => (await _createPatchMetadata(
+          patcher: patcher,
+          diffStatus:
+              _diffStatus ??
+              const DiffStatus(hasAssetChanges: false, hasNativeChanges: false),
+          inferredReleaseVersion: _inferredReleaseVersion,
+        )).toJson(),
+        values: {
+          if (_releaseShorebirdEnv case final env?)
+            shorebirdEnvRef.overrideWith(() => env),
+        },
+      ),
+    );
+  }
 
   /// Creates a patch using the provided [patcher].
   ///
@@ -391,27 +877,47 @@ NOTE: this is ${styleBold.wrap('not')} recommended. Asset changes cannot be incl
   Future<PublishedPatch> createPatch(Patcher patcher) async {
     await _assertCanPatch(patcher);
 
-    await cache.updateAll();
+    // Artifacts are updated once the release's Flutter is in scope
+    // (_buildAndPublishPatch): they are per engine revision, and the
+    // pinned one's would go unused when the release used another Flutter.
 
     final app = await codePushClientWrapper.getApp(appId: appId);
+    patcher.crashReportingEnabled = app.crashReportingEnabled;
 
     final resolved = await _resolveRelease(patcher);
     final release = resolved.release;
+    _inferredReleaseVersion = resolved.inferredReleaseVersion;
+    final releaseFlutterShorebirdEnv = _releaseShorebirdEnv = shorebirdEnv
+        .copyWith(flutterRevisionOverride: release.flutterRevision);
+    _buildRun
+      ?..appId = appId
+      ..releaseId = release.id
+      ..buildFlags = buildHistory.buildFlags(results, target: patcher.target);
 
     assertReleaseContainsPlatform(release: release, patcher: patcher);
     assertReleaseIsActive(release: release, patcher: patcher);
+
+    final publishedUnderKey = await _findPublishedUnderKey(
+      patcher: patcher,
+      release: release,
+    );
     _assertCanSignForRelease(release: release, patcher: patcher);
+    _assertReleaseSignedForPolicy(app: app, release: release, patcher: patcher);
     _warnIfFlutterRevisionHasKnownIssue(release: release, patcher: patcher);
+    if (addToPatchNumber case final patchNumber?) {
+      final patch = _patchToAddTo = await _findPatchToAddTo(
+        patcher: patcher,
+        release: release,
+        patchNumber: patchNumber,
+      );
+      _track = DeploymentTrack(patch.channel!);
+    }
 
     try {
       await shorebirdFlutter.installRevision(revision: release.flutterRevision);
     } on Exception {
       throw ProcessExit(ExitCode.software.code);
     }
-
-    final releaseFlutterShorebirdEnv = shorebirdEnv.copyWith(
-      flutterRevisionOverride: release.flutterRevision,
-    );
 
     // Fail before downloading anything if the release's Flutter is too old.
     await runScoped(
@@ -444,17 +950,22 @@ NOTE: this is ${styleBold.wrap('not')} recommended. Asset changes cannot be incl
         release: release,
         obfuscationMapFile: downloaded.obfuscationMapFile,
       );
+      _assertBuildFlagsMatchRelease(
+        patcher: patcher,
+        release: release,
+        supplementDirectory: downloaded.supplementDirectory,
+      );
 
       return await runScoped(
         () => _buildAndPublishPatch(
           patcher: patcher,
           app: app,
           release: release,
-          existingPatchArtifact: resolved.patchArtifactFile,
           inferredReleaseVersion: resolved.inferredReleaseVersion,
           releaseArtifact: downloaded.releaseArtifact,
           releaseArchive: downloaded.releaseArchive,
           supplementDirectory: downloaded.supplementDirectory,
+          publishedUnderKey: publishedUnderKey,
         ),
         values: {
           shorebirdEnvRef.overrideWith(() => releaseFlutterShorebirdEnv),
@@ -465,6 +976,47 @@ NOTE: this is ${styleBold.wrap('not')} recommended. Asset changes cannot be incl
         directory.deleteTemporarySync();
       }
     }
+  }
+
+  /// Returns [patcher]'s platform's patch on [release] that an earlier run
+  /// published under this run's key, which is this commit's SHA, to
+  /// [track], or null when there is none to compare this run's build with.
+  ///
+  /// Only the platform's newest patch on the release counts, so a platform
+  /// that has moved on to a newer patch is published again, and only once
+  /// its artifacts are uploaded and while it is not rolled back. Null on a
+  /// dirty tree or a dry run.
+  Future<ReleasePatch?> _findPublishedUnderKey({
+    required Patcher patcher,
+    required Release release,
+  }) async {
+    final key = _link.key;
+    if (key == null || !_link.canSkipPublished) return null;
+    if (results['dry-run'] == true) return null;
+
+    // The whole list, not only the key's patches, to see whether the
+    // platform has a newer patch than the one under the key.
+    final patches = await _releasePatches.putIfAbsent(
+      release.id,
+      () => codePushClientWrapper.getReleasePatches(
+        appId: appId,
+        releaseId: release.id,
+      ),
+    );
+    final platform = patcher.releaseType.releasePlatform;
+    final platformPatches = patches
+        .where((p) => p.resolvedPlatform == platform)
+        .toList();
+    if (platformPatches.isEmpty) return null;
+    final newest = platformPatches.map((p) => p.number).max;
+    return platformPatches.firstWhereOrNull(
+      (p) =>
+          p.number == newest &&
+          p.linkKey == key &&
+          p.artifacts.isNotEmpty &&
+          !p.isRolledBack &&
+          p.channel == track.channel,
+    );
   }
 
   /// The patchers [_assertCanPatch] has already passed.
@@ -482,7 +1034,9 @@ NOTE: this is ${styleBold.wrap('not')} recommended. Asset changes cannot be incl
     // Resolve the track now so a bad --track, or the prompt for a missing
     // one, comes before the build rather than after it. A dry run publishes
     // nothing, so it only checks a --track that was given.
-    if (results['dry-run'] != true || results['track'] != null) {
+    // A patch being added to keeps the track it is on.
+    if (addToPatchNumber == null &&
+        (results['dry-run'] != true || results['track'] != null)) {
       _track ??= _resolveTrack();
     }
 
@@ -497,17 +1051,128 @@ NOTE: this is ${styleBold.wrap('not')} recommended. Asset changes cannot be incl
     _checkedPatchers.add(patcher);
   }
 
+  /// Rejects --add-to-patch=[value] unless it names a patch number and the
+  /// run patches Windows alone with no track or rollout of its own.
+  void _assertCanAddToPatch({
+    required String value,
+    required Iterable<ReleaseType> releaseTypes,
+  }) {
+    final number = int.tryParse(value);
+    if (number == null || number < 1) {
+      usageException(
+        '--$addToPatchArgName must be a patch number (got "$value").',
+      );
+    }
+    if (releaseTypes.length != 1 ||
+        releaseTypes.single != ReleaseType.windows) {
+      usageException(
+        '--$addToPatchArgName only works with `shorebird patch windows`. '
+        'Other platforms build every architecture into one patch.',
+      );
+    }
+    final publishArgs = _publishArgNames.where(results.wasParsed);
+    if (publishArgs.isNotEmpty) {
+      usageException(
+        'Patch $number keeps its own track, rollout and link. Remove '
+        '${publishArgs.map((arg) => '--$arg').join(', ')}.',
+      );
+    }
+  }
+
+  /// Finds patch [patchNumber] of [release] and checks that [patcher]'s build
+  /// can be added to it: it is live, on a track, and has a build for this
+  /// platform but not for this machine's architecture.
+  Future<ReleasePatch> _findPatchToAddTo({
+    required Patcher patcher,
+    required Release release,
+    required int patchNumber,
+  }) async {
+    final patches = await codePushClientWrapper.getReleasePatches(
+      appId: appId,
+      releaseId: release.id,
+    );
+    final platform = patcher.releaseType.releasePlatform;
+    const createPatchHint =
+        'To ship this build as a new patch, run without '
+        '--$addToPatchArgName.';
+    Never fail(String message, {String? hint}) {
+      _buildRun?.failWith(BuildRunFailureReason.releaseIncompatible);
+      throw CommandError(
+        message: message,
+        hint: hint ?? createPatchHint,
+      );
+    }
+
+    final patch = patches.firstWhereOrNull((p) => p.number == patchNumber);
+    final name = 'Patch $patchNumber of release ${release.version}';
+    if (patch == null) {
+      fail(
+        'Release ${release.version} has no patch $patchNumber.',
+        hint: patches.isEmpty
+            ? createPatchHint
+            : 'Its patches: ${patches.map((p) => p.number).join(', ')}.',
+      );
+    }
+    if (patch.isRolledBack) fail('$name is rolled back.');
+    final channel = patch.channel;
+    if (channel == null) {
+      fail(
+        '$name is not on a track.',
+        hint:
+            'A patch waiting for approval cannot be added to. '
+            '$createPatchHint',
+      );
+    }
+    final platformArches = [
+      for (final artifact in patch.artifacts)
+        if (artifact.platform == platform) artifact.arch,
+    ];
+    if (platformArches.isEmpty) {
+      fail('$name has no ${platform.displayName} build to add to.');
+    }
+    if (patcher.patchArch case final arch?
+        when platformArches.contains(arch.arch)) {
+      fail(
+        '$name already has a ${platform.displayName} ${arch.name} build.',
+        hint:
+            'Add to it from a machine of another architecture, or run '
+            'without --$addToPatchArgName to ship this build as a new patch.',
+      );
+    }
+    // Devices take the newest live patch on their track with a build for
+    // their architecture, so a newer one would leave this build unused.
+    if (patcher.patchArch case final arch?) {
+      final newer = patches.where(
+        (p) =>
+            p.number > patchNumber &&
+            !p.isRolledBack &&
+            p.channel == channel &&
+            p.artifacts.any(
+              (a) => a.platform == platform && a.arch == arch.arch,
+            ),
+      );
+      if (newer.isNotEmpty) {
+        final newest = newer.map((p) => p.number).max;
+        fail(
+          '${platform.displayName} ${arch.name} devices on $channel take '
+          'patch $newest of release ${release.version}, which is newer than '
+          'patch $patchNumber, so they would never get this build.',
+          hint: 'Patch $newest already has their build. $createPatchHint',
+        );
+      }
+    }
+    return patch;
+  }
+
   /// Determines which release to patch.
   ///
-  /// When the release version can't be determined any other way, the patch
-  /// is built first to read the version from it, so the built artifact is
-  /// returned as well.
-  Future<
-    ({Release release, File? patchArtifactFile, bool inferredReleaseVersion})
-  >
-  _resolveRelease(Patcher patcher) async {
+  /// When the release version can't be determined any other way, the app is
+  /// built once to read the version from it. That build is only for the
+  /// version: the patch is built again with the release's settings.
+  Future<({Release release, bool inferredReleaseVersion})> _resolveRelease(
+    Patcher patcher,
+  ) async {
     var inferredReleaseVersion = false;
-    File? patchArtifactFile;
     final Release release;
     final releasePlatform = patcher.releaseType.releasePlatform;
     if (useLatestRelease) {
@@ -542,24 +1207,33 @@ NOTE: this is ${styleBold.wrap('not')} recommended. Asset changes cannot be incl
           'when running non-interactively.',
         );
       }
+      // The guessing build uses the pinned Flutter, which nothing has
+      // installed yet (see ShorebirdCommand.usesPinnedFlutter).
+      final pinnedRevision = shorebirdEnv.flutterRevision;
+      if (!shorebirdFlutter.isInstalled(revision: pinnedRevision)) {
+        try {
+          await shorebirdFlutter.installRevision(revision: pinnedRevision);
+        } on Exception {
+          throw ProcessExit(ExitCode.software.code);
+        }
+      }
       final flutterVersionString = await shorebirdFlutter
           .getVersionAndRevision();
-      logger.warn('''
-The release version to patch was not specified.
-Building with Flutter $flutterVersionString to determine the release version...
-+-------------------------------------------------------------------------------+
-| Specify a release version (e.g. --release-version=1.0.0+1)                    |
-| to avoid a speculative build with the latest Flutter version.                 |
-| Tip: Use --release-version=latest to target the most recent release.          |
-+-------------------------------------------------------------------------------+
-''');
-      lastBuiltFlutterRevision = shorebirdEnv.flutterRevision;
+      logger.warn(
+        'Guessing the release version is deprecated and will be removed in '
+        'a release after 2027-01-01. Pass --release-version=<version> (or '
+        '--release-version=latest for the most recently updated release). '
+        'Without it, shorebird builds your app an extra time with Flutter '
+        '$flutterVersionString to guess which release to patch, which is '
+        'slower and less accurate. See '
+        'https://github.com/shorebirdtech/shorebird/issues/4354',
+      );
       inferredReleaseVersion = true;
-      patchArtifactFile = await _tryBuildingArtifact<File>(
+      final versionArtifact = await _tryBuildingArtifact<File>(
         patcher.buildPatchArtifact,
       );
       final releaseVersion = await patcher.extractReleaseVersionFromArtifact(
-        patchArtifactFile,
+        versionArtifact,
       );
       release = await codePushClientWrapper.getRelease(
         appId: appId,
@@ -569,7 +1243,6 @@ Building with Flutter $flutterVersionString to determine the release version...
 
     return (
       release: release,
-      patchArtifactFile: patchArtifactFile,
       inferredReleaseVersion: inferredReleaseVersion,
     );
   }
@@ -620,9 +1293,10 @@ Building with Flutter $flutterVersionString to determine the release version...
     File? obfuscationMapFile;
     if (supplementArchive != null) {
       supplementDirectory = Directory.systemTemp.createTempSync();
-      await artifactManager.extractZip(
+      await extractReleaseArtifact(
         zipFile: supplementArchive,
         outputDirectory: supplementDirectory,
+        releaseType: patcher.releaseType,
       );
       final candidateMapFile = File(
         p.join(supplementDirectory.path, 'obfuscation_map.json'),
@@ -681,10 +1355,62 @@ Building with Flutter $flutterVersionString to determine the release version...
       );
     }
     patcher.releaseManagedPublicKeyPem = publicKeyPem;
+  }
 
-    // A patch built to read the release version embedded no key, so it
-    // can't be compared with this release: build it again with the key.
-    lastBuiltFlutterRevision = null;
+  /// Stops before the patch build when its dart-defines or target differ
+  /// from those [release] recorded in its supplement, which would fail to
+  /// link or change code the release runs. With --allow-build-flag-diffs,
+  /// or when the user confirms in a terminal, it goes on: a define the code
+  /// never reads changes nothing. Releases from a
+  /// CLI that recorded no flags aren't checked.
+  void _assertBuildFlagsMatchRelease({
+    required Patcher patcher,
+    required Release release,
+    required Directory? supplementDirectory,
+  }) {
+    if (supplementDirectory == null) return;
+    final file = File(p.join(supplementDirectory.path, BuildFlags.fileName));
+    if (!file.existsSync()) return;
+    final releaseFlags = BuildFlags.tryParse(file.readAsStringSync());
+    if (releaseFlags == null) {
+      logger.detail(
+        'Not checking build flags: ${BuildFlags.fileName} is '
+        'from a newer CLI or unreadable.',
+      );
+      return;
+    }
+    final BuildFlags patchFlags;
+    try {
+      patchFlags = BuildFlags.fromArgs(results, target: patcher.target);
+    } on FormatException catch (error) {
+      usageException(error.message);
+    }
+    final differences = patchFlags.differencesFrom(releaseFlags);
+    if (differences.isEmpty) return;
+
+    final platform = patcher.releaseType.releasePlatform.displayName;
+    logger.warn(
+      '''
+This patch isn't built with the same flags as release ${release.version} ($platform):
+${differences.map((line) => '  $line').join('\n')}
+A patch must be built with the --dart-define values and --target of its release, or it may fail to link or change code the release runs.''',
+    );
+    if (allowBuildFlagDiffs) return;
+    if (!shorebirdEnv.canAcceptUserInput) {
+      _buildRun?.failWith(BuildRunFailureReason.buildFlagDiffs);
+      throw CommandError(
+        message: "This patch's flags don't match release ${release.version}.",
+        hint:
+            'Pass the same --dart-define, --dart-define-from-file and '
+            '--target values as the release, or create a new release. To '
+            'patch anyway, pass --allow-build-flag-diffs.',
+        code: JsonErrorCode.interactivePromptRequired,
+      );
+    }
+    if (logger.confirm('Continue anyway?')) return;
+    logger.err('Aborting.');
+    _buildRun?.failWith(BuildRunFailureReason.buildFlagDiffs);
+    throw PromptDeclinedExit();
   }
 
   /// Configures [patcher] to build the patch with the same obfuscation as
@@ -724,8 +1450,11 @@ Building with Flutter $flutterVersionString to determine the release version...
     final releaseFlutterVersion = tryParseVersion(release.flutterVersion ?? '');
     if (loadObfuscationMap &&
         releaseFlutterVersion != null &&
-        releaseFlutterVersion < minimumObfuscationFlutterVersion) {
+        !releaseFlutterVersion.satisfiesFloor(
+          minimumObfuscationFlutterVersion,
+        )) {
       if (patchesLinkAgainstRelease(releasePlatform)) {
+        _buildRun?.failWith(BuildRunFailureReason.releaseIncompatible);
         throw CommandError(
           message:
               'Release ${release.version} was built with obfuscation on '
@@ -795,73 +1524,143 @@ Building with Flutter $flutterVersionString to determine the release version...
     patcher.extraBuildArgs = extraBuildArgs;
   }
 
-  /// Builds the patch with [release]'s Flutter revision (unless
-  /// [existingPatchArtifact] was already built with it), checks it against the
-  /// release, and uploads it. Must run with the release's Flutter revision in
-  /// scope.
+  /// Builds the patch with [release]'s Flutter revision and settings, checks
+  /// it against the release, and uploads it. Must run with the release's
+  /// Flutter revision in scope.
   ///
   /// A dry run exits the process with success once the patch is checked.
   Future<PublishedPatch> _buildAndPublishPatch({
     required Patcher patcher,
     required AppMetadata app,
     required Release release,
-    required File? existingPatchArtifact,
     required bool inferredReleaseVersion,
     required ReleaseArtifact releaseArtifact,
     required File releaseArchive,
     required Directory? supplementDirectory,
+    required ReleasePatch? publishedUnderKey,
   }) async {
-    var patchArtifactFile = existingPatchArtifact;
     await cache.updateAll();
 
     // Set up build tracing before any flutter build / aot_tools /
     // gen_snapshot call runs. Version-gated inside prepareBuildTrace —
-    // a no-op on older Flutter pins. Summary is written at the very
-    // end of createPatch, after aot_tools link and artifact uploads.
+    // a no-op on older Flutter pins. Summary is written before the upload
+    // for the patch's metadata, and again after it for build history.
     await artifactBuilder.prepareBuildTrace(
       platform: patcher.releaseType.releasePlatform.name,
     );
 
-    // Don't built the patch artifact twice with the same Flutter revision.
-    if (lastBuiltFlutterRevision != release.flutterRevision) {
-      final flutterVersionString = await shorebirdFlutter
-          .getVersionAndRevision();
-      logger.info('''
+    // Always build here, even if the app was built to guess the release
+    // version: that build used the current Flutter and none of the release's
+    // settings (obfuscation, a managed signing key).
+    final flutterVersionString = await shorebirdFlutter.getVersionAndRevision();
+    logger.info('''
 Building patch with Flutter $flutterVersionString
 ''');
-      patchArtifactFile = await _tryBuildingArtifact<File>(
-        () => patcher.buildPatchArtifact(
-          releaseVersion: release.version,
-        ),
-      );
-    }
+    patcher.releaseSupplementDirectory = supplementDirectory;
+    final patchArtifactFile = await _tryBuildingArtifact<File>(
+      () => patcher.buildPatchArtifact(
+        releaseVersion: release.version,
+      ),
+      onBuildFailed: () =>
+          _buildRun?.failWith(BuildRunFailureReason.buildFailed),
+    );
+
+    final shouldBundleAssets =
+        release.supportsAssets &&
+        includeAssets &&
+        addToPatchNumber == null &&
+        AssetExtractor.supportsReleaseType(patcher.releaseType);
+    patcher.bundleAssets = shouldBundleAssets;
 
     final diffStatus = await assertUnpatchableDiffs(
       releaseArtifact: releaseArtifact,
       releaseArchive: releaseArchive,
-      patchArchive: patchArtifactFile!,
+      patchArchive: patchArtifactFile,
       patcher: patcher,
     );
-    final patchArtifactBundles = await patcher.createPatchArtifacts(
-      appId: appId,
-      releaseId: release.id,
-      releaseArtifact: releaseArchive,
-      supplementDirectory: supplementDirectory,
+    _diffStatus = diffStatus;
+    if (release.supportsAssets &&
+        addToPatchNumber != null &&
+        diffStatus.hasAssetChanges) {
+      _buildRun?.failWith(BuildRunFailureReason.assetDiffs);
+      throw CommandError(
+        message: 'Cannot add to patch $addToPatchNumber with asset changes.',
+        hint: 'Remove --$addToPatchArgName to publish a new patch instead.',
+      );
+    }
+
+    final assetPlan = shouldBundleAssets
+        ? await _planAssets(
+            patcher: patcher,
+            releaseArchive: releaseArchive,
+            patchArchive: patchArtifactFile,
+          )
+        : null;
+    if (assetPlan != null) _attemptedAssetBytes = assetPlan.totalBytes;
+
+    final patchArtifactBundles = await blameFailureOn(
+      _buildRun,
+      BuildRunFailureReason.buildFailed,
+      () => patcher.createPatchArtifacts(
+        appId: appId,
+        releaseId: release.id,
+        releaseArtifact: releaseArchive,
+        supplementDirectory: supplementDirectory,
+      ),
     );
 
-    _exitIfDryRun(patcher: patcher, release: release);
+    await assertMinLinkPercentage(patcher);
+
+    // A rerun of the same commit builds the same patch unless something the
+    // commit doesn't record changed (a --dart-define, the CLI, an ignored
+    // file), so only an identical build is skipped.
+    if (publishedUnderKey case final existing?) {
+      final platform = patcher.releaseType.releasePlatform;
+      final name = platform.displayName;
+      if (assetPlan == null &&
+          _isSameBuild(
+            patch: existing,
+            platform: platform,
+            bundles: patchArtifactBundles,
+          )) {
+        logger.info('$name already published as patch ${existing.number}.');
+        if (rolloutSchedule != null ||
+            (rolloutPercentage ?? 100) != (existing.rolloutPercentage ?? 100)) {
+          logger.info(
+            'Patch ${existing.number} keeps its rollout. To change it, run:\n'
+            '  shorebird patches rollout --release-version ${release.version} '
+            '--patch-number ${existing.number} --percentage <percentage>',
+          );
+        }
+        return PublishedPatch(
+          platform: platform,
+          release: release,
+          patch: CreatePatchResponse(id: existing.id, number: existing.number),
+          linkPercentage: null,
+          alreadyPublished: true,
+        );
+      }
+      logger.info(
+        "$name's build differs from patch ${existing.number}, built from "
+        'this commit, so it is published again.',
+      );
+    }
+
+    _exitIfDryRun(patcher: patcher, release: release, assetPlan: assetPlan);
 
     await logPatchSummary(
       app: app,
       releaseVersion: release.version,
       patcher: patcher,
       patchArtifactBundles: patchArtifactBundles,
+      assetPlan: assetPlan,
     );
 
     // Write the build-trace summary after all compile/link work has
-    // finished — the metadata upload is the last step and it carries
-    // this summary, so we finalize immediately before it. No-op when
-    // tracing wasn't set up (older Flutter pin).
+    // finished, for the patch's metadata, which is sent when the patch is
+    // created, before its artifacts upload. It is written again once the
+    // upload is done, for build history. No-op when tracing wasn't set up
+    // (older Flutter pin).
     artifactBuilder.writeBuildTraceSummary();
 
     final metadata = await _createPatchMetadata(
@@ -869,14 +1668,56 @@ Building patch with Flutter $flutterVersionString
       diffStatus: diffStatus,
       inferredReleaseVersion: inferredReleaseVersion,
     );
+    _buildRun?.metadata = metadata.toJson();
 
-    final patch = await patcher.uploadPatchArtifacts(
-      appId: appId,
-      releaseId: release.id,
-      metadata: metadata.toJson(),
-      track: track,
-      artifacts: patchArtifactBundles,
+    final patchToAddTo = _patchToAddTo;
+    final patch = await blameFailureOn(
+      _buildRun,
+      BuildRunFailureReason.uploadFailed,
+      () => patchToAddTo != null
+          ? codePushClientWrapper.addPatchArtifacts(
+              appId: appId,
+              patch: CreatePatchResponse(
+                id: patchToAddTo.id,
+                number: patchToAddTo.number,
+              ),
+              platform: patcher.releaseType.releasePlatform,
+              patchArtifactBundles: patchArtifactBundles,
+            )
+          : patcher.uploadPatchArtifacts(
+              appId: appId,
+              releaseId: release.id,
+              metadata: metadata.toJson(),
+              track: track,
+              artifacts: patchArtifactBundles,
+              assetPlan: assetPlan,
+              rolloutPercentage: rolloutPercentage,
+              rolloutSchedule: rolloutSchedule,
+              linkKey: _link.key,
+              gitSha: _link.checkout?.sha,
+              gitDirty: _link.checkout?.dirty,
+            ),
     );
+    _logLink(
+      platform: patcher.releaseType.releasePlatform,
+      release: release,
+      patch: patch,
+    );
+    _buildRun?.patchId = patch.id;
+    if (app.crashReportingEnabled) {
+      await patcher.uploadSymbolArtifacts(
+        appId: appId,
+        patchId: patch.id,
+        architectures: patchArtifactBundles.keys,
+      );
+    }
+
+    // Write the summary again now the upload is done, so build history's
+    // timing counts it, as a release's does (see finalizeRelease).
+    artifactBuilder.writeBuildTraceSummary();
+    _buildRun?.metadata = metadata
+        .copyWith(buildTraceSummary: buildTraceSession.summary?.toJson())
+        .toJson();
 
     return PublishedPatch(
       platform: patcher.releaseType.releasePlatform,
@@ -884,6 +1725,73 @@ Building patch with Flutter $flutterVersionString
       patch: patch,
       linkPercentage: patcher.linkPercentage,
     );
+  }
+
+  /// Whether [bundles] are the artifacts [patch] already has for [platform]:
+  /// one per arch, each with the same hash.
+  bool _isSameBuild({
+    required ReleasePatch patch,
+    required ReleasePlatform platform,
+    required Map<Arch, PatchArtifactBundle> bundles,
+  }) {
+    final published = {
+      for (final artifact in patch.artifacts)
+        if (artifact.platform == platform) artifact.arch: artifact.hash,
+    };
+    return published.length == bundles.length &&
+        bundles.values.every((bundle) => published[bundle.arch] == bundle.hash);
+  }
+
+  /// Says what linking did for [platform]'s [patch] on [release].
+  void _logLink({
+    required ReleasePlatform platform,
+    required Release release,
+    required CreatePatchResponse patch,
+  }) {
+    final link = patch.link;
+    if (link == null) return;
+    final name = platform.displayName;
+    final number = patch.number;
+    final others = [
+      for (final p in link.platforms ?? const <String>[])
+        ReleasePlatform.values
+                .firstWhereOrNull((r) => r.value == p)
+                ?.displayName ??
+            p,
+    ];
+    switch (link.result) {
+      case 'linked':
+        final details = [
+          ...others,
+          if (_link.source == PatchLinkSource.commit)
+            'commit ${_link.checkout!.shortSha}',
+        ];
+        final suffix = details.isEmpty ? '' : ' (${details.join(', ')})';
+        logger.info('Linked $name to patch $number$suffix.');
+      case 'reused':
+        logger.info('Resumed the unfinished patch $number for $name.');
+      case 'not_linked':
+        final linkNumber = link.linkNumber;
+        final linkedPatch = linkNumber == null
+            ? 'the patch for other platforms'
+            : 'patch $linkNumber';
+        final newerPatch = switch (link.platformPatchNumber) {
+          final number? => 'patch $number',
+          null => 'a newer patch',
+        };
+        final why = switch (link.reason) {
+          'platform_already_patched' =>
+            '$name already published $linkedPatch under this key',
+          'platform_has_newer_patch' =>
+            '$name already has $newerPatch on release ${release.version}, '
+                'so it cannot join $linkedPatch',
+          'number_rolled_back' =>
+            '$linkedPatch is rolled back on a platform, so $name cannot '
+                'join it',
+          _ => '$name could not join $linkedPatch',
+        };
+        logger.info('Not linked: $why. $name is patch $number.');
+    }
   }
 
   /// Exits if [release] was built with a Flutter version older than
@@ -897,13 +1805,15 @@ Building patch with Flutter $flutterVersionString
     if (minimumFlutterVersion == null) return;
 
     final flutterVersion = await shorebirdFlutter.getVersion();
-    if (flutterVersion == null || flutterVersion >= minimumFlutterVersion) {
+    if (flutterVersion == null ||
+        flutterVersion.satisfiesFloor(minimumFlutterVersion)) {
       return;
     }
 
     final flutterVersionAndRevision = await shorebirdFlutter
         .getVersionAndRevision();
     final cliName = patcher.releaseType.cliName;
+    _buildRun?.failWith(BuildRunFailureReason.releaseIncompatible);
     throw CommandError(
       message:
           'Release ${release.version} was built with Flutter '
@@ -987,9 +1897,86 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
   }
 
   /// Reports a successful check and exits with success if this is a dry run.
-  void _exitIfDryRun({required Patcher patcher, required Release release}) {
+  /// Exits with an error when [patcher]'s link percentage is below
+  /// `--min-link-percentage`. Runs before `--dry-run` exits, so a dry run
+  /// fails the same way the real run would.
+  @visibleForTesting
+  Future<void> assertMinLinkPercentage(Patcher patcher) async {
+    final linkPercentage = patcher.linkPercentage;
+    final minLinkPercentageRaw =
+        results[CommonArguments.minLinkPercentage.name] as String;
+    final minLinkPercentage = int.tryParse(minLinkPercentageRaw);
+    if (minLinkPercentage == null ||
+        minLinkPercentage < CommonArguments.minLinkPercentageMin ||
+        minLinkPercentage > CommonArguments.minLinkPercentageMax) {
+      usageException(
+        '--min-link-percentage must be an integer between '
+        '${CommonArguments.minLinkPercentageMin} and '
+        '${CommonArguments.minLinkPercentageMax} '
+        '(got $minLinkPercentageRaw).',
+      );
+    }
+    if (linkPercentage != null && linkPercentage < minLinkPercentage) {
+      _buildRun?.failWith(BuildRunFailureReason.linkPercentage);
+      throw CommandError(
+        message:
+            'The link percentage of this patch '
+            '(${Patcher.formatLinkPercentage(linkPercentage)}%) is below '
+            'the minimum threshold ($minLinkPercentage%).',
+        hint:
+            'Not publishing. Lower --min-link-percentage to accept this '
+            'patch, or see ${Patcher.debugInfoFile.path} for what could not '
+            'be linked.',
+        exitCode: ExitCode.software,
+      );
+    }
+  }
+
+  Future<AssetPatchPlan?> _planAssets({
+    required Patcher patcher,
+    required File releaseArchive,
+    required File patchArchive,
+  }) async {
+    final releaseAssets = await assetExtractor.extractFlutterAssets(
+      archive: releaseArchive,
+      releaseType: patcher.releaseType,
+    );
+    final patchAssets = await assetExtractor.extractFlutterAssets(
+      archive: patchArchive,
+      releaseType: patcher.releaseType,
+    );
+    final plan = assetPatchPlanner.plan(
+      releaseAssets: releaseAssets,
+      patchAssets: patchAssets,
+    );
+    if (plan.poisonKeys.isNotEmpty) {
+      logger.warn(
+        'Skipping ${plan.poisonKeys.length} asset registry file(s) that '
+        'cannot be patched over the air: ${plan.poisonKeys.join(', ')}.',
+      );
+    }
+    return plan.entries.isEmpty ? null : plan;
+  }
+
+  void _exitIfDryRun({
+    required Patcher patcher,
+    required Release release,
+    AssetPatchPlan? assetPlan,
+  }) {
     final dryRun = results['dry-run'] == true;
     if (!dryRun) return;
+
+    if (assetPlan != null && assetPlan.exceedsMaxBytes) {
+      _buildRun?.failWith(BuildRunFailureReason.assetLimitExceeded);
+      throw CommandError(
+        message: formatAssetLimitExceededMessage(
+          totalBytes: assetPlan.totalBytes,
+          maxBytes: assetPlan.maxBytes,
+        ),
+        hint: assetLimitExceededHint,
+        exitCode: ExitCode.software,
+      );
+    }
 
     if (isJsonMode) {
       emitJsonSuccess({
@@ -999,8 +1986,20 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
         'release_id': release.id,
         'release_version': release.version,
         'link_percentage': patcher.linkPercentage,
+        'add_to_patch': ?addToPatchNumber,
+        if (assetPlan != null) ...{
+          'asset_count': assetPlan.entries.length,
+          'asset_bytes': assetPlan.totalBytes,
+        },
       });
     } else {
+      if (assetPlan != null) {
+        logger.info(
+          'Assets: ${assetPlan.entries.length} changed '
+          '(${formatBytes(assetPlan.totalBytes)} / '
+          '${formatBytes(assetPlan.maxBytes)}).',
+        );
+      }
       logger
         ..info('No issues detected.')
         ..info('The server may enforce additional checks.');
@@ -1038,6 +2037,7 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
       // flag or when trace parsing failed; uploader sends
       // null-as-omitted.
       buildTraceSummary: buildTraceSession.summary?.toJson(),
+      attemptedAssetBytes: _attemptedAssetBytes,
     );
     return patcher.updatedCreatePatchMetadata(baseMetadata);
   }
@@ -1094,6 +2094,7 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
       final releaseCommand = patcher.releaseType.releaseCommand(
         releaseVersion: release.version,
       );
+      _buildRun?.failWith(BuildRunFailureReason.releaseIncompatible);
       throw CommandError(
         message:
             'Release ${release.version} has no '
@@ -1113,6 +2114,7 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
       final releaseCommand = patcher.releaseType.releaseCommand(
         releaseVersion: release.version,
       );
+      _buildRun?.failWith(BuildRunFailureReason.releaseIncompatible);
       throw CommandError(
         message:
             'Release ${release.version} is incomplete: the release command '
@@ -1154,6 +2156,33 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
     );
   }
 
+  /// Exits before building if [app]'s enterprise requires patch signing and
+  /// [release]'s build for [patcher]'s platform checks no signature: built
+  /// with `--no-patch-signing`, or by a CLI that predates release signing.
+  /// The server refuses every patch to such a release.
+  void _assertReleaseSignedForPolicy({
+    required AppMetadata app,
+    required Release release,
+    required Patcher patcher,
+  }) {
+    if (app.patchSigningRequired != true) return;
+    final platform = patcher.releaseType.releasePlatform;
+    final signingMode = release.platforms[platform]?.signingMode;
+    if (signingMode == ReleaseSigningMode.managed.value ||
+        signingMode == ReleaseSigningMode.customer.value) {
+      return;
+    }
+    _buildRun?.failWith(BuildRunFailureReason.releaseIncompatible);
+    throw CommandError(
+      message:
+          '${app.enterpriseName ?? 'Your enterprise'} requires patch '
+          'signing, and release ${release.version} (${platform.displayName}) '
+          "wasn't built with signing, so its devices can't verify a patch.",
+      hint: 'Ship a new release and patch that.',
+      exitCode: ExitCode.noPerm,
+    );
+  }
+
   /// Ensures the diff between the release and patch archives is safe to patch.
   Future<DiffStatus> assertUnpatchableDiffs({
     required ReleaseArtifact releaseArtifact,
@@ -1169,22 +2198,56 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
         releaseArchive: releaseArchive,
         patchArchive: patchArchive,
       );
-    } on UserCancelledException {
+    } on UserCancelledException catch (e) {
+      _failWithChanges({e.change}, status: e.status);
       logger.err('Aborting.');
       throw PromptDeclinedExit();
-    } on UnpatchableChangeException {
-      // The diff checker has already named the change and the flag that
-      // overrides it.
+    } on ArchiveException catch (e) {
+      throw CommandError(
+        message: 'Could not compare the patch with the release: ${e.message}',
+        hint: damagedReleaseArtifactHint(patcher.releaseType),
+        exitCode: ExitCode.software,
+      );
+    } on UnpatchableChangeException catch (e) {
+      // The diff checker has already listed the changes.
+      final changes = e.changes;
+      final native = changes.contains(UnpatchableChange.native);
+      _failWithChanges(changes, status: e.status);
+      final releaseCommand = patcher.releaseType.releaseCommand(
+        releaseVersion: '<new version>',
+      );
       throw CommandError(
         message:
-            'Not publishing: the patch changes native code or assets, which '
-            'a patch may not update safely.',
+            'Not publishing: '
+            '${changes.map((c) => c.description).join(' and ')} changed '
+            "since the release, and a patch can't include those changes.",
         hint:
-            'To publish anyway, pass --allow-native-diffs (native changes) '
-            'or --allow-asset-diffs (asset changes).',
+            'To ship these changes, create a new release. '
+            'Run: $releaseCommand\n'
+            'To publish the patch without them, pass '
+            '${changes.map((c) => c.flag).join(' ')}.'
+            '${native ? _nativeCrashWarning : ''}',
         exitCode: ExitCode.software,
       );
     }
+  }
+
+  /// Records in the build run that the patch stopped on [changes], and
+  /// keeps [status], everything the diff check found, for the run's
+  /// metadata.
+  void _failWithChanges(
+    Set<UnpatchableChange> changes, {
+    required DiffStatus? status,
+  }) {
+    final native = changes.contains(UnpatchableChange.native);
+    final asset = changes.contains(UnpatchableChange.asset);
+    _diffStatus =
+        status ?? DiffStatus(hasAssetChanges: asset, hasNativeChanges: native);
+    _buildRun?.failWith(
+      native
+          ? BuildRunFailureReason.nativeDiffs
+          : BuildRunFailureReason.assetDiffs,
+    );
   }
 
   /// Logs a summary of the patch to be created, including:
@@ -1199,53 +2262,41 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
     required String releaseVersion,
     required Patcher patcher,
     required Map<Arch, PatchArtifactBundle> patchArtifactBundles,
+    AssetPatchPlan? assetPlan,
   }) async {
     final archMetadata = patchArtifactBundles.keys.map((arch) {
       final size = formatBytes(patchArtifactBundles[arch]!.size);
       return '${arch.name} ($size)';
     });
-    final trackSummary = (() {
-      return switch (track) {
-        DeploymentTrack.staging => '🟠 Track: ${lightCyan.wrap('Staging')}',
-        DeploymentTrack.beta => '🔵 Track: ${lightCyan.wrap('Beta')}',
-        DeploymentTrack.stable => '🟢 Track: ${lightCyan.wrap('Stable')}',
-        final String trackName => '⚪️ Track: ${lightCyan.wrap(trackName)}',
-      };
-    })();
+    final rolloutSummary = switch ((rolloutSchedule, rolloutPercentage)) {
+      (final RolloutSchedule schedule, _) =>
+        '(${formatRolloutSchedule(schedule)})',
+      (_, final double percentage) when percentage < 100 =>
+        '(${formatRolloutPercentage(percentage)})',
+      _ => null,
+    };
+    final rollout = rolloutSummary == null
+        ? ''
+        : ' ${lightCyan.wrap(rolloutSummary)}';
+    final trackSummary = switch (track) {
+      DeploymentTrack.staging => '🟠 Track: ${lightCyan.wrap('Staging')}',
+      DeploymentTrack.beta => '🔵 Track: ${lightCyan.wrap('Beta')}',
+      DeploymentTrack.stable => '🟢 Track: ${lightCyan.wrap('Stable')}',
+      final String trackName => '⚪️ Track: ${lightCyan.wrap(trackName)}',
+    };
 
     final linkPercentage = patcher.linkPercentage;
-    final minLinkPercentageRaw =
-        results[CommonArguments.minLinkPercentage.name] as String;
-    final minLinkPercentage = int.tryParse(minLinkPercentageRaw);
-    if (minLinkPercentage == null ||
-        minLinkPercentage < CommonArguments.minLinkPercentageMin ||
-        minLinkPercentage > CommonArguments.minLinkPercentageMax) {
-      usageException(
-        '--min-link-percentage must be an integer between '
-        '${CommonArguments.minLinkPercentageMin} and '
-        '${CommonArguments.minLinkPercentageMax} '
-        '(got $minLinkPercentageRaw).',
-      );
-    }
-    if (linkPercentage != null && linkPercentage < minLinkPercentage) {
-      throw CommandError(
-        message:
-            'The link percentage of this patch ($linkPercentage%) is below '
-            'the minimum threshold ($minLinkPercentage%).',
-        hint:
-            'Not publishing. Lower --min-link-percentage to accept this '
-            'patch, or see ${Patcher.debugInfoFile.path} for what could not '
-            'be linked.',
-        exitCode: ExitCode.software,
-      );
-    }
-
+    final assetSummary = assetPlan == null
+        ? null
+        : '${assetPlan.entries.length} changed '
+              '(${formatBytes(assetPlan.totalBytes)})';
     final summary = [
       '''📱 App: ${lightCyan.wrap(app.displayName)} ${lightCyan.wrap('(${app.appId})')}''',
       if (flavor != null) '🍧 Flavor: ${lightCyan.wrap(flavor)}',
       '📦 Release Version: ${lightCyan.wrap(releaseVersion)}',
       '''🕹️  Platform: ${lightCyan.wrap(patcher.releaseType.releasePlatform.displayName)} ${lightCyan.wrap('[${archMetadata.join(', ')}]')}''',
-      trackSummary,
+      if (assetSummary != null) '🖼️  Assets: ${lightCyan.wrap(assetSummary)}',
+      '$trackSummary$rollout',
       if (linkPercentage != null &&
           linkPercentage < Patcher.linkPercentageWarningThreshold)
         '''🔍 Debug Info: ${lightCyan.wrap(Patcher.debugInfoFile.path)}''',
@@ -1253,7 +2304,7 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
 
     logger.info('''
 
-${styleBold.wrap(lightGreen.wrap('🚀 Ready to publish a new patch!'))}
+${styleBold.wrap(lightGreen.wrap(_patchToAddTo == null ? '🚀 Ready to publish a new patch!' : '🚀 Ready to add to patch ${_patchToAddTo!.number}!'))}
 
 ${summary.join('\n')}
 ''');
@@ -1283,10 +2334,16 @@ ${summary.join('\n')}
 
 /// Executes [build] to build the artifact and includes
 /// special handling thrown exceptions such as [ArtifactBuildException].
-Future<R> _tryBuildingArtifact<R>(Future<R> Function() build) async {
+/// Calls [onBuildFailed] when the build itself fails, not when a step it
+/// takes already reported why it stopped.
+Future<R> _tryBuildingArtifact<R>(
+  Future<R> Function() build, {
+  void Function()? onBuildFailed,
+}) async {
   try {
     return await build();
   } on ArtifactBuildException catch (e) {
+    onBuildFailed?.call();
     throw CommandError(
       message: e.message,
       hint: e.fixRecommendation.isNullOrEmpty ? null : e.fixRecommendation,
@@ -1296,6 +2353,7 @@ Future<R> _tryBuildingArtifact<R>(Future<R> Function() build) async {
     // The build already reported why it stopped.
     rethrow;
   } on Exception catch (e) {
+    onBuildFailed?.call();
     throw CommandError(
       message: 'Failed to build patch artifacts: $e',
       exitCode: ExitCode.software,
@@ -1321,6 +2379,7 @@ class PublishedPatch {
     required this.release,
     required this.patch,
     required this.linkPercentage,
+    this.alreadyPublished = false,
   });
 
   /// The platform the patch was built for.
@@ -1336,6 +2395,10 @@ class PublishedPatch {
   /// where the platform reports one.
   final double? linkPercentage;
 
+  /// Whether an earlier run published this patch, so this run skipped the
+  /// platform.
+  final bool alreadyPublished;
+
   /// The shape written into the `--json` envelope.
   Map<String, dynamic> toJson() => {
     'platform': platform.name,
@@ -1344,5 +2407,7 @@ class PublishedPatch {
     'patch_id': patch.id,
     'patch_number': patch.number,
     'link_percentage': linkPercentage,
+    'already_published': alreadyPublished,
+    'link_result': patch.link?.result,
   };
 }

@@ -1,6 +1,7 @@
 import 'package:collection/collection.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/commands/orgs/organization_scoped_command.dart';
+import 'package:shorebird_cli/src/formatters/formatters.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
 import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
@@ -147,13 +148,6 @@ mixin ServiceAccountScopedCommand
       '${shellQuote(account.name)} (id: ${account.id})';
 }
 
-/// [value], single-quoted when a shell would split or expand it, so a
-/// command built from it runs when pasted.
-String shellQuote(String value) {
-  if (RegExp(r'^[A-Za-z0-9_@%+=:,./-]+$').hasMatch(value)) return value;
-  return "'${value.replaceAll("'", r"'\''")}'";
-}
-
 /// [time]'s UTC calendar date, as YYYY-MM-DD, or [none] when null.
 String formatDate(DateTime? time, {String none = 'never'}) =>
     time == null ? none : time.toUtc().toIso8601String().substring(0, 10);
@@ -168,6 +162,20 @@ Map<String, Object?> serviceAccountJson(ServiceAccount account) => {
   'label': account.label,
   'role': account.role.value,
   'organization_id': account.organizationId,
+  'created_at': jsonTime(account.createdAt),
+  'created_by_email': account.createdByEmail,
+  'last_auth_at': jsonTime(account.lastAuthAt),
+};
+
+/// [account], listed across an enterprise, for `--json` output: the fields
+/// of [serviceAccountJson] the enterprise listing has (no `label` or
+/// `organization_id`).
+Map<String, Object?> enterpriseServiceAccountJson(
+  EnterpriseServiceAccount account,
+) => {
+  'id': account.userId,
+  'name': account.name,
+  'role': account.role.value,
   'created_at': jsonTime(account.createdAt),
   'created_by_email': account.createdByEmail,
   'last_auth_at': jsonTime(account.lastAuthAt),

@@ -1,8 +1,356 @@
 # Release Notes
 
 <!--
-cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkishan appbundle proto tlsv kingdomseed Peetee Aditya serde bipatch GLES lipo impellerc cmdline symbolicate VoiceOver OverlayPortal Reorderable XCUITest rustls webpki xcconfig boringssl
+cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkishan appbundle proto tlsv kingdomseed Peetee Aditya serde bipatch GLES lipo impellerc cmdline symbolicate VoiceOver OverlayPortal Reorderable XCUITest rustls webpki xcconfig boringssl NSURLSession HttpURLConnection DWARF dSYM notarization ContextMenuButtonKind monorepos symlinked GHSA
  -->
+
+## 1.6.152 (December 1, 2026)
+
+- ✨ iOS and macOS patches that remove a call, branch, class or tear-off keep
+  more of the release's unchanged code linked, so less of the app runs slower
+  after patching
+- ✨ iOS releases are smaller and `shorebird patch ios` builds faster
+- 🐛 `shorebird patch ios`, `shorebird patch macos` and `shorebird patch
+  ios-framework` in CI warn and continue on Xcode layout shifts with no native
+  change, instead of failing, when `Podfile.lock` and framework versions match
+  the release's
+- 🐛 iOS apps with no patch installed run virtual calls, closures and dynamic
+  calls faster, closer to stock Flutter
+
+Flutter 3.50.1 and Dart 3.14.0.
+
+## 1.6.151 (December 1, 2026)
+
+Flutter 3.50.1 and Dart 3.14.0 are unchanged from 1.6.150.
+
+## 1.6.150 (December 1, 2026)
+
+- ✨ `shorebird patch` gives patches for different platforms built from the same
+  commit one shared patch number, with `--patch-key` to choose the link key and
+  `--no-link` to opt out, and `--json` reports each platform's link result
+- ✨ `shorebird patches rollback`, `rollforward`, `set-track`, `rollout` and
+  `info` act on every platform under a patch number, with `--platforms` to pick
+  some, and `shorebird patches list` shows one line per patch number with its
+  platforms
+- ✨ `shorebird release` and `shorebird patch` upload a symbol index for crash
+  symbolication when crash reporting is enabled for the app
+- 🐛 `shorebird patch ios` and `shorebird patch macos` no longer flag native
+  changes when a rebuild shifts the app's data sections
+- 🐛 An interrupted `shorebird preview` no longer leaves partial downloads that
+  later runs reuse
+- 🐛 Windows installs fall back to building the CLI when the prebuilt CLI fails
+  to unzip, instead of failing at startup
+- 🔧 `shorebird flutter path` no longer downloads a missing Flutter, and exits
+  with a hint to run `shorebird flutter precache` instead
+
+Flutter 3.50.1 and Dart 3.14.0 are unchanged from 1.6.149.
+
+## 1.6.149 (November 23, 2026)
+
+- ✨ The first run after an install or `shorebird upgrade` downloads a
+  prebuilt Shorebird CLI on macOS, Linux and Windows x64 instead of cloning
+  Flutter and compiling the CLI, and installs the CLI's own Flutter only when
+  a command uses it, so a cold CI run that builds with `--flutter-version`
+  no longer downloads two Flutters
+- ✨ `shorebird flutter path` prints the directory of the Flutter Shorebird
+  builds with, with `--flutter-version` to pick a version installed by
+  `shorebird flutter precache` and `--json` for the path and revision
+- 🐛 Setup output on the first run after an install or `shorebird upgrade` goes
+  to stderr, so `$(shorebird ...)` captures only the command's output
+
+Flutter 3.50.1 and Dart 3.14.0 are unchanged from 1.6.148.
+
+## 1.6.148 (November 23, 2026)
+
+- ✨ `shorebird flutter precache` installs a Flutter version and the artifacts
+  Android and iOS releases and patches download, ahead of any build, with
+  `--flutter-version` to pick the version
+- 🐛 `shorebird release macos` and `shorebird patch macos` refuse
+  `--no-codesign` before building, with a hint pointing at Xcode's signing
+  settings, instead of failing partway through the build
+
+Flutter 3.50.1 and Dart 3.14.0 are unchanged from 1.6.147.
+
+## 1.6.147 (November 23, 2026)
+
+- ✨ `shorebird usage` adds a line for installs from other organizations sharing
+  the plan, so the app rows add up to the total
+- 🐛 `shorebird patch ios` and `shorebird patch macos` no longer flag native
+  changes when a relink only moves Swift type names
+
+Flutter 3.50.1 and Dart 3.14.0 are unchanged from 1.6.146.
+
+## 1.6.146 (November 20, 2026)
+
+- 🐦 Flutter 3.50.1 / Dart 3.14.0 support
+  - Fix Android builds silently omitting dotfile assets such as `.env` or
+    underscore-prefixed asset folders
+  - Fix Android Gradle configuration failing with plugins and custom or
+    app-only `buildType` settings
+  - Fix Android `--split-per-abi` builds assigning identical `versionCode`s
+    when `versionCode` is set only in `AndroidManifest.xml`
+- ✨ Archive and unarchive apps from the CLI with `shorebird apps archive` and
+  `shorebird apps unarchive`, and pass `--include-archived` to `shorebird apps
+  list` to show archived apps
+- 🐛 `shorebird release aar` and `shorebird release ios-framework` with
+  `--flavor` now build the module with that flavor's app ID so the module
+  checks for patches under the right app
+- 🐛 `shorebird patch ios` and `shorebird patch macos` no longer flag native
+  changes when Xcode lays out GOT slots differently between builds
+- 🐛 `shorebird patch android` no longer flags native changes when non-loaded
+  ELF sections such as `.comment` differ across NDK builds
+- 🐛 Improved linking of large Android patches, so they are smaller to download
+  and run faster, for releases made with this version
+
+## 1.6.145 (November 20, 2026)
+
+- 🐛 Improved linking of large iOS patches, so they run faster
+- 🐛 Devices keep their client ID when the updater's state file is damaged or
+  was written by another updater version
+- 🐛 `toByteData` no longer fails on `decodeImageFromPixelsSync` images under
+  Impeller
+- 🔧 iOS patches of large apps are smaller to download and use less memory at
+  launch, for releases made with this version
+
+Flutter 3.50.0 and Dart 3.14.0.
+
+## 1.6.144 (November 18, 2026)
+
+- 🐦 Flutter 3.50.0 / Dart 3.14.0
+- 🐛 Improved Apple patch linking by copying `App.sm.link` next to the patch
+  snapshots
+
+## 1.6.143 (November 18, 2026)
+
+- 🐦 Flutter 3.47.9 / Dart 3.13.7, with an updated Shorebird engine that fixes
+  patches of `--obfuscate` releases: a patch could reuse an obfuscated name the
+  release already used, so it could call the wrong method or read the wrong
+  field. A patch builds with its release's Flutter, so make a new release with
+  this version to get the fix
+- ✨ Ramp a patch's rollout on a schedule with `--rollout-steps` on `shorebird
+  patch`, `shorebird patches set-track` and `shorebird patches rollout`,
+  optionally pausing on weekends with `--pause-weekends` and `--timezone`
+- ✨ `shorebird release windows` and `shorebird patch windows` handle Windows
+  arm64 builds on Flutter 3.47.9 or later. Run them on an arm64 machine to add
+  an arm64 build to a release, and `shorebird preview` on arm64 runs it
+- ✨ `shorebird patch windows --add-to-patch=<n>` adds this machine's
+  architecture to an existing patch, so one fix for x64 and arm64 shares one
+  patch number, track and rollout
+
+## 1.6.142 (November 17, 2026)
+
+- ✨ `shorebird release` warns when the release version has a build number but no
+  version name (such as `+4280`), which usually means an empty `--build-name` or
+  `versionName`
+- 🔧 `shorebird release aar` and `shorebird release ios-framework` treat
+  `--release-version` as the module build's own version and build it into the
+  module on Flutter 3.47.9 or later, where it may only use letters, digits, `.`,
+  `_`, `+` and `-`, up to 128 characters. With an earlier Flutter it must still
+  equal the host app's version
+
+Flutter 3.47.9 and Dart 3.13.7 are unchanged from 1.6.141.
+
+## 1.6.141 (November 17, 2026)
+
+- 🐛 Patches that crash while their code loads at launch are now rolled back,
+  in addition to patches that crash during startup
+- 🐛 Improved linking of obfuscated iOS patches
+- 🐛 Creating a release or patch no longer fails with "already exists" after a
+  dropped connection
+- 🐛 `shorebird patch` reports a damaged zip instead of using it
+
+The fixes outside the CLI also reach anyone building with
+`--flutter-version=3.47.9`.
+
+## 1.6.140 (November 13, 2026)
+
+- ✨ `shorebird patch --share-debug-info` shares the patch's debug bundle
+  (`build/patch-debug.zip`, written by iOS and macOS patches) with Shorebird,
+  and failed patches share it automatically when your organization's setting
+  asks
+- 🐛 Patches with `--obfuscate` and `--split-debug-info` on iOS and macOS no
+  longer risk crashing the app at launch
+  ([#4407](https://github.com/shorebirdtech/shorebird/issues/4407)), for
+  releases built on Flutter 3.47.9 at revision `6f0092351b` or later. A patch
+  runs on its release's engine, so re-release apps built on an earlier
+  revision (`shorebird releases info --release-version <version>` shows it)
+
+The fixes outside the CLI also reach anyone building with
+`--flutter-version=3.47.9`.
+
+## 1.6.139 (November 12, 2026)
+
+- ✨ Roll a patch out to a share of a track's devices with `--rollout` on
+  `shorebird patch`, `shorebird patches set-track` and `shorebird patches
+  promote`, and raise it with `shorebird patches rollout`. `shorebird patches
+  list` and `shorebird patches info` show partial rollouts
+- ✨ `shorebird patch` checks iOS and macOS native code for changes again,
+  ignoring build noise such as UUIDs, signature padding and asset rendition IDs,
+  and only notes a `Podfile.lock` change when the binaries are identical
+- ✨ Android `shorebird patch` warns about changes to native `.so` libraries, and
+  ignores rotated Sentry and Crashlytics build IDs
+- ✨ When Android dependency versions differ from the release's, `shorebird
+  patch` prints a Gradle `strictly()` constraint you can paste to build with the
+  release's versions
+- ✨ `shorebird release --no-patch-signing`, and patches to releases built
+  without signing, stop before building when your enterprise requires patch
+  signing
+- 🐛 iOS releases archived from Xcode or fastlane after `shorebird release`
+  match the CLI's build, so patches apply to them
+- 🐛 iOS releases built with `--split-debug-info` or `--obfuscate` no longer
+  lose most of their patch linking, and other iOS releases link patches a little
+  better
+- 🐛 Android apps start with the release's code instead of failing to launch
+  when a patch can't be loaded
+- 🐛 Patched iOS apps no longer risk crashing during garbage collection after
+  resuming async code
+- 🐛 A corrupt download or a patch for the wrong base is reported as a corrupt
+  patch instead of a disk write error
+- 🐛 Shorebird commands work on Windows when your user profile path has spaces
+- 🐛 `shorebird flutter versions list` lists only full Flutter releases, newest
+  first
+- 🐛 Flutter side versions such as `3.47.9-sb.1` pass the CLI's Flutter version
+  checks and report their own name in `flutter --version`
+- 🐛 The low link percentage warning links to the docs section that explains it,
+  and `--min-link-percentage` failures show the percentage to one decimal place
+- 🐛 The Android patch warning for releases on Flutter 3.24.1 and older links to
+  the docs instead of a dead issue page
+- 🔧 iOS apps are about 3 MiB smaller, as Flutter.framework no longer exports
+  the updater's internals
+- 🔧 Debug builds no longer include the updater, so
+  `package:shorebird_code_push` reports it unavailable, as on stock Flutter
+- 🔧 When `shorebird patch` stops because its flags differ from the release's,
+  `--json` reports `interactive_prompt_required`, and declining the prompt
+  prints `Aborting.` and exits 1 instead of 64
+- 🔧 `shorebird release` and `shorebird patch` report each run's outcome,
+  failure reason and timing for Enterprise build history, without logs, paths or
+  dart-define values
+
+The fixes outside the CLI also reach anyone building with
+`--flutter-version=3.47.9`.
+
+## 1.6.138 (November 6, 2026)
+
+- ✨ `shorebird patch` stops when its dart-defines or target differ from the
+  release's
+- ✨ Updates can run once iOS unlocks protected data
+- 🐛 Xcode 27 keeps the debug map for Shorebird iOS builds
+- 🐛 Android Gradle Plugin can strip `libapp.so` again
+- 🐛 macOS apps no longer crash when `shorebird.yaml` can't be read
+- 🐛 `--no-codesign` iOS build failures show xcodebuild's output
+- 🐛 Xcode rebuilds keep the public key used to sign patches
+- 🐛 Installed patches are kept when the updater's state file can't be read
+- 🐛 The updater's state files are safe across processes
+- 🐛 Update failure messages lead with the root cause, and failed requests keep
+  the server's error code and message
+- 🐛 Android `shorebird patch` no longer warns that patches may be uninstalled
+  on the Flutter 3.24.1 revision that already has the fix
+- 🔧 `patch_verification` now defaults to `install_only`
+
+The fixes outside the CLI also reach anyone building with
+`--flutter-version=3.47.9`.
+
+## 1.6.137 (November 4, 2026)
+
+- ✨ `shorebird release` and `shorebird patch` accept common `flutter build`
+  options without `--`, such as `--no-tree-shake-icons`, `--no-pub`,
+  `-P`/`--android-project-arg` and `--enable-experiment`. `--` still works for
+  everything, and an unknown option's error shows your command with it moved
+  after `--`
+- ✨ `-D` works as the short form of `--dart-define`
+- 🐛 Obfuscated iOS and iOS framework patches built without
+  `--split-debug-info` now save the patch's own symbols to the default
+  directory, `build/shorebird/symbols`
+- 🐛 `shorebird patch` with no `--release-version` that can't prompt (CI,
+  `--json`) always rebuilds with the release's settings, so an obfuscated release no longer gets
+  an unobfuscated patch
+- 🔧 `--dart-define` values keep their commas, as in `flutter build`.
+  `--dart-define=A=1,B=2` used to set `A` and `B`; it now sets `A` to `1,B=2`.
+  Repeat the flag to pass several defines
+- 🔧 Guessing the release version in `shorebird patch` is deprecated and will be
+  removed in a release after January 1, 2027. Pass `--release-version=<version>`
+  or `--release-version=latest`. Until then, guessing takes an extra build
+- 🔧 CI sign-in hints point at service account keys instead of personal API keys
+
+## 1.6.136 (November 2, 2026)
+
+- ✨ Add `shorebird enterprise` for enterprise owners, admins and billing
+  managers: `get`, `members`, `guests`, `orgs list`, `apps list`,
+  `audit-log`, `usage` and `service-accounts list`
+- 🐛 Stop running `flutter pub get` with the Flutter on your PATH after builds.
+  This fixes Xcode's Product > Archive failing after `shorebird release`, and
+  concurrent builds on the same Flutter picking up each other's kernel
+- 🔧 With a Dart-Code (VS Code) extension older than v3.140, VS Code can pick
+  Shorebird's Flutter after a Shorebird build; run `flutter pub get` to switch
+  back
+
+## 1.6.135 (November 2, 2026)
+
+- 🐦 Flutter 3.47.9 / Dart 3.13.7 support
+  - Exit cleanly with an actionable error when a Windows path exceeds MAX_PATH
+  - Fix the StateError when native assets compile under pub workspaces,
+    monorepos or symlinked directories
+  - Add the extensible ContextMenuButtonKind so packages can add selection
+    menu actions without breaking exhaustive switches
+- 🔧 Apple patches now fail when they link below 20%. Pass
+  `--min-link-percentage=0` to accept any link percentage, as before
+- 🔧 `shorebird apps delete` opens the app's settings in the console instead of
+  deleting the app
+- 🔧 `shorebird auth token` rejects arguments and points key verbs at
+  `shorebird tokens`
+- 🔧 `shorebird preview` uninstalls the Android app instead of clearing its
+  data, so anything the app kept outside its data paths goes too
+- ✨ Manage organizations from the CLI: `shorebird orgs list`, `get`, `create`
+  and `update`
+- ✨ Manage members from the CLI: `shorebird members list`, `add`, `set-role`
+  and `remove`
+- ✨ Add `shorebird service-accounts`, including `trust`
+- ✨ Add `shorebird audit-log` and `shorebird usage`, with `audit-log --since`
+  taking how long ago (7d, 24h)
+- ✨ `shorebird tokens` and `shorebird account sessions` print the list;
+  `tokens`, `account sessions`, `account delete` and `logout --all` open the
+  console
+- ✨ Print the server's notices after patch and release, as GitHub Actions
+  warning annotations when running there
+- ✨ Ask for the track when `shorebird patch` has no `--track`
+- ✨ Warn when patching a release built on a Flutter revision with a known
+  problem
+- ✨ Warn when the iOS `--split-debug-info` dSYM has no DWARF
+- ✨ Name the canonical command when a run goes through an alias
+- ✨ Add the host CPU architecture to the User-Agent
+- ✨ Route updater HTTP through the platform stack: NSURLSession on iOS and
+  macOS, HttpURLConnection on Android, with BoringSSL signature checks
+  everywhere
+- ✨ Send every patch event through one queue, removed only once the server
+  has it
+- 🐛 Use the app.dill Flutter copied for Apple builds, and pick the build's
+  own kernel when another build runs
+- 🐛 Report blocked asset and native diffs as errors when the CLI can't prompt
+- 🐛 Check every platform before patching any
+- 🐛 Honor a user-provided `--save-obfuscation-map`
+- 🐛 Fail patch early when a signed release gets no key
+- 🐛 Find the app bundle when `base.archivesName` renames it
+- 🐛 Catch an Apple `--flavor` with no Xcode scheme before building
+- 🐛 `shorebird upgrade` sets up the new version before it exits, on Windows too
+- 🐛 `shorebird init` detects only buildable flavors with several flavor
+  dimensions
+- 🐛 Show the macOS re-signing note only for engines without the fix, and point
+  macOS release output at the notarization docs
+- 🐛 Say that `shorebird preview` can't use iOS simulators, say why the device
+  rejected the app, and tell apart apps with the same name
+- 🐛 Explain when an Android version name can't match any iOS release
+- 🐛 Name the next step for missing apps, releases and failed downloads
+- 🐛 Don't suggest `--app-id` in `shorebird patch`'s no-releases hint
+- 🐛 Don't warn about link details on Flutter versions without aot_tools
+  link_metadata
+- 🐛 Report release and patch errors in the CLI's newer error style
+- 🐛 Install the CLI's dependencies with `pub get --enforce-lockfile`
+- 🐛 Don't report the launch start when iOS configures the updater
+- 🐛 Hold the resolved base VM snapshot instead of re-resolving
+- 🐛 Build the updater for aarch64-apple-ios-sim on arm64 simulator engines
+- 🐛 Report a download cut off mid-body as a network failure, keeping the
+  underlying network error
+- 🐛 Roll zip to 9.0.5 for GHSA-m665-v7pm-7grj
 
 ## 1.6.134 (October 27, 2026)
 
@@ -48,10 +396,10 @@ Flutter 3.47.8 and Dart 3.13.7 are unchanged from 1.6.133.
 ## 1.6.132 (October 25, 2026)
 
 - ✨ Refuse install_only on Flutter builds that skip its signature check
-- ✨ Add --managed-signing to sign patches with a Shorebird-managed key
 - ✨ Add Release.platforms keyed by platform, deprecate platformStatuses, and
   move the CLI to it
-- ✨ Sign patches with a Shorebird-managed key by default
+- ✨ Sign patches with a Shorebird-managed key by default; pass
+  --no-patch-signing to release with unsigned patches
 - ✨ Derive the auth service and console from the code push server
 - 🐛 Refuse a private key passed as the public key, without printing it
 - 🐛 Link the console for the API host in OIDC sign-in hints
@@ -1235,7 +1583,8 @@ these improvements.
 
 - 🔧 Fix an issue where certain packages could interact poorly with the
   Shorebird updater, causing patches to be unexpectedly uninstalled. See
-  https://github.com/shorebirdtech/updater/issues/211 for more information.
+  https://docs.shorebird.dev/getting-started/flutter-version/#flutter-version-notes
+  for more information.
 - 🔗 Remove link percentage from `shorebird patch ios` summary logs.
 - #️⃣ Fix issue where `shorebird release ios` would not accept git commit hashes
   for the `--flutter-version` argument.

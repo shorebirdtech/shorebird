@@ -7,12 +7,13 @@ import 'package:shorebird_cli/src/artifact_manager.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/commands/apple_build_helpers.dart';
+import 'package:shorebird_cli/src/commands/patch/macos_patcher.dart';
 import 'package:shorebird_cli/src/commands/release/apple_releaser_mixin.dart';
 import 'package:shorebird_cli/src/commands/release/release.dart';
 import 'package:shorebird_cli/src/doctor.dart';
-import 'package:shorebird_cli/src/extensions/arg_results.dart';
-import 'package:shorebird_cli/src/logging/shorebird_logger.dart';
+import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/release_type.dart';
+import 'package:shorebird_cli/src/shorebird_artifacts.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/validators/validators.dart';
 
@@ -27,8 +28,22 @@ class MacosReleaser extends Releaser with AppleReleaserMixin {
     required super.target,
   });
 
+  /// The architectures the built `App.framework/App` binary carries slices
+  /// for, once [buildReleaseArtifacts] has inspected it.
+  Set<Arch>? _builtArchitectures;
+
   @override
   ReleaseType get releaseType => ReleaseType.macos;
+
+  @override
+  Map<Arch, String> get debugInfoFileNames => const {
+    Arch.arm64: MacosPatcher.arm64SplitDebugInfoFileName,
+    Arch.x86_64: MacosPatcher.x64SplitDebugInfoFileName,
+  };
+
+  @override
+  Set<Arch> get builtArchitectures =>
+      _builtArchitectures ?? super.builtArchitectures;
 
   @override
   String get supplementPlatformSubdir => 'macos';
@@ -40,33 +55,30 @@ class MacosReleaser extends Releaser with AppleReleaserMixin {
   String get artifactDisplayName => 'macOS app';
 
   @override
-  List<Validator> get applePlatformValidators => doctor.macosCommandValidators;
+  List<Validator> get applePlatformValidators =>
+      // The executable memory entitlement depends on the Flutter the release
+      // builds with, which isn't installed yet: buildReleaseArtifacts checks
+      // it.
+      MacosEntitlementsValidator.withoutExecutableMemoryCheck(
+        doctor.macosCommandValidators,
+      );
 
   @override
   Future<void> assertArgsAreValid() async {
     assertReleaseVersionFlagNotProvided();
+    assertMacosCodesignNotDisabled(argResults);
   }
 
   @override
   Future<FileSystemEntity> buildReleaseArtifacts() async {
-    if (!argResults.appleCodesign) {
-      logger
-        ..info(
-          '''Building for device with codesigning disabled. You will have to manually codesign before deploying to device.''',
-        )
-        ..warn(
-          '''shorebird preview will not work for releases created with "--no-codesign". However, you can still preview your app by signing the generated .xcarchive in Xcode.''',
-        );
-    }
-
+    _builtArchitectures = null;
+    await MacosEntitlementsValidator.assertBeforeBuild();
     await runReleaseBuild(
       (buildArgs, base64PublicKey) => artifactBuilder.buildMacos(
-        codesign: argResults.appleCodesign,
         flavor: flavor,
         target: target,
         args: buildArgs,
         base64PublicKey: base64PublicKey,
-        ddMaxBytes: ddMaxBytes,
       ),
     );
 
@@ -78,6 +90,23 @@ class MacosReleaser extends Releaser with AppleReleaserMixin {
         exitCode: ExitCode.software,
       );
     }
+
+    _builtArchitectures = MachO.architectures(
+      File(
+        p.join(
+          appDirectory.path,
+          'Contents',
+          'Frameworks',
+          'App.framework',
+          'App',
+        ),
+      ),
+    );
+    // An App whose slices can't be read counts as universal, as it does for
+    // builtArchitectures.
+    MacosEntitlementsValidator.assertBuiltAppCanLoadPatches(
+      architectures: builtArchitectures,
+    );
 
     return appDirectory;
   }
@@ -116,6 +145,12 @@ class MacosReleaser extends Releaser with AppleReleaserMixin {
 
 macOS app created at ${artifactManager.getMacOSAppDirectory(flavor: flavor)!.path}.
 
-${styleBold.wrap('Note:')} If you distribute your app via the Mac App Store using a .pkg installer, the packaging process may modify the binary and cause patch failures. See ${link(uri: Uri.parse('https://github.com/shorebirdtech/shorebird/issues/3223'))} for more information.
+To distribute your app outside the Mac App Store, sign it with your Developer ID and notarize it: ${link(uri: Uri.parse('https://docs.shorebird.dev/code-push/release/#notarize-a-macos-app'))}
+${shorebirdArtifacts.macosPatchesSurviveResigning ? '' : _resigningNote}''';
+
+  String get _resigningNote =>
+      '''
+
+${styleBold.wrap('Note:')} Patches to this release may fail to install after the app is re-signed (Developer ID or a Mac App Store .pkg). Release with Flutter 3.47.7 or newer to avoid this. See ${link(uri: Uri.parse('https://github.com/shorebirdtech/shorebird/issues/3223'))} for more information.
 ''';
 }

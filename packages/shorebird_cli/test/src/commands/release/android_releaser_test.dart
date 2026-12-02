@@ -159,6 +159,19 @@ void main() {
       });
     });
 
+    group('debugInfoFileNames', () {
+      test("names one file per architecture, as Flutter's build does", () {
+        expect(
+          runWithOverrides(() => androidReleaser.debugInfoFileNames),
+          equals({
+            Arch.arm32: 'app.android-arm.symbols',
+            Arch.arm64: 'app.android-arm64.symbols',
+            Arch.x86_64: 'app.android-x64.symbols',
+          }),
+        );
+      });
+    });
+
     group('architectures', () {
       test('returns all architectures by default', () {
         final architectures = runWithOverrides(
@@ -528,7 +541,6 @@ void main() {
               targetPlatforms: any(named: 'targetPlatforms'),
               args: any(named: 'args'),
               base64PublicKey: any(named: 'base64PublicKey'),
-              ddMaxBytes: any(named: 'ddMaxBytes'),
             ),
           ).thenAnswer((_) async => aabFile);
           when(
@@ -538,7 +550,6 @@ void main() {
               targetPlatforms: any(named: 'targetPlatforms'),
               args: any(named: 'args'),
               base64PublicKey: any(named: 'base64PublicKey'),
-              ddMaxBytes: any(named: 'ddMaxBytes'),
             ),
           ).thenAnswer((_) async => File(''));
 
@@ -666,6 +677,23 @@ void main() {
         });
       });
 
+      group('when the version name is empty', () {
+        test('explains nothing', () async {
+          when(
+            () => shorebirdAndroidArtifacts.extractReleaseVersionFromAppBundle(
+              any(),
+            ),
+          ).thenAnswer((_) async => '+4280');
+          Directory(p.join(projectRoot.path, 'ios')).createSync();
+          await runWithOverrides(
+            () => androidReleaser.getReleaseVersion(
+              releaseArtifactRoot: Directory(''),
+            ),
+          );
+          verifyNever(() => logger.info(any(that: contains('version name'))));
+        });
+      });
+
       group('when the version name is only digits and dots', () {
         test('explains nothing', () async {
           Directory(p.join(projectRoot.path, 'ios')).createSync();
@@ -716,6 +744,13 @@ void main() {
         stagingDirectory = Directory.systemTemp.createTempSync();
         artifacts = [
           ReleaseArtifactUpload(
+            file: File('libapp.so'),
+            name: Arch.arm64.arch,
+            arch: Arch.arm64.arch,
+            platform: ReleasePlatform.android,
+            canSideload: false,
+          ),
+          ReleaseArtifactUpload(
             file: aabFile,
             name: 'aab',
             arch: 'aab',
@@ -761,6 +796,29 @@ void main() {
           ),
         ).called(1);
       });
+
+      test(
+        'narrows builtArchitectures to the ABIs the bundle packaged',
+        () async {
+          when(
+            () => argResults['target-platform'],
+          ).thenReturn(
+            Arch.values.map((a) => a.targetPlatformCliArg).toList(),
+          );
+          expect(
+            runWithOverrides(() => androidReleaser.builtArchitectures),
+            equals(Arch.values.toSet()),
+          );
+
+          await runWithOverrides(
+            () => androidReleaser.prepareReleaseArtifacts(
+              stagingDirectory: stagingDirectory,
+            ),
+          );
+
+          expect(androidReleaser.builtArchitectures, equals({Arch.arm64}));
+        },
+      );
     });
 
     group('updatedReleaseMetadata', () {

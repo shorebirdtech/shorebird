@@ -32,6 +32,10 @@ void main() {
         billingInterval: 'example',
         billingIntervalCount: 0,
         subscriberSince: DateTime.utc(2024),
+        appOverageCentsPerApp: 0,
+        patchOverageEnabled: false,
+        appOverageEnabled: false,
+        overageSpendCapCents: 0,
       );
       final parsed = Plan.maybeFromJson(instance.toJson())!;
       expect(parsed, equals(instance));

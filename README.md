@@ -5,7 +5,6 @@
 
 [![ci](https://github.com/shorebirdtech/shorebird/actions/workflows/main.yaml/badge.svg)](https://github.com/shorebirdtech/shorebird/actions/workflows/main.yaml)
 [![e2e](https://github.com/shorebirdtech/shorebird/actions/workflows/e2e.yaml/badge.svg)](https://github.com/shorebirdtech/shorebird/actions/workflows/e2e.yaml)
-[![codecov](https://codecov.io/gh/shorebirdtech/shorebird/branch/main/graph/badge.svg)](https://codecov.io/gh/shorebirdtech/shorebird)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE-MIT)
 [![License: Apache](https://img.shields.io/badge/license-Apache-orange.svg)](./LICENSE-APACHE)
 
@@ -34,30 +33,35 @@ If you're interested in contributing, please join us on
 
 ### Environment setup
 
-Working on Shorebird requires Dart.
+Working on Shorebird needs a Dart SDK of the version CI runs, the current
+stable. The scripts below take one of that version from your PATH, including
+the one inside a Flutter checkout, and otherwise fetch it from the Dart
+archive into `~/.cache/shorebird-dart-sdks`.
 
 `./scripts/bootstrap.sh` will run `pub get` all packages in the repository.
 
 ### Running tests
 
-We don't yet have a script to run tests locally. For now, we recommend using
-`very_good test -r` in the packages directory to run all shorebird tests.
+`./tool/agent-verify.sh` runs the same format, analyze and test steps CI runs,
+over every workspace package, and skips each package whose inputs already
+passed. A single package is `dart test` in that package's directory.
 
-(If you run it in the root, it will find packages in bin/cache/flutter and try
-to run tests there, some of which will fail.)
-
-To generate a coverage report install `lcov`:
+To generate a coverage report, install `lcov` and `very_good_cli`:
 
 ```
 brew install lcov
+dart pub global activate very_good_cli
 ```
 
-Then run tests with the `--coverage` flag:
+Then run tests with the `--coverage` flag, from the packages directory:
 
 ```
 very_good test -r --coverage
 genhtml coverage/lcov.info -o coverage
 ```
+
+(If you run it in the root, it will find packages in bin/cache/flutter and try
+to run tests there, some of which will fail.)
 
 You can view the generated coverage report via:
 
@@ -72,8 +76,6 @@ The following command will generate a coverage report for the Dart packages:
 ```bash
 dart test --coverage=coverage && dart pub global run coverage:format_coverage --lcov --in=coverage --out=coverage/lcov.info --packages=.dart_tool/package_config.json --check-ignore
 ```
-
-Coverage reports are uploaded to [Codecov](https://app.codecov.io/gh/shorebirdtech/shorebird).
 
 ## License
 

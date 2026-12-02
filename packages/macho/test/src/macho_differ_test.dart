@@ -1,0 +1,1387 @@
+// cspell:words adrp cafebabe cafebabf chkstk cstring cstrings dsym dsyms
+// cspell:words dylib dylibs fieldmd func funcs insn insns linkedit methname
+// cspell:words movz objc pext reexport symtab typeref
+import 'dart:typed_data';
+
+import 'package:macho/macho.dart';
+import 'package:test/test.dart';
+
+void main() {
+  group(MachODiffer, () {
+    const parser = MachOParser();
+    const differ = MachODiffer();
+
+    test('identical binaries produce MachODiffResult.identical', () {
+      const identical = MachODiffResult.identical();
+      expect(identical.isSafe, isTrue);
+      expect(identical.differences, isEmpty);
+
+      final bytes = MachOBuilder.buildThin(
+        symbols: const [MachOSymbolSpec(name: '_main')],
+        objcClassNames: const ['AppDelegate'],
+        objcSelectors: const ['application:didFinishLaunchingWithOptions:'],
+        cstrings: const ['hello'],
+      );
+      final result = differ.diffBytes(bytes, bytes);
+      expect(result.isSafe, isTrue);
+      expect(result.differences, isEmpty);
+      expect(result.describe(), isEmpty);
+    });
+
+    group('safe differences (isSafe: true)', () {
+      test('LC_UUID change is classified as safe (uuidChanged)', () {
+        final oldBytes = MachOBuilder.buildThin(uuid: MachOBuilder.defaultUuid);
+        final newBytes = MachOBuilder.buildThin(
+          uuid: MachOBuilder.alternateUuid,
+        );
+        final noUuidBytes = MachOBuilder.buildThin(includeUuid: false);
+
+        final result = differ.diffBytes(oldBytes, newBytes);
+        expect(result.isSafe, isTrue);
+        expect(result.safeDifferences, hasLength(1));
+        expect(
+          result.safeDifferences.single.kind,
+          MachODifferenceKind.uuidChanged,
+        );
+        expect(result.describe(), contains('Safe differences (1):'));
+        expect(result.describe(), contains('LC_UUID changed'));
+
+        final resultNoUuid = differ.diffBytes(oldBytes, noUuidBytes);
+        expect(resultNoUuid.isSafe, isTrue);
+        expect(
+          resultNoUuid.safeDifferences.single.kind,
+          MachODifferenceKind.uuidChanged,
+        );
+        expect(resultNoUuid.describe(), contains('<none>'));
+      });
+
+      test('LC_CODE_SIGNATURE and __LINKEDIT trailing padding changes are '
+          'classified as safe (codeSignaturePaddingChanged)', () {
+        final unsignedBytes = MachOBuilder.buildThin(
+          symbols: const [MachOSymbolSpec(name: '_main')],
+          linkeditTrailingPadding: Uint8List.fromList([0, 0, 0, 0]),
+        );
+        final signedBytes = MachOBuilder.buildThin(
+          symbols: const [MachOSymbolSpec(name: '_main')],
+          linkeditTrailingPadding: Uint8List.fromList([0, 0, 0, 0, 0, 0, 0, 0]),
+          codeSignatureBytes: Uint8List.fromList([0xfa, 0xde, 0x0c, 0x02]),
+        );
+
+        final result = differ.diffBytes(unsignedBytes, signedBytes);
+        expect(result.isSafe, isTrue);
+        expect(
+          result.safeDifferences.map((d) => d.kind),
+          contains(MachODifferenceKind.codeSignaturePaddingChanged),
+        );
+      });
+
+      test('unused ___chkstk_darwin undefined symbol entry added or removed '
+          'is classified as safe (chkstkDarwinChanged)', () {
+        final withoutChkstk = MachOBuilder.buildThin(
+          symbols: const [
+            MachOSymbolSpec(name: '_main'),
+          ],
+        );
+        final withChkstk = MachOBuilder.buildThin(
+          symbols: const [
+            MachOSymbolSpec(name: '_main'),
+            MachOSymbolSpec.undefined('___chkstk_darwin'),
+          ],
+        );
+
+        final addedResult = differ.diffBytes(withoutChkstk, withChkstk);
+        expect(addedResult.isSafe, isTrue);
+        expect(
+          addedResult.safeDifferences.single.kind,
+          MachODifferenceKind.chkstkDarwinChanged,
+        );
+
+        final removedResult = differ.diffBytes(withChkstk, withoutChkstk);
+        expect(removedResult.isSafe, isTrue);
+        expect(
+          removedResult.safeDifferences.single.kind,
+          MachODifferenceKind.chkstkDarwinChanged,
+        );
+      });
+
+      test('DWARF and N_OSO compile path changes are classified as safe '
+          '(debugPathChanged)', () {
+        final buildA = MachOBuilder.buildThin(
+          symbols: const [
+            MachOSymbolSpec(name: '_main'),
+            MachOSymbolSpec.oso('/Users/alice/work/Runner.o'),
+          ],
+          dwarfStrings: const ['/Users/alice/work'],
+        );
+        final buildB = MachOBuilder.buildThin(
+          symbols: const [
+            MachOSymbolSpec(name: '_main'),
+            MachOSymbolSpec.oso('/Users/bob/ci/Runner.o'),
+          ],
+          dwarfStrings: const ['/Users/bob/ci'],
+        );
+
+        final result = differ.diffBytes(buildA, buildB);
+        expect(result.isSafe, isTrue);
+        expect(
+          result.safeDifferences.single.kind,
+          MachODifferenceKind.debugPathChanged,
+        );
+      });
+
+      test('PC-relative branch and ADRP target shifts that resolve to the '
+          'same function/section produce no code diff', () {
+        // Build 1: _helper at 0x1000, _main at 0x1008 calls _helper (-8 bytes)
+        // and ADRPs __DATA,__const at 0x2000 (+1 page).
+        final build1 = MachOBuilder.buildThin(
+          textInstructions: [
+            Arm64Encoder.ret(),
+            Arm64Encoder.nop(),
+            // _main at 0x1008:
+            Arm64Encoder.bl(-8),
+            Arm64Encoder.adrp(0, 1),
+            Arm64Encoder.ret(),
+          ],
+          constSections: {
+            '__DATA,__const': Uint8List.fromList([1, 2, 3, 4]),
+          },
+          symbols: const [
+            MachOSymbolSpec(name: '_helper'),
+            MachOSymbolSpec(name: '_main', nValue: 0x1008),
+          ],
+          functionStartOffsets: const [0, 8],
+        );
+
+        // Build 2: _main is at 0x1000 and _helper is at 0x100c, so _main's
+        // BL displacement is +12 instead of -8, but both call _helper!
+        final build2 = MachOBuilder.buildThin(
+          textInstructions: [
+            // _main at 0x1000:
+            Arm64Encoder.bl(12),
+            Arm64Encoder.adrp(0, 1),
+            Arm64Encoder.ret(),
+            // _helper at 0x100c:
+            Arm64Encoder.ret(),
+            Arm64Encoder.nop(),
+          ],
+          constSections: {
+            '__DATA,__const': Uint8List.fromList([1, 2, 3, 4]),
+          },
+          symbols: const [
+            MachOSymbolSpec(name: '_main'),
+            MachOSymbolSpec(name: '_helper', nValue: 0x100c),
+          ],
+          functionStartOffsets: const [0, 12],
+        );
+
+        final result = differ.diffBytes(build1, build2);
+        expect(result.isSafe, isTrue);
+        expect(result.breakingDifferences, isEmpty);
+      });
+    });
+
+    group('paired adversarial breaking differences (isSafe: false)', () {
+      test('referenced ___chkstk_darwin or defined ___chkstk_darwin is '
+          'classified as breaking (!isSafe)', () {
+        final baseBytes = MachOBuilder.buildThin(
+          textInstructions: [
+            Arm64Encoder.nop(),
+            Arm64Encoder.ret(),
+          ],
+          symbols: const [
+            MachOSymbolSpec(name: '_main'),
+          ],
+        );
+
+        // Adversarial 1: ___chkstk_darwin is called via a symbol stub at
+        // 0x1040.
+        final calledChkstkBytes = MachOBuilder.buildThin(
+          textInstructions: [
+            Arm64Encoder.bl(0x1040 - 0x1000),
+            Arm64Encoder.ret(),
+          ],
+          extraSections: [
+            MachOSectionSpec(
+              segname: '__TEXT',
+              sectname: '__stubs',
+              bytes: Uint8List(12),
+              addr: 0x1040,
+              flags: MachOSectionType.symbolStubs,
+              reserved2: 12,
+            ),
+          ],
+          symbols: const [
+            MachOSymbolSpec(name: '_main'),
+            MachOSymbolSpec.undefined('___chkstk_darwin'),
+          ],
+          indirectSymbols: const [1],
+        );
+
+        final calledResult = differ.diffBytes(baseBytes, calledChkstkBytes);
+        expect(calledResult.isSafe, isFalse);
+        expect(
+          calledResult.breakingDifferences.map((d) => d.kind),
+          containsAll([
+            MachODifferenceKind.symbolAdded,
+            MachODifferenceKind.functionCodeChanged,
+          ]),
+        );
+
+        // Adversarial 2: ___chkstk_darwin is a defined symbol rather than
+        // undefined.
+        final definedChkstkBytes = MachOBuilder.buildThin(
+          textInstructions: [
+            Arm64Encoder.nop(),
+            Arm64Encoder.ret(),
+          ],
+          symbols: const [
+            MachOSymbolSpec(name: '_main'),
+            MachOSymbolSpec(name: '___chkstk_darwin', nValue: 0x1004),
+          ],
+        );
+
+        final definedResult = differ.diffBytes(baseBytes, definedChkstkBytes);
+        expect(definedResult.isSafe, isFalse);
+        expect(
+          definedResult.breakingDifferences.map((d) => d.kind),
+          contains(MachODifferenceKind.symbolAdded),
+        );
+      });
+
+      test(
+        'symbolAdded, symbolRemoved, and symbolBindingChanged are breaking',
+        () {
+          final oldBytes = MachOBuilder.buildThin(
+            symbols: const [
+              MachOSymbolSpec(name: '_keep_and_change'),
+              MachOSymbolSpec(name: '_both_sym_and_exp'),
+              MachOSymbolSpec(name: '_removed_sym', nValue: 0x1004),
+            ],
+            exportedSymbols: const [
+              MachOExportedSymbol(
+                name: '_both_sym_and_exp',
+                flags: 0,
+                offset: 0,
+              ),
+              MachOExportedSymbol(name: '_export_only', flags: 0, offset: 0),
+            ],
+          );
+          final newBytes = MachOBuilder.buildThin(
+            symbols: const [
+              // Changed from external to local + weak def.
+              MachOSymbolSpec(
+                name: '_keep_and_change',
+                nType: MachOSymbolType.nSect | MachOSymbolType.nPext,
+                nDesc: 0x0080,
+              ),
+              MachOSymbolSpec(name: '_both_sym_and_exp'),
+              MachOSymbolSpec(name: '_added_sym', nValue: 0x1004),
+            ],
+            exportedSymbols: const [
+              MachOExportedSymbol(
+                name: '_both_sym_and_exp',
+                flags: 0x04,
+                offset: 0,
+              ),
+              MachOExportedSymbol(name: '_export_only', flags: 0x04, offset: 0),
+            ],
+          );
+
+          final result = differ.diffBytes(oldBytes, newBytes);
+          expect(result.isSafe, isFalse);
+          final kinds = result.breakingDifferences.map((d) => d.kind).toList();
+          expect(
+            kinds,
+            containsAll([
+              MachODifferenceKind.symbolAdded,
+              MachODifferenceKind.symbolRemoved,
+              MachODifferenceKind.symbolBindingChanged,
+            ]),
+          );
+          expect(result.describe(), contains('Breaking differences'));
+        },
+      );
+
+      test('objcClassAdded, objcClassRemoved, objcSelectorAdded, and '
+          'objcSelectorRemoved are breaking', () {
+        final oldBytes = MachOBuilder.buildThin(
+          objcClassNames: const ['AppDelegate', 'OldView'],
+          objcSelectors: const ['init', 'oldMethod:'],
+        );
+        final newBytes = MachOBuilder.buildThin(
+          objcClassNames: const ['AppDelegate', 'NewView'],
+          objcSelectors: const ['init', 'newMethod:'],
+        );
+
+        final result = differ.diffBytes(oldBytes, newBytes);
+        expect(result.isSafe, isFalse);
+        expect(
+          result.breakingDifferences.map((d) => d.kind),
+          containsAll([
+            MachODifferenceKind.objcClassAdded,
+            MachODifferenceKind.objcClassRemoved,
+            MachODifferenceKind.objcSelectorAdded,
+            MachODifferenceKind.objcSelectorRemoved,
+          ]),
+        );
+      });
+
+      test('modified __swift5_* sections emit swiftDescriptorChanged while '
+          'added or removed ones emit sectionAdded/sectionRemoved', () {
+        final oldBytes = MachOBuilder.buildThin(
+          swiftSections: {
+            '__TEXT,__swift5_types': Uint8List.fromList([1, 2, 3, 4]),
+            '__TEXT,__swift5_proto': Uint8List.fromList([5, 6, 7, 8]),
+          },
+        );
+        final newBytes = MachOBuilder.buildThin(
+          swiftSections: {
+            '__TEXT,__swift5_types': Uint8List.fromList([1, 2, 3, 99]),
+            '__TEXT,__swift5_fieldmd': Uint8List.fromList([9, 10, 11, 12]),
+          },
+        );
+
+        final result = differ.diffBytes(oldBytes, newBytes);
+        expect(result.isSafe, isFalse);
+        expect(
+          result.breakingDifferences.map((d) => (d.kind, d.description)),
+          unorderedEquals([
+            (
+              MachODifferenceKind.sectionAdded,
+              'Section added: __TEXT,__swift5_fieldmd',
+            ),
+            (
+              MachODifferenceKind.sectionRemoved,
+              'Section removed: __TEXT,__swift5_proto',
+            ),
+            (
+              MachODifferenceKind.swiftDescriptorChanged,
+              'Swift descriptor section changed: __TEXT,__swift5_types',
+            ),
+          ]),
+        );
+      });
+
+      test('cstringLiteralChanged is breaking on added, removed, or reordered '
+          'C strings', () {
+        final oldBytes = MachOBuilder.buildThin(
+          cstrings: const ['alpha', 'beta'],
+        );
+        final newBytes = MachOBuilder.buildThin(
+          cstrings: const ['alpha', 'gamma'],
+        );
+        final reorderedBytes = MachOBuilder.buildThin(
+          cstrings: const ['beta', 'alpha'],
+        );
+
+        final result = differ.diffBytes(oldBytes, newBytes);
+        expect(result.isSafe, isFalse);
+        expect(
+          result.breakingDifferences.map((d) => d.kind),
+          contains(MachODifferenceKind.cstringLiteralChanged),
+        );
+
+        final reorderedResult = differ.diffBytes(oldBytes, reorderedBytes);
+        expect(reorderedResult.isSafe, isFalse);
+        expect(
+          reorderedResult.breakingDifferences.single.kind,
+          MachODifferenceKind.cstringLiteralChanged,
+        );
+      });
+
+      test(
+        'dylibAdded, dylibRemoved, and dylibVersionChanged are breaking',
+        () {
+          final oldBytes = MachOBuilder.buildThin(
+            dylibs: const [
+              MachODylib(
+                name: '@rpath/PostHog.framework/PostHog',
+                cmd: MachOLoadCommandType.loadDylib,
+                timestamp: 2,
+                currentVersion: 0x00030100,
+                compatibilityVersion: 0x00010000,
+              ),
+              MachODylib(
+                name: '@rpath/WeakChanged.framework/WeakChanged',
+                cmd: MachOLoadCommandType.loadDylib,
+                timestamp: 2,
+                currentVersion: 0x00010000,
+                compatibilityVersion: 0x00010000,
+              ),
+              MachODylib(
+                name: '@rpath/Removed.framework/Removed',
+                cmd: MachOLoadCommandType.loadDylib,
+                timestamp: 2,
+                currentVersion: 0x00010000,
+                compatibilityVersion: 0x00010000,
+              ),
+            ],
+          );
+          final newBytes = MachOBuilder.buildThin(
+            dylibs: const [
+              MachODylib(
+                name: '@rpath/PostHog.framework/PostHog',
+                cmd: MachOLoadCommandType.loadDylib,
+                timestamp: 2,
+                currentVersion: 0x00030200,
+                compatibilityVersion: 0x00010000,
+              ),
+              MachODylib(
+                name: '@rpath/WeakChanged.framework/WeakChanged',
+                cmd: MachOLoadCommandType.loadWeakDylib,
+                timestamp: 2,
+                currentVersion: 0x00010000,
+                compatibilityVersion: 0x00010000,
+              ),
+              MachODylib(
+                name: '@rpath/Added.framework/Added',
+                cmd: MachOLoadCommandType.loadDylib,
+                timestamp: 2,
+                currentVersion: 0x00010000,
+                compatibilityVersion: 0x00010000,
+              ),
+            ],
+          );
+
+          final result = differ.diffBytes(oldBytes, newBytes);
+          expect(result.isSafe, isFalse);
+          expect(
+            result.breakingDifferences.map((d) => d.kind),
+            containsAll([
+              MachODifferenceKind.dylibAdded,
+              MachODifferenceKind.dylibRemoved,
+              MachODifferenceKind.dylibVersionChanged,
+            ]),
+          );
+        },
+      );
+
+      test('sectionAdded, sectionRemoved, and dataChanged are breaking', () {
+        final oldBytes = MachOBuilder.buildThin(
+          constSections: {
+            '__DATA,__const': Uint8List.fromList([1, 2, 3, 4]),
+          },
+          extraSections: [
+            MachOSectionSpec(
+              segname: '__DATA',
+              sectname: '__old_custom',
+              bytes: Uint8List.fromList([1]),
+            ),
+          ],
+        );
+        final newBytes = MachOBuilder.buildThin(
+          constSections: {
+            '__DATA,__const': Uint8List.fromList([1, 2, 3, 5]),
+          },
+          extraSections: [
+            MachOSectionSpec(
+              segname: '__DATA',
+              sectname: '__new_custom',
+              bytes: Uint8List.fromList([2]),
+            ),
+          ],
+        );
+
+        final result = differ.diffBytes(oldBytes, newBytes);
+        expect(result.isSafe, isFalse);
+        expect(
+          result.breakingDifferences.map((d) => d.kind),
+          containsAll([
+            MachODifferenceKind.sectionAdded,
+            MachODifferenceKind.sectionRemoved,
+            MachODifferenceKind.dataChanged,
+          ]),
+        );
+      });
+
+      test('architectureChanged is breaking when fat slices or fileType '
+          'differ', () {
+        final armExec = MachOBuilder.buildThin();
+        final armDylib = MachOBuilder.buildThin(
+          fileType: MachOFileType.dylib,
+        );
+        final x86Exec = MachOBuilder.buildThin(
+          cpuType: MachOCpuType.x86_64,
+        );
+
+        final fatBoth = MachOBuilder.buildFat([armExec, x86Exec]);
+        final fatArmOnly = MachOBuilder.buildFat([armExec]);
+
+        final addedSliceResult = differ.diffBytes(fatArmOnly, fatBoth);
+        expect(addedSliceResult.isSafe, isFalse);
+        expect(
+          addedSliceResult.breakingDifferences.single.kind,
+          MachODifferenceKind.architectureChanged,
+        );
+
+        final removedSliceResult = differ.diffBytes(fatBoth, fatArmOnly);
+        expect(removedSliceResult.isSafe, isFalse);
+        expect(
+          removedSliceResult.breakingDifferences.single.kind,
+          MachODifferenceKind.architectureChanged,
+        );
+
+        final fileTypeResult = differ.diffBytes(armExec, armDylib);
+        expect(fileTypeResult.isSafe, isFalse);
+        expect(
+          fileTypeResult.breakingDifferences.single.kind,
+          MachODifferenceKind.architectureChanged,
+        );
+
+        final customArch = MachOBuilder.buildThin(cpuType: 0x01000099);
+        final customResult = differ.diffBytes(armExec, customArch);
+        expect(customResult.isSafe, isFalse);
+        expect(customResult.describe(), contains('cpu_0x1000099'));
+      });
+
+      test('unparseableBinary is breaking when old or new bytes are malformed, '
+          'while malformed dSYM is ignored gracefully', () {
+        final validBytes = MachOBuilder.buildThin();
+        final corruptBytes = Uint8List.fromList([0x00, 0x01, 0x02, 0x03]);
+
+        final badResult = differ.diffBytes(validBytes, corruptBytes);
+        expect(badResult.isSafe, isFalse);
+        expect(
+          badResult.breakingDifferences.single.kind,
+          MachODifferenceKind.unparseableBinary,
+        );
+
+        final badDsymResult = differ.diffBytes(
+          validBytes,
+          validBytes,
+          oldDsymBytes: corruptBytes,
+          newDsymBytes: corruptBytes,
+        );
+        expect(badDsymResult.isSafe, isTrue);
+      });
+    });
+
+    group('functionCodeChanged and MachOCodeDiff rendering', () {
+      test('detects single instruction mutation and names function via '
+          'companion dSYM', () {
+        final oldBin = MachOBuilder.buildThin(
+          textInstructions: [
+            Arm64Encoder.movz(0, 1),
+            Arm64Encoder.ret(),
+          ],
+          functionStartOffsets: const [0],
+        );
+        final newBin = MachOBuilder.buildThin(
+          textInstructions: [
+            Arm64Encoder.movz(0, 2),
+            Arm64Encoder.ret(),
+          ],
+          functionStartOffsets: const [0],
+        );
+        final dsym = MachOBuilder.buildDsym(
+          symbols: const [
+            MachOSymbolSpec(
+              name: '_[AppDelegate handleMethodCall:]',
+            ),
+          ],
+        );
+
+        final result = differ.diffBytes(
+          oldBin,
+          newBin,
+          oldDsymBytes: dsym,
+          newDsymBytes: dsym,
+        );
+        expect(result.isSafe, isFalse);
+        expect(result.breakingDifferences, hasLength(1));
+        final diff = result.breakingDifferences.single;
+        expect(diff.kind, MachODifferenceKind.functionCodeChanged);
+        expect(
+          diff.description,
+          contains('_[AppDelegate handleMethodCall:]'),
+        );
+        expect(diff.codeDiff!.oldRegion, hasLength(1));
+        expect(diff.codeDiff!.newRegion, hasLength(1));
+        expect(diff.codeDiff!.isDataOffsetOnly, isFalse);
+        expect(result.describe(), contains('- 0x0000'));
+        expect(result.describe(), contains('+ 0x0000'));
+      });
+
+      test(
+        'detects anonymous function added or removed via LC_FUNCTION_STARTS',
+        () {
+          final oneFunc = MachOBuilder.buildThin(
+            textInstructions: [
+              Arm64Encoder.ret(),
+            ],
+            functionStartOffsets: const [0],
+          );
+          final twoFuncs = MachOBuilder.buildThin(
+            textInstructions: [
+              Arm64Encoder.ret(),
+              Arm64Encoder.ret(),
+            ],
+            functionStartOffsets: const [0, 4],
+          );
+
+          final addedResult = differ.diff(
+            parser.parse(oneFunc),
+            parser.parse(twoFuncs),
+          );
+          expect(addedResult.isSafe, isFalse);
+          expect(
+            addedResult.describe(),
+            contains('Function added in __TEXT,__text: sub_1'),
+          );
+          expect(addedResult.describe(), contains('function body added'));
+
+          final removedResult = differ.diff(
+            parser.parse(twoFuncs),
+            parser.parse(oneFunc),
+          );
+          expect(removedResult.isSafe, isFalse);
+          expect(
+            removedResult.describe(),
+            contains('Function removed from __TEXT,__text: sub_1'),
+          );
+          expect(removedResult.describe(), contains('function body removed'));
+        },
+      );
+
+      test('handles string literal redaction, token limits, and '
+          'defaultDetailedFunctionLimit in describe()', () {
+        const longInsn = MachOCanonicalInstruction(
+          address: 0,
+          tokens: 'adrp,x0,S:secret_api_key,extra1,extra2,',
+        );
+        expect(longInsn.hasStringLiteral, isTrue);
+        expect(longInsn.exceedsTokens(4), isTrue);
+        expect(
+          longInsn.render(showLiterals: false, limit: 4),
+          'adrp x0 string(len=14) extra1 ...',
+        );
+        expect(
+          longInsn.render(showLiterals: true),
+          'adrp x0 S:secret_api_key extra1 extra2',
+        );
+
+        final newRegionLongDiff = MachOCodeDiff(
+          oldRegion: const [
+            MachOCanonicalInstruction(address: 0, tokens: 'insn,0xd65f03c0,'),
+          ],
+          newRegion: [
+            const MachOCanonicalInstruction(
+              address: 0,
+              tokens: 'adrp,x0,S:new_str,t1,t2,',
+            ),
+            for (var i = 1; i < 6; i++)
+              MachOCanonicalInstruction(
+                address: i * 4,
+                tokens: 'insn,0xd503201f,',
+              ),
+          ],
+        );
+        expect(newRegionLongDiff.exceeds(4), isTrue);
+        expect(newRegionLongDiff.hasStringLiterals, isTrue);
+
+        const tokenExceedDiff = MachOCodeDiff(
+          oldRegion: [
+            MachOCanonicalInstruction(
+              address: 0,
+              tokens: 'a,b,c,d,e,',
+            ),
+          ],
+        );
+        expect(tokenExceedDiff.exceeds(4), isTrue);
+
+        const shortLiteralDiff = MachOCodeDiff(
+          oldRegion: [
+            MachOCanonicalInstruction(
+              address: 0,
+              tokens: 'adrp,x0,S:short,',
+            ),
+          ],
+        );
+        const singleHiddenResult = MachODiffResult(
+          differences: [
+            MachODifference(
+              kind: MachODifferenceKind.functionCodeChanged,
+              description: 'Function code changed in _fn',
+              codeDiff: shortLiteralDiff,
+            ),
+          ],
+        );
+        expect(singleHiddenResult.hasHiddenCodeDiff, isTrue);
+
+        final manyInsnDiff = MachOCodeDiff(
+          oldRegion: List.generate(
+            6,
+            (i) => MachOCanonicalInstruction(
+              address: i * 4,
+              tokens: i == 0 ? 'adrp,x0,S:hello,' : 'insn,0xd503201f,',
+            ),
+          ),
+          newRegion: const [
+            MachOCanonicalInstruction(address: 0, tokens: 'insn,0xd65f03c0,'),
+          ],
+          sizeChange: 'size 24 -> 4 bytes',
+        );
+        expect(manyInsnDiff.exceeds(4), isTrue);
+        expect(manyInsnDiff.hasStringLiterals, isTrue);
+
+        final diffs = List.generate(
+          12,
+          (i) => MachODifference(
+            kind: MachODifferenceKind.functionCodeChanged,
+            description: 'Function code changed in _fn_$i',
+            codeDiff: manyInsnDiff,
+          ),
+        );
+        final diffResult = MachODiffResult(differences: diffs);
+        expect(diffResult.hasHiddenCodeDiff, isTrue);
+
+        final defaultDesc = diffResult.describe();
+        expect(defaultDesc, contains('size 24 -> 4 bytes'));
+        expect(defaultDesc, contains('string(len=5)'));
+        expect(defaultDesc, contains('- ... 2 more'));
+        expect(
+          defaultDesc,
+          contains('... 2 more changed functions not detailed'),
+        );
+
+        final fullDesc = diffResult.describe(showFullCodeDiff: true);
+        expect(fullDesc, contains('S:hello'));
+        expect(fullDesc, isNot(contains('changed functions not detailed')));
+      });
+
+      group('MachOCodeDiff.isDataOffsetOnly', () {
+        test('is true when every differing pair only changes a resolved '
+            'section+0x offset', () {
+          const offsetOnlyDiff = MachOCodeDiff(
+            oldRegion: [
+              MachOCanonicalInstruction(
+                address: 0x0,
+                tokens: 'adrp,x8,__DATA,__data+0x0,',
+              ),
+              MachOCanonicalInstruction(
+                address: 0x4,
+                tokens: 'insn,0xd503201f,',
+              ),
+              MachOCanonicalInstruction(
+                address: 0x8,
+                tokens: 'add,x8,x8,__TEXT,__const+0x4,',
+              ),
+              MachOCanonicalInstruction(
+                address: 0xc,
+                tokens: 'insn,0xf940012a,x9,__DATA,__data+0x8',
+              ),
+            ],
+            newRegion: [
+              MachOCanonicalInstruction(
+                address: 0x0,
+                tokens: 'adrp,x8,__DATA,__data+0x1000,',
+              ),
+              MachOCanonicalInstruction(
+                address: 0x4,
+                tokens: 'insn,0xd503201f,',
+              ),
+              MachOCanonicalInstruction(
+                address: 0x8,
+                tokens: 'add,x8,x8,__TEXT,__const+0x14,',
+              ),
+              MachOCanonicalInstruction(
+                address: 0xc,
+                tokens: 'insn,0xf940012a,x9,__DATA,__data+0x10',
+              ),
+            ],
+          );
+
+          expect(offsetOnlyDiff.isDataOffsetOnly, isTrue);
+        });
+
+        test('is false for empty, resized, length-mismatched, or identical '
+            'regions', () {
+          const emptyDiff = MachOCodeDiff();
+          expect(emptyDiff.isDataOffsetOnly, isFalse);
+
+          const resizedDiff = MachOCodeDiff(
+            oldRegion: [
+              MachOCanonicalInstruction(
+                address: 0x0,
+                tokens: 'add,x8,x8,__TEXT,__const+0x4,',
+              ),
+            ],
+            newRegion: [
+              MachOCanonicalInstruction(
+                address: 0x0,
+                tokens: 'add,x8,x8,__TEXT,__const+0x8,',
+              ),
+            ],
+            sizeChange: 'size 8 -> 12 bytes',
+          );
+          expect(resizedDiff.isDataOffsetOnly, isFalse);
+
+          const lengthMismatchDiff = MachOCodeDiff(
+            oldRegion: [
+              MachOCanonicalInstruction(
+                address: 0x0,
+                tokens: 'add,x8,x8,__TEXT,__const+0x4,',
+              ),
+            ],
+            newRegion: [
+              MachOCanonicalInstruction(
+                address: 0x0,
+                tokens: 'add,x8,x8,__TEXT,__const+0x8,',
+              ),
+              MachOCanonicalInstruction(
+                address: 0x4,
+                tokens: 'insn,0xd503201f,',
+              ),
+            ],
+          );
+          expect(lengthMismatchDiff.isDataOffsetOnly, isFalse);
+
+          const identicalDiff = MachOCodeDiff(
+            oldRegion: [
+              MachOCanonicalInstruction(
+                address: 0x0,
+                tokens: 'add,x8,x8,__TEXT,__const+0x4,',
+              ),
+            ],
+            newRegion: [
+              MachOCanonicalInstruction(
+                address: 0x0,
+                tokens: 'add,x8,x8,__TEXT,__const+0x4,',
+              ),
+            ],
+          );
+          expect(identicalDiff.isDataOffsetOnly, isFalse);
+        });
+
+        test('is false for opcode, operand, section, constant-immediate, '
+            'branch, or string-literal edits', () {
+          const cases = <String, MachOCodeDiff>{
+            'constant immediate': MachOCodeDiff(
+              oldRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'insn,0x52800020,',
+                ),
+              ],
+              newRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'insn,0x52800040,',
+                ),
+              ],
+            ),
+            'opcode change': MachOCodeDiff(
+              oldRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'insn,0xf940012a,x9,__DATA,__data+0x8,',
+                ),
+              ],
+              newRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'insn,0xf900012a,x9,__DATA,__data+0x10,',
+                ),
+              ],
+            ),
+            'register operand change': MachOCodeDiff(
+              oldRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'add,x8,x8,__TEXT,__const+0x4,',
+                ),
+              ],
+              newRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'add,x9,x8,__TEXT,__const+0x14,',
+                ),
+              ],
+            ),
+            'different section': MachOCodeDiff(
+              oldRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'add,x8,x8,__DATA,__const+0x4,',
+                ),
+              ],
+              newRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'add,x8,x8,__DATA,__data+0x4,',
+                ),
+              ],
+            ),
+            'branch offset': MachOCodeDiff(
+              oldRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'bl,+0x8,',
+                ),
+              ],
+              newRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'bl,+0x10,',
+                ),
+              ],
+            ),
+            'string literal': MachOCodeDiff(
+              oldRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'add,x8,x8,S:__DATA,__const+0x4,',
+                ),
+              ],
+              newRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'add,x8,x8,S:__DATA,__const+0x8,',
+                ),
+              ],
+            ),
+            'mixed offset and immediate': MachOCodeDiff(
+              oldRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'add,x8,x8,__TEXT,__const+0x4,',
+                ),
+                MachOCanonicalInstruction(
+                  address: 0x4,
+                  tokens: 'insn,0x52800020,',
+                ),
+              ],
+              newRegion: [
+                MachOCanonicalInstruction(
+                  address: 0x0,
+                  tokens: 'add,x8,x8,__TEXT,__const+0x14,',
+                ),
+                MachOCanonicalInstruction(
+                  address: 0x4,
+                  tokens: 'insn,0x52800040,',
+                ),
+              ],
+            ),
+          };
+
+          for (final entry in cases.entries) {
+            expect(
+              entry.value.isDataOffsetOnly,
+              isFalse,
+              reason: entry.key,
+            );
+          }
+        });
+      });
+    });
+
+    group('data layout', () {
+      // The same code, linked twice: build B places __TEXT,__const and
+      // __DATA,__data 16 bytes later, so every ADD and load immediate that
+      // reaches them differs while each still names the same data.
+      Uint8List build({
+        required int shift,
+        int globalOffset = 0x8,
+        List<int> constBytes = const [1, 2, 3, 4],
+      }) {
+        final constAddr = 0x3000 + shift;
+        final dataAddr = 0x4000 + shift;
+        return MachOBuilder.buildThin(
+          textInstructions: [
+            Arm64Encoder.adrp(8, 2),
+            Arm64Encoder.addImm(8, 8, (constAddr & 0xfff) + 0x4),
+            Arm64Encoder.adrp(9, 3),
+            // ldr x10, [x9, #(data + globalOffset)]
+            Arm64Encoder.ldr(10, 9, (dataAddr & 0xfff) + globalOffset),
+            Arm64Encoder.ret(),
+          ],
+          extraSections: [
+            MachOSectionSpec(
+              segname: '__TEXT',
+              sectname: '__const',
+              bytes: Uint8List.fromList([...constBytes, ...List.filled(12, 0)]),
+              addr: constAddr,
+            ),
+            MachOSectionSpec(
+              segname: '__DATA',
+              sectname: '__data',
+              bytes: Uint8List(0x20),
+              addr: dataAddr,
+            ),
+          ],
+          symbols: const [MachOSymbolSpec(name: '_main')],
+        );
+      }
+
+      test('equal code over shifted data is identical', () {
+        final result = differ.diffBytes(build(shift: 0), build(shift: 0x10));
+        expect(result.differences, isEmpty);
+      });
+
+      test('reading different data is a breaking code change', () {
+        final result = differ.diffBytes(
+          build(shift: 0),
+          build(shift: 0x10, globalOffset: 0x10),
+        );
+        expect(result.isSafe, isFalse);
+        final diff = result.breakingDifferences.single;
+        expect(diff.kind, MachODifferenceKind.functionCodeChanged);
+        expect(diff.codeDiff!.isDataOffsetOnly, isTrue);
+      });
+
+      group('content alignment for __const and __DATA,__data', () {
+        const constA = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+        const constB = [0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8];
+        const constC = [0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8];
+        const constNew1 = [0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8];
+        const constNew2 = [0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8];
+
+        const dataChanged = MachODifferenceKind.dataChanged;
+        const codeChanged = MachODifferenceKind.functionCodeChanged;
+
+        Uint8List buildAligned(
+          List<int> constBytes,
+          List<int> constOffsets, {
+          List<int>? dataBytes,
+          List<int>? dataOffsets,
+        }) => MachOBuilder.buildThin(
+          textInstructions: [
+            for (final off in constOffsets) ...[
+              Arm64Encoder.adrp(8, 2),
+              Arm64Encoder.addImm(8, 8, off),
+            ],
+            for (final off in dataOffsets ?? constOffsets) ...[
+              Arm64Encoder.adrp(9, 3),
+              Arm64Encoder.ldr(10, 9, off),
+            ],
+            Arm64Encoder.ret(),
+          ],
+          extraSections: [
+            MachOSectionSpec(
+              segname: '__TEXT',
+              sectname: '__const',
+              bytes: Uint8List.fromList(constBytes),
+              addr: 0x3000,
+            ),
+            MachOSectionSpec(
+              segname: '__DATA',
+              sectname: '__data',
+              bytes: Uint8List.fromList(dataBytes ?? constBytes),
+              addr: 0x4000,
+            ),
+          ],
+          symbols: const [MachOSymbolSpec(name: '_main')],
+        );
+
+        List<MachODifferenceKind> breakingKinds(Uint8List a, Uint8List b) =>
+            differ
+                .diffBytes(a, b)
+                .breakingDifferences
+                .map((d) => d.kind)
+                .toList();
+
+        test('reordered blocks compare equal without code or data diffs', () {
+          final result = differ.diffBytes(
+            buildAligned(
+              [...constA, ...constB],
+              const [0x0, 0x8],
+              dataBytes: [...constB, ...constC],
+            ),
+            buildAligned(
+              [...constB, ...constA],
+              const [0x8, 0x0],
+              dataBytes: [...constC, ...constB],
+            ),
+          );
+          expect(result.isSafe, isTrue);
+          expect(result.differences, isEmpty);
+        });
+
+        test('inserted or edited constants report breaking dataChanged '
+            'while shifted unchanged references avoid functionCodeChanged', () {
+          // Non-uniform shifts (+8 for constA, +16 for constB/constC).
+          expect(
+            breakingKinds(
+              buildAligned([...constA, ...constB, ...constC], const [0, 8, 16]),
+              buildAligned(
+                [...constNew1, ...constA, ...constNew2, ...constB, ...constC],
+                const [8, 24, 32],
+              ),
+            ),
+            [dataChanged, dataChanged],
+          );
+
+          const editedA = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x99];
+          expect(
+            breakingKinds(
+              buildAligned([...constA, ...constB], const [0x0, 0x8]),
+              buildAligned(
+                [...editedA, ...constNew1, ...constB],
+                const [0x0, 0x10],
+              ),
+            ),
+            [dataChanged, dataChanged],
+          );
+        });
+
+        test('redirecting a reference to an inserted, removed, or swapped '
+            'constant reports functionCodeChanged', () {
+          final base = buildAligned([...constA, ...constB], const [0x0]);
+          final cases = [
+            (
+              'inserted',
+              [...constNew1, ...constA, ...constB],
+              [dataChanged, codeChanged],
+            ),
+            ('removed', [...constB], [dataChanged, codeChanged]),
+            ('swapped', [...constB, ...constA], [codeChanged]),
+          ];
+          for (final (label, newConst, expectedKinds) in cases) {
+            expect(
+              breakingKinds(
+                base,
+                buildAligned(
+                  newConst,
+                  const [0x0],
+                  dataBytes: [...constA, ...constB],
+                ),
+              ),
+              expectedKinds,
+              reason: label,
+            );
+          }
+        });
+
+        test('reordered constants sharing leading or trailing bytes compare '
+            'equal', () {
+          const leInt1 = [0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+          const leInt2 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+          const sharedLead1 = [0x00, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+          const sharedLead2 = [0x00, 0x00, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44];
+
+          final result = differ.diffBytes(
+            buildAligned(
+              [...leInt1, ...leInt2],
+              const [0x0, 0x8],
+              dataBytes: [...sharedLead1, ...sharedLead2],
+            ),
+            buildAligned(
+              [...leInt2, ...leInt1],
+              const [0x8, 0x0],
+              dataBytes: [...sharedLead2, ...sharedLead1],
+            ),
+          );
+          expect(result.isSafe, isTrue);
+          expect(result.differences, isEmpty);
+        });
+
+        test('inserting a constant at +0x0 that shares leading bytes with '
+            'the shifted constant maps to the shifted offset', () {
+          const oldConst = [0x00, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+          const inserted = [0x00, 0x00, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44];
+          final base = buildAligned(oldConst, const [0x0]);
+
+          expect(
+            breakingKinds(
+              base,
+              buildAligned([...inserted, ...oldConst], const [0x8]),
+            ),
+            [dataChanged, dataChanged],
+          );
+          expect(
+            breakingKinds(
+              base,
+              buildAligned(
+                [...inserted, ...oldConst],
+                const [0x0],
+                dataBytes: oldConst,
+              ),
+            ),
+            [dataChanged, codeChanged],
+          );
+        });
+
+        test('aligns zero-prefixed constants after many repeated zero '
+            'windows', () {
+          final zeros24 = List<int>.filled(24, 0);
+          final leInts = [
+            for (var v = 1; v <= 4; v++) ...[v, 0, 0, 0, 0, 0, 0, 0],
+          ];
+          const structA = [0x00, 0x00, 0x00, 0x00, 0xaa, 0xbb, 0xcc, 0xdd];
+
+          // Pure reorder after 24 zeros and after 4 little-endian 64-bit ints.
+          final reordered = differ.diffBytes(
+            buildAligned(
+              [...zeros24, ...structA, ...constB],
+              const [0x18, 0x20],
+              dataBytes: [...leInts, ...structA, ...constB],
+              dataOffsets: const [0x20, 0x28],
+            ),
+            buildAligned(
+              [...zeros24, ...constB, ...structA],
+              const [0x20, 0x18],
+              dataBytes: [...leInts, ...constB, ...structA],
+              dataOffsets: const [0x28, 0x20],
+            ),
+          );
+          expect(reordered.isSafe, isTrue);
+          expect(reordered.differences, isEmpty);
+
+          // Insertion before structA still maps its shifted reference cleanly.
+          expect(
+            breakingKinds(
+              buildAligned([...zeros24, ...structA], const [0x18]),
+              buildAligned(
+                [...zeros24, ...constNew1, ...structA],
+                const [0x20],
+              ),
+            ),
+            [dataChanged, dataChanged],
+          );
+        });
+
+        test('handles empty, short, duplicate, and exhausted runs', () {
+          expect(
+            breakingKinds(
+              buildAligned(
+                const [],
+                const [],
+                dataBytes: constA,
+                dataOffsets: const [0x0],
+              ),
+              buildAligned(constA, const [], dataOffsets: const [0x0]),
+            ),
+            [dataChanged],
+          );
+          expect(
+            breakingKinds(
+              buildAligned(
+                [...constA, ...constB, ...constA],
+                const [0x0, 0x10],
+                dataBytes: [...constA, 0x01],
+                dataOffsets: const [0x0],
+              ),
+              buildAligned(
+                [...constNew1, ...constA, ...constNew2],
+                const [0x0, 0x10],
+                dataBytes: [...constNew1, ...constB, 0x01],
+                dataOffsets: const [0x0],
+              ),
+            ),
+            containsAll([dataChanged, codeChanged]),
+          );
+        });
+      });
+    });
+
+    group('GOT layout (shorebird#4492)', () {
+      // The same code, linked twice: build B orders the GOT the other way
+      // round and places it a page later, so every slot offset and page
+      // differs while each load reads the same symbol.
+      List<int> loads({required int pageDelta, required int msgSendOffset}) => [
+        Arm64Encoder.adrp(8, pageDelta),
+        Arm64Encoder.ldr(8, 8, msgSendOffset),
+        Arm64Encoder.ldrLiteral(
+          9,
+          0x4000 + (pageDelta - 3) * 0x1000 + (8 - msgSendOffset) - 0x1008,
+        ),
+        Arm64Encoder.ret(),
+      ];
+
+      Uint8List build({
+        required int gotAddr,
+        required List<int> indirect,
+        required int msgSendOffset,
+        int? typeRefSlot,
+      }) => MachOBuilder.buildThin(
+        textInstructions: loads(
+          pageDelta: (gotAddr - 0x1000) >> 12,
+          msgSendOffset: msgSendOffset,
+        ),
+        extraSections: [
+          typeRefSection(slotAddr: typeRefSlot ?? gotAddr + 8 - msgSendOffset),
+          gotSection(addr: gotAddr),
+        ],
+        symbols: gotSymbols,
+        indirectSymbols: indirect,
+      );
+
+      final buildA = build(
+        gotAddr: 0x4000,
+        indirect: const [2, 1],
+        msgSendOffset: 8,
+      );
+      final buildB = build(
+        gotAddr: 0x5000,
+        indirect: const [1, 2],
+        msgSendOffset: 0,
+      );
+
+      test('equal code over a re-laid-out GOT is identical', () {
+        final result = differ.diffBytes(buildA, buildB);
+        expect(result.differences, isEmpty);
+      });
+
+      test('loading a different symbol is a breaking code change', () {
+        // Same layout as build A, but the ADRP+LDR reads the StoreKit slot.
+        final other = build(
+          gotAddr: 0x4000,
+          indirect: const [2, 1],
+          msgSendOffset: 0,
+          typeRefSlot: 0x4000,
+        );
+        final result = differ.diffBytes(buildA, other);
+        expect(result.isSafe, isFalse);
+        expect(
+          result.breakingDifferences.map((d) => d.kind),
+          contains(MachODifferenceKind.functionCodeChanged),
+        );
+      });
+
+      test('a type reference to a different symbol is breaking', () {
+        final other = build(
+          gotAddr: 0x4000,
+          indirect: const [2, 1],
+          msgSendOffset: 8,
+          typeRefSlot: 0x4008,
+        );
+        final result = differ.diffBytes(buildA, other);
+        expect(
+          result.breakingDifferences.map((d) => d.description),
+          ['Swift descriptor section changed: __TEXT,__swift5_typeref'],
+        );
+      });
+    });
+  });
+}
+
+/// A `__DATA_CONST,__got` of [slotCount] slots at [addr], bound by the
+/// indirect symbol table from index 0.
+MachOSectionSpec gotSection({int addr = 0x4000, int slotCount = 2}) =>
+    MachOSectionSpec(
+      segname: '__DATA_CONST',
+      sectname: '__got',
+      bytes: Uint8List(slotCount * 8),
+      addr: addr,
+      flags: MachOSectionType.nonLazySymbolPointers,
+    );
+
+/// A `__TEXT,__swift5_typeref` at [addr] holding one mangled name that is an
+/// indirect (`0x02`) symbolic reference to the slot at [slotAddr].
+MachOSectionSpec typeRefSection({required int slotAddr, int addr = 0x2000}) {
+  final bytes = Uint8List(6);
+  bytes[0] = 0x02;
+  ByteData.sublistView(bytes).setInt32(1, slotAddr - (addr + 1), Endian.little);
+  return MachOSectionSpec(
+    segname: '__TEXT',
+    sectname: '__swift5_typeref',
+    bytes: bytes,
+    addr: addr,
+  );
+}
+
+const gotSymbols = [
+  MachOSymbolSpec(name: '_main'),
+  MachOSymbolSpec.undefined('_objc_msgSend'),
+  MachOSymbolSpec.undefined(r'_$s8StoreKit7ProductVMn'),
+];

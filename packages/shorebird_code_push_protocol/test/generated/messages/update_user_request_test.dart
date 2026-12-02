@@ -5,7 +5,7 @@ import 'package:test/test.dart';
 void main() {
   group('UpdateUserRequest', () {
     test('round-trips via maybeFromJson/toJson', () {
-      const instance = UpdateUserRequest();
+      final instance = UpdateUserRequest();
       final parsed = UpdateUserRequest.maybeFromJson(instance.toJson())!;
       expect(parsed, equals(instance));
       expect(parsed.hashCode, equals(instance.hashCode));

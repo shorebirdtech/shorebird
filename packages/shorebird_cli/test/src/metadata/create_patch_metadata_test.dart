@@ -17,6 +17,7 @@ void main() {
         inferredReleaseVersion: false,
         isSigned: false,
         linkPercentage: 99.9,
+        attemptedAssetBytes: 4096,
         environment: BuildEnvironmentMetadata(
           flutterRevision: '853d13d954df3b6e9c2f07b72062f33c52a9a64b',
           operatingSystem: 'macos',
@@ -86,6 +87,7 @@ void main() {
           usedIgnoreNativeChangesFlag: true,
           hasNativeChanges: true,
           linkPercentage: 99.8,
+          attemptedAssetBytes: 2048,
           environment: const BuildEnvironmentMetadata(
             flutterRevision: 'asdf',
             operatingSystem: 'windows',
@@ -109,6 +111,7 @@ void main() {
               inferredReleaseVersion: false,
               isSigned: true,
               linkPercentage: 99.8,
+              attemptedAssetBytes: 2048,
               environment: BuildEnvironmentMetadata(
                 flutterRevision: 'asdf',
                 operatingSystem: 'windows',

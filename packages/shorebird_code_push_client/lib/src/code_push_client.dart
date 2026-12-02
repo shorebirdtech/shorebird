@@ -278,6 +278,73 @@ class CodePushClient {
     return json['level'] as String?;
   }
 
+  /// The plan the currently logged-in user's own account is on, with its
+  /// overage settings.
+  Future<Plan> getPlan() async {
+    final response = await _httpClient.get(Uri.parse('$_v1/plan'));
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+
+    return Plan.fromJson(json.decode(response.body) as Map<String, dynamic>);
+  }
+
+  /// Changes the overage settings on the billing account the currently
+  /// logged-in user owns. A null argument leaves that setting unchanged;
+  /// [removeOverageSpendCap] removes the spending cap.
+  Future<void> updateOverageSettings({
+    bool? patchOverageEnabled,
+    bool? appOverageEnabled,
+    int? overageSpendCapCents,
+    bool removeOverageSpendCap = false,
+  }) async {
+    final response = await _httpClient.patch(
+      Uri.parse('$_v1/users/me'),
+      body: json.encode(
+        UpdateUserRequest(
+          patchOverageEnabled: patchOverageEnabled,
+          appOverageEnabled: appOverageEnabled,
+          overageSpendCapCents: overageSpendCapCents,
+          removeOverageSpendCap: removeOverageSpendCap ? true : null,
+        ).toJson(),
+      ),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+  }
+
+  /// Creates a Stripe billing portal session on the currently logged-in
+  /// user's own Stripe customer and returns its URL. Stripe sends the
+  /// person to [returnUrl] when they leave. With [paymentMethodUpdate], the
+  /// portal opens straight on the payment method form.
+  Future<Uri> createBillingPortalSession({
+    required Uri returnUrl,
+    bool paymentMethodUpdate = false,
+  }) async {
+    final response = await _httpClient.post(
+      Uri.parse('$_v1/users/me/billing/portal'),
+      body: json.encode(
+        CreateBillingPortalSessionRequest(
+          returnUrl: returnUrl,
+          flow: paymentMethodUpdate
+              ? CreateBillingPortalSessionRequest.flowValue
+              : null,
+        ).toJson(),
+      ),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+
+    return CreateBillingPortalSession200Response.fromJson(
+      json.decode(response.body) as Map<String, dynamic>,
+    ).url;
+  }
+
   /// Sets the currently logged-in user's display name to [displayName].
   Future<void> updateCurrentUser({required String displayName}) async {
     final response = await _httpClient.patch(
@@ -464,24 +531,34 @@ class CodePushClient {
     var failures = 0;
     try {
       var offset = 0;
-      while (offset < total) {
-        final end = offset + chunkSize < total ? offset + chunkSize : total;
-        await raf.setPosition(offset);
-        final chunk = await raf.read(end - offset);
+      while (offset < total || total == 0) {
+        final List<int> chunk;
+        final String contentRange;
+        if (total == 0) {
+          chunk = const [];
+          contentRange = 'bytes */0';
+        } else {
+          final end = offset + chunkSize < total ? offset + chunkSize : total;
+          await raf.setPosition(offset);
+          chunk = await raf.read(end - offset);
+          contentRange = 'bytes $offset-${end - 1}/$total';
+        }
 
         final http.StreamedResponse response;
         try {
           response = await _httpClient.send(
             http.Request('PUT', sessionUri)
               ..bodyBytes = chunk
-              ..headers['content-range'] = 'bytes $offset-${end - 1}/$total',
+              ..headers['content-range'] = contentRange,
           );
         } on Exception {
           // Network failure mid-chunk: back off, ask GCS how far it got, and
           // resume from there.
           if (++failures > _maxUploadFailures) rethrow;
           await _backoff(failures);
-          offset = await _queryResumeOffset(sessionUri, total);
+          if (total > 0) {
+            offset = await _queryResumeOffset(sessionUri, total);
+          }
           continue;
         }
 
@@ -511,7 +588,9 @@ class CodePushClient {
           // rather than re-sending bytes it has already persisted.
           if (++failures > _maxUploadFailures) throw _uploadFailed(response);
           await _backoff(failures);
-          offset = await _queryResumeOffset(sessionUri, total);
+          if (total > 0) {
+            offset = await _queryResumeOffset(sessionUri, total);
+          }
         } else {
           throw _uploadFailed(response);
         }
@@ -602,14 +681,26 @@ class CodePushClient {
   }
 
   /// Create a new patch for the given [releaseId].
+  ///
+  /// Patches for other platforms created on the release with the same
+  /// [linkKey] can share its number. [gitSha] and [gitDirty] record the commit
+  /// the patch was built from.
   Future<CreatePatchResponse> createPatch({
     required String appId,
     required int releaseId,
     required Json metadata,
+    ReleasePlatform? platform,
+    String? linkKey,
+    String? gitSha,
+    bool? gitDirty,
   }) async {
     final request = CreatePatchRequest(
       releaseId: releaseId,
       metadata: metadata,
+      platform: platform,
+      linkKey: linkKey,
+      gitSha: gitSha,
+      gitDirty: gitDirty,
     );
     final response = await _httpClient.post(
       Uri.parse('$_v1/apps/$appId/patches'),
@@ -623,6 +714,167 @@ class CodePushClient {
     final body = json.decode(response.body) as Map<String, dynamic>;
     return CreatePatchResponse.fromJson(body);
   }
+
+  /// Registers one architecture's symbol file for [releaseId] and uploads
+  /// the compressed bytes at [symbolsPath].
+  Future<void> createReleaseSymbols({
+    required String appId,
+    required int releaseId,
+    required ReleasePlatform platform,
+    required String arch,
+    required SymbolsFormat format,
+    required SymbolsCompression compression,
+    required String symbolsPath,
+  }) => _createSymbols(
+    uri: Uri.parse('$_v1/apps/$appId/releases/$releaseId/symbols'),
+    platform: platform,
+    arch: arch,
+    format: format,
+    compression: compression,
+    symbolsPath: symbolsPath,
+  );
+
+  /// Registers one architecture's symbol file for [patchId] and uploads the
+  /// compressed bytes at [symbolsPath].
+  Future<void> createPatchSymbols({
+    required String appId,
+    required int patchId,
+    required ReleasePlatform platform,
+    required String arch,
+    required SymbolsFormat format,
+    required SymbolsCompression compression,
+    required String symbolsPath,
+  }) => _createSymbols(
+    uri: Uri.parse('$_v1/apps/$appId/patches/$patchId/symbols'),
+    platform: platform,
+    arch: arch,
+    format: format,
+    compression: compression,
+    symbolsPath: symbolsPath,
+  );
+
+  /// POSTs a [CreateSymbolsRequest] to [uri] and PUTs [symbolsPath] to the
+  /// session the server opens.
+  ///
+  /// A symbol file has no artifact row, so the response carries only the
+  /// session URI: the server addresses the object by the platform, arch and
+  /// format declared here, and a second upload of the same three replaces
+  /// the first.
+  Future<void> _createSymbols({
+    required Uri uri,
+    required ReleasePlatform platform,
+    required String arch,
+    required SymbolsFormat format,
+    required SymbolsCompression compression,
+    required String symbolsPath,
+  }) async {
+    final request = CreateSymbolsRequest(
+      platform: platform,
+      arch: arch,
+      format: format,
+      compression: compression,
+      size: await File(symbolsPath).length(),
+    );
+    final response = await _httpClient.post(
+      uri,
+      body: json.encode(request.toJson()),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+
+    final decoded = CreateSymbolsResponse.fromJson(
+      json.decode(response.body) as Map<String, dynamic>,
+    );
+
+    await _resumableUpload(
+      sessionUri: Uri.parse(decoded.url),
+      artifactPath: symbolsPath,
+    );
+  }
+
+  /// Requests resumable upload sessions for the patch asset [blobs] belonging
+  /// to [patchId].
+  Future<CreatePatchAssetUploadsResponse> createPatchAssetUploads({
+    required String appId,
+    required int patchId,
+    required List<PatchAssetBlobUploadRequest> blobs,
+  }) async {
+    final request = CreatePatchAssetUploadsRequest(blobs: blobs);
+    final response = await _httpClient.post(
+      Uri.parse('$_v1/apps/$appId/patches/$patchId/assets/uploads'),
+      body: json.encode(request.toJson()),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+
+    final body = json.decode(response.body) as Map<String, dynamic>;
+    return CreatePatchAssetUploadsResponse.fromJson(body);
+  }
+
+  /// Uploads the asset blob file at [path] to [upload], the resumable session
+  /// returned by [createPatchAssetUploads].
+  Future<void> uploadPatchAssetBlob({
+    required PatchAssetBlobUpload upload,
+    required String path,
+  }) => _resumableUpload(sessionUri: Uri.parse(upload.url), artifactPath: path);
+
+  /// Commits the Flutter asset manifest [assets] for [patchId].
+  ///
+  /// When the release uses customer signing, pass the base64-encoded
+  /// [hashSignature] over the canonical manifest SHA-256 hash.
+  Future<CommitPatchAssetManifestResponse> commitPatchAssets({
+    required String appId,
+    required int patchId,
+    required Map<String, PatchAssetManifestEntry> assets,
+    String? hashSignature,
+  }) async {
+    final request = CommitPatchAssetManifestRequest(
+      assets: assets,
+      hashSignature: hashSignature,
+    );
+    final response = await _httpClient.post(
+      Uri.parse('$_v1/apps/$appId/patches/$patchId/assets/commit'),
+      body: json.encode(request.toJson()),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+
+    final body = json.decode(response.body) as Map<String, dynamic>;
+    return CommitPatchAssetManifestResponse.fromJson(body);
+  }
+
+  /// Records a `shorebird release` or `shorebird patch` run of the app with
+  /// the provided [appId] in its build history.
+  Future<CreateBuildRunResponse> createBuildRun({
+    required String appId,
+    required CreateBuildRunRequest request,
+  }) async {
+    final response = await _httpClient.post(
+      Uri.parse('$_v1/apps/$appId/runs'),
+      body: json.encode(request.toJson()),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+
+    return CreateBuildRunResponse.fromJson(
+      json.decode(response.body) as Map<String, dynamic>,
+    );
+  }
+
+  /// Uploads the file at [path] to [upload], the session the server opened
+  /// for one of a run's artifacts in [CreateBuildRunResponse.artifactUploads].
+  Future<void> uploadRunArtifact({
+    required RunArtifactUpload upload,
+    required String path,
+  }) => _resumableUpload(sessionUri: upload.uploadUrl, artifactPath: path);
 
   /// Create a new release for the app with the provided [appId].
   Future<Release> createRelease({
@@ -733,6 +985,35 @@ class CodePushClient {
     }
   }
 
+  /// Archive the app with the provided [appId], stopping it serving patches
+  /// and taking it out of its account's app quota.
+  ///
+  /// Idempotent: archiving an already archived app succeeds and changes
+  /// nothing.
+  Future<void> archiveApp({required String appId}) async {
+    final response = await _httpClient.post(
+      Uri.parse('$_v1/apps/$appId/archive'),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+  }
+
+  /// Unarchive the app with the provided [appId], putting it back to serving
+  /// patches and counting against its account's app quota.
+  ///
+  /// Idempotent, as [archiveApp] is.
+  Future<void> unarchiveApp({required String appId}) async {
+    final response = await _httpClient.post(
+      Uri.parse('$_v1/apps/$appId/unarchive'),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+  }
+
   /// Move the app with the provided [appId] into [organizationId].
   ///
   /// Requires permission to transfer apps in both the source and destination
@@ -784,8 +1065,16 @@ class CodePushClient {
   }
 
   /// List all apps for the current account.
-  Future<List<AppMetadata>> getApps() async {
-    final response = await _httpClient.get(Uri.parse('$_v1/apps'));
+  ///
+  /// The server leaves archived apps out unless [includeArchived] asks for
+  /// them.
+  Future<List<AppMetadata>> getApps({bool includeArchived = false}) async {
+    var uri = Uri.parse('$_v1/apps');
+    if (includeArchived) {
+      uri = uri.replace(queryParameters: {'includeArchived': 'true'});
+    }
+
+    final response = await _httpClient.get(uri);
 
     if (!response.isSuccess) {
       throw _parseErrorResponse(response.statusCode, response.body);
@@ -898,14 +1187,73 @@ class CodePushClient {
   }
 
   /// Promote the [patchId] to the [channelId].
+  ///
+  /// Promoting starts a new rollout on the channel at [rolloutPercentage], a
+  /// multiple of 0.01 from 0.01 to 100. When it is omitted the server rolls
+  /// the patch out to every device on the channel.
+  ///
+  /// [rolloutSteps] instead starts a timed rollout schedule, which the server
+  /// advances through on its own. It holds each step for its duration, and
+  /// holds over weekends in [rolloutTimezone] when [rolloutPauseWeekends] is
+  /// set. Schedules and [rolloutPercentage] are mutually exclusive, and the
+  /// server answers 403 when the app's plan does not include schedules.
+  ///
+  /// [platforms] limits the promotion to those platforms' patches under the
+  /// patch's number; without it the server promotes every platform's.
   Future<void> promotePatch({
     required String appId,
     required int patchId,
     required int channelId,
+    double? rolloutPercentage,
+    List<RolloutStep>? rolloutSteps,
+    bool? rolloutPauseWeekends,
+    String? rolloutTimezone,
+    List<ReleasePlatform>? platforms,
   }) async {
     final response = await _httpClient.post(
       Uri.parse('$_v1/apps/$appId/patches/promote'),
-      body: json.encode({'patch_id': patchId, 'channel_id': channelId}),
+      body: json.encode(
+        PromotePatchRequest(
+          patchId: patchId,
+          channelId: channelId,
+          rolloutPercentage: rolloutPercentage,
+          rolloutSteps: rolloutSteps,
+          rolloutPauseWeekends: rolloutPauseWeekends,
+          rolloutTimezone: rolloutTimezone,
+          platforms: platforms,
+        ).toJson(),
+      ),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+  }
+
+  /// Raises the share of its channel's devices that the patch with [patchId]
+  /// under [releaseId] for [appId] is offered to, to a
+  /// [SetPatchRolloutPercentageRequest]'s percentage, or puts it on a
+  /// [SetPatchRolloutScheduleRequest]'s timed rollout schedule.
+  ///
+  /// Rollouts only go up: the server answers 409 when the new percentage, or
+  /// a schedule's first step, is lower than the current one, and when the
+  /// patch is on no channel. Setting the current percentage again succeeds
+  /// and changes nothing.
+  ///
+  /// A schedule holds each step for its duration, and holds over weekends in
+  /// its timezone when it pauses on weekends. The server answers
+  /// 403 when the app's plan does not include schedules.
+  Future<void> setPatchRollout({
+    required String appId,
+    required int releaseId,
+    required int patchId,
+    required SetPatchRolloutRequest request,
+  }) async {
+    final response = await _httpClient.put(
+      Uri.parse(
+        '$_v1/apps/$appId/releases/$releaseId/patches/$patchId/rollout',
+      ),
+      body: json.encode(request.toJson()),
     );
 
     if (!response.isSuccess) {
@@ -925,15 +1273,22 @@ class CodePushClient {
   /// `true` when it changed the patch. The server is the only authority on
   /// this, since another actor may roll the patch back between a read and this
   /// call.
+  ///
+  /// [platforms] limits the change to those platforms' patches under the
+  /// patch's number; without it the server changes every platform's.
   Future<bool> rollbackPatch({
     required String appId,
     required int releaseId,
     required int patchId,
+    List<ReleasePlatform>? platforms,
   }) async {
     final response = await _httpClient.post(
       Uri.parse(
         '$_v1/apps/$appId/releases/$releaseId/patches/$patchId/rollback',
       ),
+      body: platforms == null
+          ? null
+          : json.encode(RollbackPatchRequest(platforms: platforms).toJson()),
     );
 
     if (response.statusCode == HttpStatus.notModified) return false;
@@ -952,15 +1307,22 @@ class CodePushClient {
   /// answers `304 Not Modified` because the patch was already active, `true`
   /// when it changed the patch. The server is the only authority on this, since
   /// another actor may roll the patch forward between a read and this call.
+  ///
+  /// [platforms] limits the change to those platforms' patches under the
+  /// patch's number; without it the server changes every platform's.
   Future<bool> rollforwardPatch({
     required String appId,
     required int releaseId,
     required int patchId,
+    List<ReleasePlatform>? platforms,
   }) async {
     final response = await _httpClient.post(
       Uri.parse(
         '$_v1/apps/$appId/releases/$releaseId/patches/$patchId/rollforward',
       ),
+      body: platforms == null
+          ? null
+          : json.encode(RollforwardPatchRequest(platforms: platforms).toJson()),
     );
 
     if (response.statusCode == HttpStatus.notModified) return false;

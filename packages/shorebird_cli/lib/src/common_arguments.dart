@@ -234,11 +234,15 @@ symbolize" command with the right program symbol file is required to obtain a hu
   /// testing of the cascade limiter.
   static const ddMaxBytesArg = ArgumentDescriber(
     name: 'dd-max-bytes',
+    // Hidden from --help on release and patch. To set Dart's DD cap on a
+    // release on Flutter with aot_tools gen-snapshot, use the generic
+    // pass-through:
+    // `shorebird release ios -- --extra-gen-snapshot-options=--dd_max_bytes=N`
     description:
-        'Dynamic Dispatch table cascade byte threshold. '
-        'Functions whose transitive caller tree exceeds this many bytes '
-        'are routed through the indirect dispatch table. '
-        'Set to 0 to disable.',
+        'For debugging Dynamic Dispatch (DD) only; may change or be removed '
+        'without notice. Dynamic Dispatch table cascade byte threshold: '
+        'functions whose transitive caller tree exceeds this many bytes are '
+        'routed through the indirect dispatch table. Set to 0 to disable.',
   );
 
   /// Accepted and ignored on `release` and `patch`. `--no-confirm` was a
@@ -260,12 +264,12 @@ symbolize" command with the right program symbol file is required to obtain a hu
   /// threshold.
   static const minLinkPercentage = ArgumentDescriber(
     name: 'min-link-percentage',
-    defaultValue: '0',
+    defaultValue: '20',
     description:
         '''
-The minimum link percentage ($minLinkPercentageMin-$minLinkPercentageMax) required in order to generate a patch (Apple platforms only).
+The minimum link percentage ($minLinkPercentageMin-$minLinkPercentageMax) required in order to generate a patch (iOS, iOS framework, and macOS arm64 on releases from Flutter 3.50.2).
 
-Patches with a lower link percentage than what is provided here will fail.
+Patches with a lower link percentage than what is provided here will fail. Pass 0 to accept any link percentage.
 ''',
   );
 }

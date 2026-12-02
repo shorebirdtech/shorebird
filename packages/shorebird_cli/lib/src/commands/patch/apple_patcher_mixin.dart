@@ -32,46 +32,100 @@ import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
 /// macOS) the local Podfile.lock state used to detect native diffs that
 /// `package:archive` can't reliably catch in a nondeterministic Xcode build.
 mixin ApplePatcherMixin on Patcher {
-  /// The name of the file that gen_snapshot writes split debug info to. The
-  /// filename is iOS-flavored historically; we keep it for both iOS and macOS
-  /// so existing release artifacts remain referenceable.
+  /// The name of the file that gen_snapshot writes an iOS patch's split debug
+  /// info to: the name `flutter build ipa` gives the release's.
   static const splitDebugInfoFileName = 'app.ios-arm64.symbols';
 
   /// Resolves the absolute path inside [directory] where gen_snapshot should
-  /// write the split debug info file.
-  static String saveDebuggingInfoPath(String directory) =>
-      p.join(p.absolute(directory), splitDebugInfoFileName);
+  /// write the split debug info file named [fileName].
+  static String saveDebuggingInfoPath(
+    String directory, {
+    String fileName = splitDebugInfoFileName,
+  }) => p.join(p.absolute(directory), fileName);
 
   /// The additional gen_snapshot arguments to pass when building the patch
-  /// with `--split-debug-info`.
-  static List<String> splitDebugInfoArgs(String? splitDebugInfoPath) =>
-      splitDebugInfoPath != null
+  /// with `--split-debug-info`, writing the debug info to [fileName] in
+  /// [splitDebugInfoPath].
+  static List<String> splitDebugInfoArgs(
+    String? splitDebugInfoPath, {
+    String fileName = splitDebugInfoFileName,
+  }) => splitDebugInfoPath != null
       ? [
           '--dwarf-stack-traces',
           '--resolve-dwarf-paths',
-          '--save-debugging-info=${saveDebuggingInfoPath(splitDebugInfoPath)}',
+          '--save-debugging-info=${saveDebuggingInfoPath(
+            splitDebugInfoPath,
+            fileName: fileName,
+          )}',
         ]
       : <String>[];
+
+  /// The name of the file holding the facts TFA inferred for a release, in
+  /// its supplement. Flutter writes it on iOS and macOS release builds.
+  static const tfaFactsFileName = 'App.tfa_facts.json';
+
+  /// Copies the release's TFA facts from [releaseSupplementDirectory] to
+  /// `build/<platformSubdir>/shorebird_release/` and returns that directory
+  /// for the patch build, or null when the release has none (no supplement,
+  /// or a Flutter that didn't write them).
+  ///
+  /// Flutter's kernel compile reads them so that TFA widens back what the
+  /// patch narrowed: drop the last `foo(null)` and `foo` would otherwise take
+  /// an unboxed int, changing every unchanged caller so it no longer links.
+  ///
+  /// The path Flutter gets is part of its build cache key, so it must be the
+  /// same on every patch build: the supplement itself is extracted to a new
+  /// temp directory each run, which would start a new cache each time.
+  String? stageReleaseTfaFacts({required String platformSubdir}) {
+    final staged = Directory(
+      p.join(projectRoot.path, 'build', platformSubdir, 'shorebird_release'),
+    );
+    if (staged.existsSync()) staged.deleteSync(recursive: true);
+    final supplement = releaseSupplementDirectory;
+    if (supplement == null) return null;
+    final facts = File(p.join(supplement.path, tfaFactsFileName));
+    if (!facts.existsSync()) return null;
+    staged.createSync(recursive: true);
+    facts.copySync(p.join(staged.path, tfaFactsFileName));
+    return staged.path;
+  }
 
   /// Where the patch build's kernel file is copied so that it can be used to
   /// link the patch.
   String get appDillCopyPath =>
       p.join(shorebirdEnv.buildDirectory.path, 'app.dill');
 
-  /// The gen_snapshot arguments for `--split-debug-info` and obfuscation,
-  /// shared by the ELF snapshot build and the linker.
-  List<String> get appleGenSnapshotArgs => [
-    ...splitDebugInfoArgs(splitDebugInfoPath),
+  /// The gen_snapshot arguments for `--split-debug-info`, obfuscation and
+  /// stripping, shared by the ELF snapshot build and the linker.
+  List<String> get appleGenSnapshotArgs => appleGenSnapshotArgsFor();
+
+  /// [appleGenSnapshotArgs] for a build that writes its split debug info to
+  /// [splitDebugInfoFileName] (macOS names one file per architecture).
+  List<String> appleGenSnapshotArgsFor({
+    String splitDebugInfoFileName = splitDebugInfoFileName,
+  }) => [
+    ...splitDebugInfoArgs(splitDebugInfoPath, fileName: splitDebugInfoFileName),
     ...obfuscationGenSnapshotArgs,
+    // Strip the ELF symbol table and DWARF from the patch snapshot, as
+    // Flutter's own builds do. Nothing on the device reads them (the engine
+    // loads the snapshot through .dynsym), the release's diff base has none,
+    // so without this every patch carries them: about 12% of the app's Dart
+    // binary (3.7 MB for Flutter Gallery) even for a one-line change.
+    // Symbols for --split-debug-info are saved by --save-debugging-info
+    // above, and obfuscated patches don't leak the names they hide.
+    '--strip',
   ];
 
   /// Builds an ELF AOT snapshot of [appDillPath] at [outFilePath] with
   /// [genSnapshotArtifact], creating the split debug info directory first if
-  /// one was requested.
+  /// one was requested. A build that runs gen_snapshot once per architecture
+  /// (macOS) gives each run its own [splitDebugInfoFileName], so one run
+  /// doesn't overwrite another's symbols.
   Future<void> buildAppleElfAotSnapshot({
     required String appDillPath,
     required String outFilePath,
     required ShorebirdArtifact genSnapshotArtifact,
+    String splitDebugInfoFileName = ApplePatcherMixin.splitDebugInfoFileName,
   }) async {
     if (splitDebugInfoPath != null) {
       Directory(splitDebugInfoPath!).createSync(recursive: true);
@@ -80,7 +134,9 @@ mixin ApplePatcherMixin on Patcher {
       appDillPath: appDillPath,
       outFilePath: outFilePath,
       genSnapshotArtifact: genSnapshotArtifact,
-      additionalArgs: appleGenSnapshotArgs,
+      additionalArgs: appleGenSnapshotArgsFor(
+        splitDebugInfoFileName: splitDebugInfoFileName,
+      ),
     );
   }
 
@@ -92,6 +148,11 @@ mixin ApplePatcherMixin on Patcher {
     validators: applePlatformValidators,
     supportedOperatingSystems: {NativePlatform.macOS},
   );
+
+  @override
+  Map<Arch, String> get debugInfoFileNames => const {
+    Arch.arm64: splitDebugInfoFileName,
+  };
 
   @override
   Future<CreatePatchMetadata> updatedCreatePatchMetadata(
@@ -110,8 +171,8 @@ mixin ApplePatcherMixin on Patcher {
   Json? get linkMetadata => null;
 }
 
-/// Links an iOS patch against its release and packages it, shared by the iOS
-/// and iOS framework patchers.
+/// Links a patch against its release: an iOS patch (shared by the iOS and iOS
+/// framework patchers, which also package it here), or a macOS arm64 one.
 mixin AppleLinkerPatcherMixin on Patcher, ApplePatcherMixin {
   /// Where the patch's ELF AOT snapshot is written.
   String get aotOutputPath =>
@@ -135,6 +196,55 @@ mixin AppleLinkerPatcherMixin on Patcher, ApplePatcherMixin {
   @override
   Json? get linkMetadata => lastBuildLinkMetadata;
 
+  /// Links the patch snapshot [aotFile] against [releaseArtifactFile] (the
+  /// release's `App.framework/App`) into [vmcodeFile], and records the link
+  /// percentage and metadata for the patch.
+  ///
+  /// The link supplement files from [releaseSupplementDir] (the release's)
+  /// and [patchSupplementDir] (this build's) are copied next to the
+  /// snapshots first, where `aot_tools` reads them. [analyzeSnapshotArtifact]
+  /// and [genSnapshotArtifact] are the tools for the snapshots' target.
+  Future<void> linkPatch({
+    required File releaseArtifactFile,
+    required Directory releaseSupplementDir,
+    required Directory patchSupplementDir,
+    required File aotFile,
+    required File vmcodeFile,
+    required List<String> genSnapshotArgs,
+    ShorebirdArtifact analyzeSnapshotArtifact =
+        ShorebirdArtifact.analyzeSnapshotIos,
+    ShorebirdArtifact genSnapshotArtifact = ShorebirdArtifact.genSnapshotIos,
+  }) async {
+    apple.copySupplementFilesToSnapshotDirs(
+      releaseSupplementDir: releaseSupplementDir,
+      releaseSnapshotDir: releaseArtifactFile.parent,
+      patchSupplementDir: patchSupplementDir,
+      patchSnapshotDir: aotFile.parent,
+      patchSnapshotBaseName: p.basenameWithoutExtension(aotFile.path),
+    );
+
+    final result = await apple.runLinker(
+      kernelFile: File(appDillCopyPath),
+      releaseArtifact: releaseArtifactFile,
+      splitDebugInfoArgs: genSnapshotArgs,
+      aotOutputFile: aotFile,
+      vmCodeFile: vmcodeFile,
+      ddMaxBytes: ddMaxBytes,
+      obfuscationMapPath: obfuscationMapPath,
+      analyzeSnapshotArtifact: analyzeSnapshotArtifact,
+      genSnapshotArtifact: genSnapshotArtifact,
+    );
+    final linkPercentage = result.linkPercentage;
+    final exitCode = result.exitCode;
+    if (exitCode != ExitCode.success.code) throw ProcessExit(exitCode);
+    if (linkPercentage != null &&
+        linkPercentage < Patcher.linkPercentageWarningThreshold) {
+      logger.warn(Patcher.lowLinkPercentageWarning(linkPercentage));
+    }
+    lastBuildLinkPercentage = linkPercentage;
+    lastBuildLinkMetadata = result.linkMetadata;
+  }
+
   /// Links the patch against [releaseArtifactFile] (the release's
   /// `App.framework/App`), diffs it against the release when supported, and
   /// returns the signed arm64 patch bundle.
@@ -145,30 +255,14 @@ mixin AppleLinkerPatcherMixin on Patcher, ApplePatcherMixin {
   }) async {
     final useLinker = AotTools.usesLinker(shorebirdEnv.flutterRevision);
     if (useLinker) {
-      apple.copySupplementFilesToSnapshotDirs(
+      await linkPatch(
+        releaseArtifactFile: releaseArtifactFile,
         releaseSupplementDir: releaseSupplementDir,
-        releaseSnapshotDir: releaseArtifactFile.parent,
         patchSupplementDir: shorebirdEnv.iosSupplementDirectory,
-        patchSnapshotDir: shorebirdEnv.buildDirectory,
+        aotFile: File(aotOutputPath),
+        vmcodeFile: File(vmcodeOutputPath),
+        genSnapshotArgs: appleGenSnapshotArgs,
       );
-
-      final result = await apple.runLinker(
-        kernelFile: File(appDillCopyPath),
-        releaseArtifact: releaseArtifactFile,
-        splitDebugInfoArgs: appleGenSnapshotArgs,
-        aotOutputFile: File(aotOutputPath),
-        vmCodeFile: File(vmcodeOutputPath),
-        ddMaxBytes: ddMaxBytes,
-      );
-      final linkPercentage = result.linkPercentage;
-      final exitCode = result.exitCode;
-      if (exitCode != ExitCode.success.code) throw ProcessExit(exitCode);
-      if (linkPercentage != null &&
-          linkPercentage < Patcher.linkPercentageWarningThreshold) {
-        logger.warn(Patcher.lowLinkPercentageWarning(linkPercentage));
-      }
-      lastBuildLinkPercentage = linkPercentage;
-      lastBuildLinkMetadata = result.linkMetadata;
     }
 
     final patchBuildFile = File(useLinker ? vmcodeOutputPath : aotOutputPath);
@@ -247,10 +341,10 @@ mixin ApplePodfileLockPatcherMixin on Patcher, ApplePatcherMixin {
     required File releaseArchive,
     required File patchArchive,
   }) async {
-    // Check for diffs without warning about native changes, as Xcode builds
-    // can be nondeterministic. So we still have some hope of alerting users of
-    // unpatchable native changes, we compare the Podfile.lock hash between the
-    // patch and the release.
+    final podfileLockChanged =
+        releaseArtifact.podfileLockHash != null &&
+        localPodfileLockHash != releaseArtifact.podfileLockHash;
+
     final diffStatus = await patchDiffChecker
         .confirmUnpatchableDiffsIfNecessary(
           localArchive: patchArchive,
@@ -258,28 +352,25 @@ mixin ApplePodfileLockPatcherMixin on Patcher, ApplePatcherMixin {
           archiveDiffer: const AppleArchiveDiffer(),
           allowAssetChanges: allowAssetDiffs,
           allowNativeChanges: allowNativeDiffs,
-          confirmNativeChanges: false,
+          warnOnlyOnLayoutNoise: !podfileLockChanged,
         );
 
-    if (!diffStatus.hasNativeChanges) return diffStatus;
+    if (!diffStatus.hasNativeChanges) {
+      if (podfileLockChanged) {
+        logger.info(
+          'Your $podfileLockRelativePath changed from the release, but all '
+          'compiled native binaries are identical.',
+        );
+      }
+      return diffStatus;
+    }
 
-    if (releaseArtifact.podfileLockHash != null &&
-        localPodfileLockHash != releaseArtifact.podfileLockHash) {
+    if (podfileLockChanged) {
       logger.warn(
         '''
 Your $podfileLockRelativePath is different from the one used to build the release.
 This may indicate that the patch contains native changes, which cannot be applied with a patch. Proceeding may result in unexpected behavior or crashes.''',
       );
-
-      if (!allowNativeDiffs) {
-        if (!shorebirdEnv.canAcceptUserInput) {
-          throw UnpatchableChangeException();
-        }
-
-        if (!logger.confirm('Continue anyway?', hint: allowNativeDiffsHint)) {
-          throw UserCancelledException();
-        }
-      }
     }
 
     return diffStatus;

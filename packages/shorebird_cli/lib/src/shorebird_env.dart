@@ -196,6 +196,16 @@ class ShorebirdEnv {
     );
   }
 
+  /// A bare, treeless clone of the Flutter fork that answers version and ref
+  /// lookups when no Flutter checkout is installed. It sits beside the
+  /// Flutter cache rather than in it, so pruning never takes it for a
+  /// revision.
+  Directory get flutterRefsDirectory {
+    return Directory(
+      p.join(shorebirdRoot.path, 'bin', 'cache', 'flutter-refs'),
+    );
+  }
+
   /// The Shorebird-vended Flutter binary.
   File get flutterBinaryFile {
     final flutter = platform.isWindows ? 'flutter.bat' : 'flutter';
@@ -241,6 +251,11 @@ class ShorebirdEnv {
   // TODO(eseidel): Make this not iOS specific.
   Directory get iosSupplementDirectory =>
       Directory(p.join(buildDirectory.path, 'ios', 'shorebird'));
+
+  /// Where `flutter build macos` writes the arm64 snapshot's link supplement
+  /// files, on Flutter versions that link macOS arm64 patches.
+  Directory get macosSupplementDirectory =>
+      Directory(p.join(buildDirectory.path, 'macos', 'shorebird'));
 
   /// The `shorebird.yaml` file for this project.
   File getShorebirdYamlFile({required Directory cwd}) {

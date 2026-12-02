@@ -1,6 +1,7 @@
 // cspell:words endtemplate pubspec sideloadable bryanoltman archs sideload
 // cspell:words xcarchive codesigned xcframework
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:collection/collection.dart';
@@ -14,17 +15,22 @@ import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/api_error_exit.dart';
 import 'package:shorebird_cli/src/archive/directory_archive.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
+import 'package:shorebird_cli/src/asset_patching/asset_patch_planner.dart';
 import 'package:shorebird_cli/src/auth/auth.dart';
 import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/deployment_track.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/extensions/directory.dart';
+import 'package:shorebird_cli/src/formatters/formatters.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/rollout_percentage.dart';
+import 'package:shorebird_cli/src/rollout_schedule.dart';
 import 'package:shorebird_cli/src/server_notices.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
 import 'package:shorebird_cli/src/shorebird_web_console.dart';
+import 'package:shorebird_cli/src/symbols/symbol_extractor.dart';
 import 'package:shorebird_cli/src/third_party/flutter_tools/lib/flutter_tools.dart';
 import 'package:shorebird_cli/src/version.dart';
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
@@ -72,6 +78,27 @@ class ReleaseArtifactUpload extends Equatable {
     podfileLockHash,
   ];
 }
+
+/// The server's error code when a request without `platforms` would act on
+/// platforms under one patch number that are in different states.
+const patchPlatformsDifferCode = 'patch_platforms_differ';
+
+/// The server's error code when a patch's changed asset bytes exceed the limit.
+const patchAssetLimitExceededCode = 'patch_asset_limit_exceeded';
+
+/// Hint shown when changed Flutter assets exceed the per-patch byte cap.
+const assetLimitExceededHint =
+    'Pass --no-assets to publish code changes without assets, or email '
+    'contact@shorebird.dev to request a higher limit.';
+
+/// Formats the error message when changed assets exceed the per-patch byte cap.
+String formatAssetLimitExceededMessage({
+  required int totalBytes,
+  required int maxBytes,
+}) =>
+    'Changed Flutter assets are $totalBytes bytes '
+    '(${formatBytes(totalBytes)}), which exceeds the $maxBytes bytes '
+    '(${formatBytes(maxBytes)}) per-patch limit.';
 
 /// {@template patch_artifact_bundle}
 /// Metadata about a patch artifact that we are about to upload.
@@ -200,6 +227,46 @@ class CodePushClientWrapper {
     return _withProgress('Fetching plan', codePushClient.getPlanLevel);
   }
 
+  /// Fetches the plan the current user's own account is on, with its
+  /// overage settings.
+  Future<Plan> getPlan() {
+    return _withProgress('Fetching plan', codePushClient.getPlan);
+  }
+
+  /// Changes the overage settings on the billing account the current user
+  /// owns. A null argument leaves that setting unchanged.
+  Future<void> updateOverageSettings({
+    bool? patchOverageEnabled,
+    bool? appOverageEnabled,
+    int? overageSpendCapCents,
+    bool removeOverageSpendCap = false,
+  }) {
+    return _withProgress(
+      'Updating billing settings',
+      () => codePushClient.updateOverageSettings(
+        patchOverageEnabled: patchOverageEnabled,
+        appOverageEnabled: appOverageEnabled,
+        overageSpendCapCents: overageSpendCapCents,
+        removeOverageSpendCap: removeOverageSpendCap,
+      ),
+    );
+  }
+
+  /// Creates a Stripe billing portal session for the current user and returns
+  /// its URL.
+  Future<Uri> createBillingPortalSession({
+    required Uri returnUrl,
+    bool paymentMethodUpdate = false,
+  }) {
+    return _withProgress(
+      'Creating billing portal session',
+      () => codePushClient.createBillingPortalSession(
+        returnUrl: returnUrl,
+        paymentMethodUpdate: paymentMethodUpdate,
+      ),
+    );
+  }
+
   /// Sets the current user's display name to [displayName].
   Future<void> updateCurrentUser({required String displayName}) {
     return _withProgress(
@@ -254,6 +321,75 @@ class CodePushClientWrapper {
     );
   }
 
+  /// Fetches the enterprises the user belongs to, with their role in each.
+  Future<List<EnterpriseMembership>> getEnterprises() {
+    return _withProgress('Fetching enterprises', codePushClient.getEnterprises);
+  }
+
+  /// Fetches enterprise [enterpriseId].
+  Future<Enterprise> getEnterprise({required int enterpriseId}) {
+    return _withProgress(
+      'Fetching enterprise',
+      () => codePushClient.getEnterprise(enterpriseId: enterpriseId),
+    );
+  }
+
+  /// Fetches every organization in enterprise [enterpriseId].
+  Future<List<EnterpriseTeam>> getEnterpriseOrganizations({
+    required int enterpriseId,
+  }) {
+    return _withProgress(
+      'Fetching organizations',
+      () => codePushClient.getEnterpriseOrganizations(
+        enterpriseId: enterpriseId,
+      ),
+    );
+  }
+
+  /// Fetches every app in enterprise [enterpriseId].
+  Future<List<EnterpriseApp>> getEnterpriseApps({required int enterpriseId}) {
+    return _withProgress(
+      'Fetching apps',
+      () => codePushClient.getEnterpriseApps(enterpriseId: enterpriseId),
+    );
+  }
+
+  /// Fetches enterprise [enterpriseId]'s directory.
+  Future<List<EnterpriseMember>> getEnterpriseMembers({
+    required int enterpriseId,
+  }) {
+    return _withProgress(
+      'Fetching members',
+      () => codePushClient.getEnterpriseMembers(enterpriseId: enterpriseId),
+    );
+  }
+
+  /// Fetches enterprise [enterpriseId]'s guests.
+  Future<List<EnterpriseGuest>> getEnterpriseGuests({
+    required int enterpriseId,
+  }) {
+    return _withProgress(
+      'Fetching guests',
+      () => codePushClient.getEnterpriseGuests(enterpriseId: enterpriseId),
+    );
+  }
+
+  /// Sets member [userId]'s role in enterprise [enterpriseId] to [role].
+  Future<void> setEnterpriseMemberRole({
+    required int enterpriseId,
+    required int userId,
+    required EnterpriseRole role,
+  }) {
+    return _withProgress(
+      'Changing role',
+      () => codePushClient.setEnterpriseMemberRole(
+        enterpriseId: enterpriseId,
+        userId: userId,
+        role: role,
+      ),
+    );
+  }
+
   /// Fetches the members of organization [organizationId].
   Future<List<OrganizationUser>> getOrganizationUsers({
     required int organizationId,
@@ -265,7 +401,7 @@ class CodePushClientWrapper {
   }
 
   /// Fetches the pending invitations to organization [organizationId], or
-  /// null if the user's role can't see them (the `auditor` role can't).
+  /// null if the user's role can't see them.
   Future<List<InvitationSummary>?> maybeGetOrganizationInvitations({
     required int organizationId,
   }) async {
@@ -370,6 +506,67 @@ class CodePushClientWrapper {
         appId: appId,
         actorId: actorId,
         operation: operation,
+      ),
+    );
+  }
+
+  /// Fetches the service accounts of every organization in enterprise
+  /// [enterpriseId].
+  Future<List<EnterpriseServiceAccount>> getEnterpriseServiceAccounts({
+    required int enterpriseId,
+  }) {
+    return _withProgress(
+      'Fetching service accounts',
+      () => codePushClient.getEnterpriseServiceAccounts(
+        enterpriseId: enterpriseId,
+      ),
+    );
+  }
+
+  /// [CodePushClient.getEnterpriseAuditLogs] for the arguments.
+  Future<GetOrganizationAuditLogsResponse> getEnterpriseAuditLogs({
+    required int enterpriseId,
+    int? perPage,
+    String? cursor,
+    AuditLogOrder? order,
+    DateTime? startDate,
+    DateTime? endDate,
+    String? appId,
+    int? actorId,
+    String? operation,
+  }) {
+    return _withProgress(
+      'Fetching audit log',
+      () => codePushClient.getEnterpriseAuditLogs(
+        enterpriseId: enterpriseId,
+        perPage: perPage,
+        cursor: cursor,
+        order: order,
+        startDate: startDate,
+        endDate: endDate,
+        appId: appId,
+        actorId: actorId,
+        operation: operation,
+      ),
+    );
+  }
+
+  /// Fetches enterprise [enterpriseId]'s plan and its installs this period.
+  Future<EnterpriseBilling> getEnterpriseBilling({required int enterpriseId}) {
+    return _withProgress(
+      'Fetching usage',
+      () => codePushClient.getEnterpriseBilling(enterpriseId: enterpriseId),
+    );
+  }
+
+  /// Fetches each organization on enterprise [enterpriseId]'s plan with its
+  /// installs this period.
+  Future<List<EnterpriseBillingOrganization>>
+  getEnterpriseBillingOrganizations({required int enterpriseId}) {
+    return _withProgress(
+      'Fetching usage by organization',
+      () => codePushClient.getEnterpriseBillingOrganizations(
+        enterpriseId: enterpriseId,
       ),
     );
   }
@@ -594,9 +791,13 @@ class CodePushClientWrapper {
     );
   }
 
-  /// Fetches the apps for the current user.
-  Future<List<AppMetadata>> getApps() {
-    return _withProgress('Fetching apps', codePushClient.getApps);
+  /// Fetches the apps for the current user, including archived ones when
+  /// [includeArchived] is set.
+  Future<List<AppMetadata>> getApps({bool includeArchived = false}) {
+    return _withProgress(
+      'Fetching apps',
+      () => codePushClient.getApps(includeArchived: includeArchived),
+    );
   }
 
   /// Returns [AppMetadata] for the provided [appId].
@@ -693,6 +894,22 @@ class CodePushClientWrapper {
     return _withProgress(
       'Renaming app',
       () => codePushClient.updateApp(appId: appId, displayName: displayName),
+    );
+  }
+
+  /// Archives the app with the provided [appId].
+  Future<void> archiveApp({required String appId}) {
+    return _withProgress(
+      'Archiving app',
+      () => codePushClient.archiveApp(appId: appId),
+    );
+  }
+
+  /// Unarchives the app with the provided [appId].
+  Future<void> unarchiveApp({required String appId}) {
+    return _withProgress(
+      'Unarchiving app',
+      () => codePushClient.unarchiveApp(appId: appId),
     );
   }
 
@@ -1060,6 +1277,7 @@ Looked in:
   Future<List<ReleaseArtifactUpload>> prepareWindowsReleaseArtifacts({
     required Directory releaseDirectory,
     required Directory stagingDirectory,
+    String arch = primaryWindowsReleaseArtifactArch,
   }) async {
     final progress = logger.progress('Preparing artifacts');
     final zippedRelease = await releaseDirectory.zipInto(stagingDirectory);
@@ -1068,7 +1286,7 @@ Looked in:
       ReleaseArtifactUpload(
         file: zippedRelease,
         name: 'Windows release (exe)',
-        arch: primaryWindowsReleaseArtifactArch,
+        arch: arch,
         platform: ReleasePlatform.windows,
         canSideload: true,
       ),
@@ -1220,7 +1438,10 @@ to the architectures your project actually builds.''',
         podfileLockHash: artifact.podfileLockHash,
         signing: signing,
       );
-    } on CodePushConflictException catch (_) {
+    } on CodePushConflictException catch (error) {
+      if (error.code == conflictingSigningErrorCode) {
+        _handleErrorAndExit(error, progress: progress, message: error.message);
+      }
       // Newlines are due to how logger.info interacts with logger.progress.
       logger.info('''
 
@@ -1233,6 +1454,14 @@ $name artifact already exists, continuing...''');
       );
     }
   }
+
+  /// The server's error code for an artifact whose signing differs from what
+  /// the release, already active on its platform, was signed with (such as
+  /// a second Windows architecture built with another key). Unlike other
+  /// conflicts nothing was stored, so the upload fails.
+  @visibleForTesting
+  static const conflictingSigningErrorCode =
+      'release_artifacts_create_conflicting_signing';
 
   /// Copies the .xcarchive at [xcarchivePath] into a temporary directory with
   /// all its .dylib files removed, to reduce the size of the uploaded
@@ -1389,12 +1618,105 @@ $name artifact already exists, continuing...''');
     );
   }
 
-  /// Creates a patch for the given [appId], [releaseId], and [metadata].
+  /// Uploads one architecture's [format] symbol file for [releaseId].
+  Future<void> createReleaseSymbols({
+    required String appId,
+    required int releaseId,
+    required ReleasePlatform platform,
+    required String arch,
+    required SymbolsFormat format,
+    required File symbols,
+  }) => _uploadSymbols(
+    description: 'release $releaseId',
+    arch: arch,
+    format: format,
+    symbols: symbols,
+    upload: (compressed) => codePushClient.createReleaseSymbols(
+      appId: appId,
+      releaseId: releaseId,
+      platform: platform,
+      arch: arch,
+      format: format,
+      compression: SymbolsCompression.gzip,
+      symbolsPath: compressed.path,
+    ),
+  );
+
+  /// Uploads one architecture's [format] symbol file for [patchId].
+  Future<void> createPatchSymbols({
+    required String appId,
+    required int patchId,
+    required ReleasePlatform platform,
+    required String arch,
+    required SymbolsFormat format,
+    required File symbols,
+  }) => _uploadSymbols(
+    description: 'patch $patchId',
+    arch: arch,
+    format: format,
+    symbols: symbols,
+    upload: (compressed) => codePushClient.createPatchSymbols(
+      appId: appId,
+      patchId: patchId,
+      platform: platform,
+      arch: arch,
+      format: format,
+      compression: SymbolsCompression.gzip,
+      symbolsPath: compressed.path,
+    ),
+  );
+
+  /// Gzips [symbols] and hands the compressed copy to [upload].
+  ///
+  /// A failure is logged and swallowed. Symbols only put names on a crash
+  /// report that arrives days later, and the server checks both the plan and
+  /// the app's crash reporting opt-in when opening the upload session, so
+  /// neither a refusal nor a lost connection should fail a release or a patch
+  /// whose own artifacts are already up. Symbolication reads a build with no
+  /// symbols as offsets.
+  Future<void> _uploadSymbols({
+    required String description,
+    required String arch,
+    required SymbolsFormat format,
+    required File symbols,
+    required Future<void> Function(File compressed) upload,
+  }) async {
+    final progress = logger.progress(
+      'Uploading $arch ${format.value} for $description',
+    );
+    final workingDirectory = Directory.systemTemp.createTempSync();
+    try {
+      await upload(
+        symbolExtractor.compress(
+          source: symbols,
+          destination: File(
+            p.join(workingDirectory.path, p.basename(symbols.path)),
+          ),
+        ),
+      );
+      progress.complete();
+    } on Exception catch (error) {
+      // A completed progress, not a failed one: nothing the developer asked
+      // for has failed.
+      progress.complete('Skipped $arch ${format.value} for $description');
+      logger.detail('Failed to upload ${symbols.path}: $error');
+    } finally {
+      workingDirectory.deleteTemporarySync();
+    }
+  }
+
+  /// Creates [platform]'s patch for the given [appId], [releaseId], and
+  /// [metadata], linked by [linkKey] and recording the commit [gitSha] when
+  /// given.
   @visibleForTesting
   Future<CreatePatchResponse> createPatch({
     required String appId,
     required int releaseId,
     required Json metadata,
+    ReleasePlatform? platform,
+    String? linkKey,
+    String? gitSha,
+    bool? gitDirty,
   }) {
     return _withProgress(
       'Creating patch',
@@ -1402,6 +1724,10 @@ $name artifact already exists, continuing...''');
         appId: appId,
         releaseId: releaseId,
         metadata: metadata,
+        platform: platform,
+        linkKey: linkKey,
+        gitSha: gitSha,
+        gitDirty: gitDirty,
       ),
     );
   }
@@ -1434,18 +1760,91 @@ $name artifact already exists, continuing...''');
     createArtifactProgress.complete();
   }
 
-  /// Promotes a patch to a specific [channel].
+  /// Promotes a patch to a specific [channel], starting a rollout there at
+  /// [rolloutPercentage], on the timed schedule [rolloutSchedule], or to
+  /// every device on it when both are null.
+  ///
+  /// [platforms] limits the promotion to those platforms' patches under the
+  /// patch's number; without it the server promotes every platform's.
   Future<void> promotePatch({
     required String appId,
     required int patchId,
     required Channel channel,
+    double? rolloutPercentage,
+    RolloutSchedule? rolloutSchedule,
+    List<ReleasePlatform>? platforms,
   }) {
+    final share = switch ((rolloutPercentage, rolloutSchedule)) {
+      (final double percentage, _) =>
+        ' (${formatRolloutPercentage(percentage)})',
+      (_, final RolloutSchedule schedule) =>
+        ' (${formatRolloutPercentage(schedule.initialPercentage)}, '
+            'rising on a schedule)',
+      _ => '',
+    };
     return _withProgress(
-      'Promoting patch to ${channel.name}',
+      'Promoting patch to ${channel.name}$share',
       () => codePushClient.promotePatch(
         appId: appId,
         patchId: patchId,
         channelId: channel.id,
+        rolloutPercentage: rolloutPercentage,
+        rolloutSteps: rolloutSchedule?.steps,
+        rolloutPauseWeekends: rolloutSchedule?.pauseWeekends,
+        rolloutTimezone: rolloutSchedule?.timezone,
+        platforms: platforms,
+      ),
+    );
+  }
+
+  /// Raises the rollout of the patch identified by [patchId] under
+  /// [releaseId] to [rolloutPercentage] of the devices on its track, or puts
+  /// it on the timed schedule [rolloutSchedule]. Exactly one of the two says
+  /// what the rollout becomes.
+  ///
+  /// [patchNumber] is used purely for the human-readable progress message.
+  ///
+  /// [platforms] limits the change to those platforms' patches under the
+  /// patch's number; without it the server changes every platform's. The
+  /// server updates them together or not at all.
+  Future<void> setPatchRollout({
+    required String appId,
+    required int releaseId,
+    required int patchId,
+    required int patchNumber,
+    double? rolloutPercentage,
+    RolloutSchedule? rolloutSchedule,
+    List<ReleasePlatform>? platforms,
+  }) {
+    final (target, request) = switch ((rolloutPercentage, rolloutSchedule)) {
+      (final double percentage, null) => (
+        'to ${formatRolloutPercentage(percentage)}',
+        SetPatchRolloutPercentageRequest(
+          rolloutPercentage: percentage,
+          platforms: platforms,
+        ),
+      ),
+      (null, final RolloutSchedule schedule) => (
+        'on a schedule from '
+            '${formatRolloutPercentage(schedule.initialPercentage)}',
+        SetPatchRolloutScheduleRequest(
+          rolloutSteps: schedule.steps,
+          rolloutPauseWeekends: schedule.pauseWeekends,
+          rolloutTimezone: schedule.timezone,
+          platforms: platforms,
+        ),
+      ),
+      _ => throw ArgumentError(
+        'Pass exactly one of rolloutPercentage and rolloutSchedule.',
+      ),
+    };
+    return _withProgress(
+      'Rolling out patch $patchNumber $target',
+      () => codePushClient.setPatchRollout(
+        appId: appId,
+        releaseId: releaseId,
+        patchId: patchId,
+        request: request,
       ),
     );
   }
@@ -1456,11 +1855,15 @@ $name artifact already exists, continuing...''');
   ///
   /// [patchNumber] is used purely for the human-readable progress message;
   /// pass it through when the caller already has it on hand.
+  ///
+  /// [platforms] limits the change to those platforms' patches under the
+  /// patch's number; without it the server changes every platform's.
   Future<bool> rollbackPatch({
     required String appId,
     required int releaseId,
     required int patchId,
     int? patchNumber,
+    List<ReleasePlatform>? platforms,
   }) async {
     final label = patchNumber != null ? 'patch $patchNumber' : 'patch';
     final progress = logger.progress('Rolling back $label');
@@ -1469,6 +1872,7 @@ $name artifact already exists, continuing...''');
         appId: appId,
         releaseId: releaseId,
         patchId: patchId,
+        platforms: platforms,
       );
       // A completed spinner would claim the rollback happened, so say so when
       // the server reported there was nothing to change.
@@ -1489,11 +1893,15 @@ $name artifact already exists, continuing...''');
   ///
   /// [patchNumber] is used purely for the human-readable progress message;
   /// pass it through when the caller already has it on hand.
+  ///
+  /// [platforms] limits the change to those platforms' patches under the
+  /// patch's number; without it the server changes every platform's.
   Future<bool> rollforwardPatch({
     required String appId,
     required int releaseId,
     required int patchId,
     int? patchNumber,
+    List<ReleasePlatform>? platforms,
   }) async {
     final label = patchNumber != null ? 'patch $patchNumber' : 'patch';
     final progress = logger.progress('Rolling forward $label');
@@ -1502,6 +1910,7 @@ $name artifact already exists, continuing...''');
         appId: appId,
         releaseId: releaseId,
         patchId: patchId,
+        platforms: platforms,
       );
       // A completed spinner would claim the rollforward happened, so say so
       // when the server reported there was nothing to change.
@@ -1514,9 +1923,108 @@ $name artifact already exists, continuing...''');
     }
   }
 
+  /// Uploads changed asset blobs for [patchId] and commits the asset manifest.
+  ///
+  /// Must run before [promotePatch] so devices on the target track never see
+  /// code without its assets and protected tracks do not reject the commit.
+  @visibleForTesting
+  Future<void> uploadAndCommitPatchAssets({
+    required String appId,
+    required int patchId,
+    required AssetPatchPlan assetPlan,
+    Future<String?> Function(String hash)? signManifestHash,
+  }) async {
+    final progress = logger.progress('Uploading patch assets');
+    final tempDir = Directory.systemTemp.createTempSync();
+    try {
+      final uploads = await codePushClient.createPatchAssetUploads(
+        appId: appId,
+        patchId: patchId,
+        blobs: [
+          for (final blob in assetPlan.blobs)
+            PatchAssetBlobUploadRequest(hash: blob.sha256, size: blob.size),
+        ],
+      );
+      final blobsByHash = {
+        for (final blob in assetPlan.blobs) blob.sha256: blob,
+      };
+      for (final upload in uploads.uploads) {
+        final blob = blobsByHash[upload.hash];
+        if (blob == null) continue;
+        final file = File(p.join(tempDir.path, blob.sha256))
+          ..writeAsBytesSync(blob.bytes);
+        await codePushClient.uploadPatchAssetBlob(
+          upload: upload,
+          path: file.path,
+        );
+      }
+      final assets = {
+        for (final MapEntry(:key, :value) in assetPlan.entries.entries)
+          key: PatchAssetManifestEntry(
+            hash: value.sha256,
+            size: value.size,
+            encoding: 'whole',
+          ),
+      };
+      final hashSignature = signManifestHash == null
+          ? null
+          : await signManifestHash(_canonicalAssetManifestHash(assets));
+      await codePushClient.commitPatchAssets(
+        appId: appId,
+        patchId: patchId,
+        assets: assets,
+        hashSignature: hashSignature,
+      );
+      progress.complete();
+    } on CodePushException catch (error) {
+      if (error.statusCode == HttpStatus.requestEntityTooLarge ||
+          error.code == patchAssetLimitExceededCode) {
+        progress.fail(
+          formatAssetLimitExceededMessage(
+            totalBytes: assetPlan.totalBytes,
+            maxBytes: assetPlan.maxBytes,
+          ),
+        );
+        logger.info(assetLimitExceededHint);
+        if (error.code case final apiCode?) logger.info('Error code: $apiCode');
+        throw ApiErrorExit(error, ExitCode.software.code);
+      }
+      _handleErrorAndExit(error, progress: progress);
+    } catch (error) {
+      _handleErrorAndExit(error, progress: progress);
+    } finally {
+      tempDir.deleteTemporarySync();
+    }
+  }
+
+  static String _canonicalAssetManifestHash(
+    Map<String, PatchAssetManifestEntry> assets,
+  ) {
+    final keys = assets.keys.toList()..sort();
+    final encoded = jsonEncode(<String, Object>{
+      'version': 1,
+      'assets': <String, Object>{
+        for (final k in keys)
+          k: {
+            'hash': assets[k]!.hash,
+            'size': assets[k]!.size,
+            'encoding': assets[k]!.encoding,
+          },
+      },
+    });
+    return sha256.convert(utf8.encode(encoded)).toString();
+  }
+
   /// Publishes a patch to the Shorebird server. This consists of creating a
-  /// patch, uploading patch artifacts, and promoting the patch to a specific
-  /// channel based on the provided [track].
+  /// patch, uploading patch artifacts, uploading and committing any changed
+  /// patch assets, and promoting the patch to a specific channel based on the
+  /// provided [track], at [rolloutPercentage] of its devices or on the timed
+  /// schedule [rolloutSchedule] when given.
+  ///
+  /// [linkKey] links the patch to patches for other platforms created with
+  /// the same key; [gitSha] and [gitDirty] record the commit it was built
+  /// from. Only [platform]'s patch is promoted, even when the patch shares
+  /// its number with other platforms.
   Future<CreatePatchResponse> publishPatch({
     required String appId,
     required int releaseId,
@@ -1524,11 +2032,22 @@ $name artifact already exists, continuing...''');
     required ReleasePlatform platform,
     required DeploymentTrack track,
     required Map<Arch, PatchArtifactBundle> patchArtifactBundles,
+    AssetPatchPlan? assetPlan,
+    Future<String?> Function(String hash)? signAssetManifestHash,
+    double? rolloutPercentage,
+    RolloutSchedule? rolloutSchedule,
+    String? linkKey,
+    String? gitSha,
+    bool? gitDirty,
   }) async {
     final patch = await createPatch(
       appId: appId,
       releaseId: releaseId,
       metadata: metadata,
+      platform: platform,
+      linkKey: linkKey,
+      gitSha: gitSha,
+      gitDirty: gitDirty,
     );
 
     await createPatchArtifacts(
@@ -1538,13 +2057,48 @@ $name artifact already exists, continuing...''');
       patchArtifactBundles: patchArtifactBundles,
     );
 
+    if (assetPlan != null && assetPlan.entries.isNotEmpty) {
+      await uploadAndCommitPatchAssets(
+        appId: appId,
+        patchId: patch.id,
+        assetPlan: assetPlan,
+        signManifestHash: signAssetManifestHash,
+      );
+    }
+
     final channel =
         await maybeGetChannel(appId: appId, name: track.channel) ??
         await createChannel(appId: appId, name: track.channel);
 
-    await promotePatch(appId: appId, patchId: patch.id, channel: channel);
+    await promotePatch(
+      appId: appId,
+      patchId: patch.id,
+      channel: channel,
+      rolloutPercentage: rolloutPercentage,
+      rolloutSchedule: rolloutSchedule,
+      platforms: [platform],
+    );
 
-    logger.success('\n✅ Published Patch ${patch.number}!');
+    return patch;
+  }
+
+  /// Adds [patchArtifactBundles] to [patch], which already exists and is on
+  /// its track: devices of the added architectures get it on their next
+  /// patch check, at the patch's rollout.
+  Future<CreatePatchResponse> addPatchArtifacts({
+    required String appId,
+    required CreatePatchResponse patch,
+    required ReleasePlatform platform,
+    required Map<Arch, PatchArtifactBundle> patchArtifactBundles,
+  }) async {
+    await createPatchArtifacts(
+      appId: appId,
+      patch: patch,
+      platform: platform,
+      patchArtifactBundles: patchArtifactBundles,
+    );
+    final arches = patchArtifactBundles.keys.map((arch) => arch.name);
+    logger.success('\n✅ Added ${arches.join(', ')} to Patch ${patch.number}!');
     return patch;
   }
 
@@ -1600,6 +2154,12 @@ $name artifact already exists, continuing...''');
           '''Run ${lightCyan.wrap('shorebird upgrade')} to get the latest version.''',
         );
       }
+    } else if (error is CodePushException &&
+        error.code == patchPlatformsDifferCode) {
+      // The command reports each platform's state itself; the server's
+      // message is written for clients that cannot.
+      progress?.fail();
+      throw ApiErrorExit(error, ExitCode.software.code);
     } else if (progress != null) {
       progress.fail(message ?? '$error');
     }
