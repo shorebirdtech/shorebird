@@ -6,6 +6,7 @@ import 'package:archive/archive_io.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
+import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 
@@ -215,8 +216,9 @@ class ReleaseBundle {
       try {
         manifestJson = await Isolate.run(() => _readManifest(zipPath));
       } on FormatException catch (error) {
-        // Not a zip, or a truncated or damaged one: the decoder checks each
-        // entry's CRC, so it refuses rather than reading what it can.
+        // Not a zip, or a truncated or damaged one (the decoder checks each
+        // entry's CRC, so it refuses rather than reading what it can), or a
+        // manifest that isn't UTF-8.
         throw ReleaseBundleException(
           '${file.path} is not a zip file, or it is damaged '
           '(${error.message}). Pass the zip that `shorebird release '
@@ -273,6 +275,17 @@ class ReleaseBundle {
         for (final entry in manifest['symbols'] as List<dynamic>? ?? const [])
           entry as Json,
       ];
+      // The arch is sent to the server as is, so only one Shorebird knows.
+      final knownArchs = {for (final arch in Arch.values) arch.arch};
+      for (final entry in symbolsJson) {
+        final arch = entry['arch'] as String;
+        if (!knownArchs.contains(arch)) {
+          throw ReleaseBundleException(
+            "${file.path}'s manifest lists symbols for an unknown "
+            'architecture "$arch". Run `shorebird upgrade` and try again.',
+          );
+        }
+      }
       final paths = [
         for (final a in [...artifactsJson, ...symbolsJson]) a['path'] as String,
       ];
