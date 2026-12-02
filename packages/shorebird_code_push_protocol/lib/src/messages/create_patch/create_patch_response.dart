@@ -59,12 +59,10 @@ class CreatePatchResponse {
   /// False when the server returned this platform's unfinished patch
   /// from an earlier request with the same `link_key` instead of
   /// creating one. Absent from servers that predate linking.
-  /// Unstable: this may change shape until patch linking ships.
   final bool? created;
 
   /// What linking did for a created patch. Absent from servers that
   /// predate linking.
-  /// Unstable: this may change shape until patch linking ships.
   final PatchLink? link;
 
   /// Whether over-the-air Flutter asset patching is enabled for this

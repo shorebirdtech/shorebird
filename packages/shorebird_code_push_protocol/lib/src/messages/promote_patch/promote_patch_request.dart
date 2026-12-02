@@ -75,7 +75,6 @@ class PromotePatchRequest {
 
   /// The platforms whose patches under the number to promote, at
   /// least one. Omit to promote every platform's.
-  /// Unstable: this may change shape until patch linking ships.
   final List<ReleasePlatform>? platforms;
 
   /// Converts a [PromotePatchRequest] to a `Map<String, dynamic>`.

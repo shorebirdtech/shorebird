@@ -116,13 +116,11 @@ class ReleasePatch {
 
   /// The platform the patch was built for. Absent on patches created
   /// before the server recorded it; read those from `artifacts`.
-  /// Unstable: this may change shape until patch linking ships.
   final ReleasePlatform? platform;
 
   /// The key the patch was created with, which patches for other
   /// platforms under the same number share. Absent when it was
   /// created without one.
-  /// Unstable: this may change shape until patch linking ships.
   final String? linkKey;
 
   /// Converts a [ReleasePatch] to a `Map<String, dynamic>`.

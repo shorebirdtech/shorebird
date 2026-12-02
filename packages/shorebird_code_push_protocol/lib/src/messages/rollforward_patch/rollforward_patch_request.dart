@@ -37,7 +37,6 @@ class RollforwardPatchRequest {
 
   /// The platforms whose patches under the number to roll forward,
   /// at least one. Omit to roll forward every platform's.
-  /// Unstable: this may change shape until patch linking ships.
   final List<ReleasePlatform>? platforms;
 
   /// Converts a [RollforwardPatchRequest] to a `Map<String, dynamic>`.
