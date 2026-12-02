@@ -90,11 +90,16 @@ class Apple {
   /// `aot_tools` to link the two snapshots together.
   // TODO(eseidel): We should pass the entire supplement directories to
   // `aot_tools` rather than having to know the contents within `shorebird`.
+  ///
+  /// The patch's files are renamed for [patchSnapshotBaseName], the patch
+  /// snapshot's file name without its extension, which is where `aot_tools`
+  /// looks for them.
   void copySupplementFilesToSnapshotDirs({
     required Directory releaseSupplementDir,
     required Directory releaseSnapshotDir,
     required Directory patchSupplementDir,
     required Directory patchSnapshotDir,
+    String patchSnapshotBaseName = 'out',
   }) {
     // All known supplement files names seen across all Flutter versions.
     final supplementFileNames = <String>[
@@ -146,7 +151,6 @@ class Apple {
     final patchSupplementFiles = supplementFileNames.map(
       (name) => File(p.join(patchSupplementDir.path, name)),
     );
-    const patchSnapshotBaseName = 'out';
     for (final file in patchSupplementFiles) {
       maybeCopy(file, patchSnapshotDir, newBaseName: patchSnapshotBaseName);
     }
@@ -216,6 +220,9 @@ class Apple {
   // TODO(eseidel): Move this into a "linker" class rather than Apple.
   /// Runs the linking step to minimize differences between patch and release
   /// and maximize code that can be executed on the CPU.
+  ///
+  /// [analyzeSnapshotArtifact] and [genSnapshotArtifact] are the tools for
+  /// the snapshots' target: iOS by default, or macOS arm64.
   Future<LinkResult> runLinker({
     required File kernelFile,
     required File releaseArtifact,
@@ -224,6 +231,9 @@ class Apple {
     required File vmCodeFile,
     int? ddMaxBytes,
     String? obfuscationMapPath,
+    ShorebirdArtifact analyzeSnapshotArtifact =
+        ShorebirdArtifact.analyzeSnapshotIos,
+    ShorebirdArtifact genSnapshotArtifact = ShorebirdArtifact.genSnapshotIos,
   }) async {
     final patch = aotOutputFile;
     final buildDirectory = shorebirdEnv.buildDirectory;
@@ -234,9 +244,7 @@ class Apple {
     }
 
     final analyzeSnapshot = File(
-      shorebirdArtifacts.getArtifactPath(
-        artifact: ShorebirdArtifact.analyzeSnapshotIos,
-      ),
+      shorebirdArtifacts.getArtifactPath(artifact: analyzeSnapshotArtifact),
     );
 
     if (!analyzeSnapshot.existsSync()) {
@@ -245,7 +253,7 @@ class Apple {
     }
 
     final genSnapshot = shorebirdArtifacts.getArtifactPath(
-      artifact: ShorebirdArtifact.genSnapshotIos,
+      artifact: genSnapshotArtifact,
     );
 
     final linkProgress = logger.progress('Linking AOT files');
