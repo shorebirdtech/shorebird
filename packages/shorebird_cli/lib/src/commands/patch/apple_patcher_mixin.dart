@@ -97,9 +97,11 @@ mixin ApplePatcherMixin on Patcher {
 
   /// The gen_snapshot arguments for `--split-debug-info`, obfuscation and
   /// stripping, shared by the ELF snapshot build and the linker.
-  List<String> get appleGenSnapshotArgs => _appleGenSnapshotArgs();
+  List<String> get appleGenSnapshotArgs => appleGenSnapshotArgsFor();
 
-  List<String> _appleGenSnapshotArgs({
+  /// [appleGenSnapshotArgs] for a build that writes its split debug info to
+  /// [splitDebugInfoFileName] (macOS names one file per architecture).
+  List<String> appleGenSnapshotArgsFor({
     String splitDebugInfoFileName = splitDebugInfoFileName,
   }) => [
     ...splitDebugInfoArgs(splitDebugInfoPath, fileName: splitDebugInfoFileName),
@@ -132,7 +134,7 @@ mixin ApplePatcherMixin on Patcher {
       appDillPath: appDillPath,
       outFilePath: outFilePath,
       genSnapshotArtifact: genSnapshotArtifact,
-      additionalArgs: _appleGenSnapshotArgs(
+      additionalArgs: appleGenSnapshotArgsFor(
         splitDebugInfoFileName: splitDebugInfoFileName,
       ),
     );
@@ -169,8 +171,8 @@ mixin ApplePatcherMixin on Patcher {
   Json? get linkMetadata => null;
 }
 
-/// Links an iOS patch against its release and packages it, shared by the iOS
-/// and iOS framework patchers.
+/// Links a patch against its release: an iOS patch (shared by the iOS and iOS
+/// framework patchers, which also package it here), or a macOS arm64 one.
 mixin AppleLinkerPatcherMixin on Patcher, ApplePatcherMixin {
   /// Where the patch's ELF AOT snapshot is written.
   String get aotOutputPath =>
@@ -194,6 +196,55 @@ mixin AppleLinkerPatcherMixin on Patcher, ApplePatcherMixin {
   @override
   Json? get linkMetadata => lastBuildLinkMetadata;
 
+  /// Links the patch snapshot [aotFile] against [releaseArtifactFile] (the
+  /// release's `App.framework/App`) into [vmcodeFile], and records the link
+  /// percentage and metadata for the patch.
+  ///
+  /// The link supplement files from [releaseSupplementDir] (the release's)
+  /// and [patchSupplementDir] (this build's) are copied next to the
+  /// snapshots first, where `aot_tools` reads them. [analyzeSnapshotArtifact]
+  /// and [genSnapshotArtifact] are the tools for the snapshots' target.
+  Future<void> linkPatch({
+    required File releaseArtifactFile,
+    required Directory releaseSupplementDir,
+    required Directory patchSupplementDir,
+    required File aotFile,
+    required File vmcodeFile,
+    required List<String> genSnapshotArgs,
+    ShorebirdArtifact analyzeSnapshotArtifact =
+        ShorebirdArtifact.analyzeSnapshotIos,
+    ShorebirdArtifact genSnapshotArtifact = ShorebirdArtifact.genSnapshotIos,
+  }) async {
+    apple.copySupplementFilesToSnapshotDirs(
+      releaseSupplementDir: releaseSupplementDir,
+      releaseSnapshotDir: releaseArtifactFile.parent,
+      patchSupplementDir: patchSupplementDir,
+      patchSnapshotDir: aotFile.parent,
+      patchSnapshotBaseName: p.basenameWithoutExtension(aotFile.path),
+    );
+
+    final result = await apple.runLinker(
+      kernelFile: File(appDillCopyPath),
+      releaseArtifact: releaseArtifactFile,
+      splitDebugInfoArgs: genSnapshotArgs,
+      aotOutputFile: aotFile,
+      vmCodeFile: vmcodeFile,
+      ddMaxBytes: ddMaxBytes,
+      obfuscationMapPath: obfuscationMapPath,
+      analyzeSnapshotArtifact: analyzeSnapshotArtifact,
+      genSnapshotArtifact: genSnapshotArtifact,
+    );
+    final linkPercentage = result.linkPercentage;
+    final exitCode = result.exitCode;
+    if (exitCode != ExitCode.success.code) throw ProcessExit(exitCode);
+    if (linkPercentage != null &&
+        linkPercentage < Patcher.linkPercentageWarningThreshold) {
+      logger.warn(Patcher.lowLinkPercentageWarning(linkPercentage));
+    }
+    lastBuildLinkPercentage = linkPercentage;
+    lastBuildLinkMetadata = result.linkMetadata;
+  }
+
   /// Links the patch against [releaseArtifactFile] (the release's
   /// `App.framework/App`), diffs it against the release when supported, and
   /// returns the signed arm64 patch bundle.
@@ -204,31 +255,14 @@ mixin AppleLinkerPatcherMixin on Patcher, ApplePatcherMixin {
   }) async {
     final useLinker = AotTools.usesLinker(shorebirdEnv.flutterRevision);
     if (useLinker) {
-      apple.copySupplementFilesToSnapshotDirs(
+      await linkPatch(
+        releaseArtifactFile: releaseArtifactFile,
         releaseSupplementDir: releaseSupplementDir,
-        releaseSnapshotDir: releaseArtifactFile.parent,
         patchSupplementDir: shorebirdEnv.iosSupplementDirectory,
-        patchSnapshotDir: shorebirdEnv.buildDirectory,
+        aotFile: File(aotOutputPath),
+        vmcodeFile: File(vmcodeOutputPath),
+        genSnapshotArgs: appleGenSnapshotArgs,
       );
-
-      final result = await apple.runLinker(
-        kernelFile: File(appDillCopyPath),
-        releaseArtifact: releaseArtifactFile,
-        splitDebugInfoArgs: appleGenSnapshotArgs,
-        aotOutputFile: File(aotOutputPath),
-        vmCodeFile: File(vmcodeOutputPath),
-        ddMaxBytes: ddMaxBytes,
-        obfuscationMapPath: obfuscationMapPath,
-      );
-      final linkPercentage = result.linkPercentage;
-      final exitCode = result.exitCode;
-      if (exitCode != ExitCode.success.code) throw ProcessExit(exitCode);
-      if (linkPercentage != null &&
-          linkPercentage < Patcher.linkPercentageWarningThreshold) {
-        logger.warn(Patcher.lowLinkPercentageWarning(linkPercentage));
-      }
-      lastBuildLinkPercentage = linkPercentage;
-      lastBuildLinkMetadata = result.linkMetadata;
     }
 
     final patchBuildFile = File(useLinker ? vmcodeOutputPath : aotOutputPath);

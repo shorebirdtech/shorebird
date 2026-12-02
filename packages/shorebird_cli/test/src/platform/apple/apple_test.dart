@@ -183,6 +183,36 @@ Otherwise, to repair macos, run "flutter create . --platforms macos"''',
           );
         });
 
+        test('names the patch files for the patch snapshot', () {
+          final releaseSupplementDir = Directory.systemTemp.createTempSync();
+          final patchSupplementDir = Directory.systemTemp.createTempSync();
+          File(p.join(releaseSupplementDir.path, 'App.ref.link')).createSync();
+          File(p.join(patchSupplementDir.path, 'App.ref.link')).createSync();
+          final releaseSnapshotDir = Directory.systemTemp.createTempSync();
+          final patchSnapshotDir = Directory.systemTemp.createTempSync();
+
+          runWithOverrides(
+            () => apple.copySupplementFilesToSnapshotDirs(
+              releaseSupplementDir: releaseSupplementDir,
+              releaseSnapshotDir: releaseSnapshotDir,
+              patchSupplementDir: patchSupplementDir,
+              patchSnapshotDir: patchSnapshotDir,
+              patchSnapshotBaseName: 'out.arm64',
+            ),
+          );
+
+          expect(
+            File(p.join(releaseSnapshotDir.path, 'App.ref.link')).existsSync(),
+            isTrue,
+          );
+          expect(
+            File(
+              p.join(patchSnapshotDir.path, 'out.arm64.ref.link'),
+            ).existsSync(),
+            isTrue,
+          );
+        });
+
         test('copies only some files next to snapshots', () {
           final names = ['App.class_table.json', 'App.ct.link', 'ignored.txt'];
 
@@ -522,6 +552,53 @@ Otherwise, to repair macos, run "flutter create . --platforms macos"''',
         when(
           () => aotTools.isLinkMetadataSupported(),
         ).thenAnswer((_) async => true);
+      });
+
+      test('links with the given analyze_snapshot and gen_snapshot', () async {
+        final macosAnalyzeSnapshot = File(
+          p.join(buildDirectory.path, 'analyze-snapshot-macos-arm64'),
+        )..createSync();
+        final macosGenSnapshot = File(
+          p.join(buildDirectory.path, 'gen_snapshot_arm64'),
+        )..createSync();
+        when(
+          () => shorebirdArtifacts.getArtifactPath(
+            artifact: ShorebirdArtifact.analyzeSnapshotMacosArm64,
+          ),
+        ).thenReturn(macosAnalyzeSnapshot.path);
+        when(
+          () => shorebirdArtifacts.getArtifactPath(
+            artifact: ShorebirdArtifact.genSnapshotMacosArm64,
+          ),
+        ).thenReturn(macosGenSnapshot.path);
+
+        final result = await runWithOverrides(
+          () => apple.runLinker(
+            aotOutputFile: aotOutputFile,
+            kernelFile: File('app.dill'),
+            releaseArtifact: File('App'),
+            vmCodeFile: File('out.vmcode'),
+            splitDebugInfoArgs: [],
+            analyzeSnapshotArtifact:
+                ShorebirdArtifact.analyzeSnapshotMacosArm64,
+            genSnapshotArtifact: ShorebirdArtifact.genSnapshotMacosArm64,
+          ),
+        );
+
+        expect(result.exitCode, equals(ExitCode.success.code));
+        verify(
+          () => aotTools.link(
+            base: any(named: 'base'),
+            patch: any(named: 'patch'),
+            analyzeSnapshot: macosAnalyzeSnapshot.path,
+            genSnapshot: macosGenSnapshot.path,
+            kernel: any(named: 'kernel'),
+            outputPath: any(named: 'outputPath'),
+            workingDirectory: any(named: 'workingDirectory'),
+            additionalArgs: any(named: 'additionalArgs'),
+            dumpDebugInfoPath: any(named: 'dumpDebugInfoPath'),
+          ),
+        ).called(1);
       });
 
       group('when aot snapshot does not exist', () {
