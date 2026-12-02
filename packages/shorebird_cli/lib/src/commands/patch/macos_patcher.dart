@@ -103,7 +103,12 @@ class MacosPatcher extends Patcher
   String? get supplementaryReleaseArtifactArch => 'macos_supplement';
 
   @override
-  List<Validator> get applePlatformValidators => doctor.macosCommandValidators;
+  List<Validator> get applePlatformValidators =>
+      // The executable memory entitlement depends on the release's Flutter,
+      // which isn't installed yet: buildPatchArtifact checks it.
+      MacosEntitlementsValidator.withoutExecutableMemoryCheck(
+        doctor.macosCommandValidators,
+      );
 
   @override
   String? get localPodfileLockHash => shorebirdEnv.macosPodfileLockHash;
@@ -128,6 +133,7 @@ class MacosPatcher extends Patcher
 
   @override
   Future<File> buildPatchArtifact({String? releaseVersion}) async {
+    await MacosEntitlementsValidator.assertBeforeBuild();
     final buildArgs = [
       ...argResults.forwardedArgs,
       ...extraBuildArgs,
