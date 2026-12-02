@@ -1417,9 +1417,16 @@ This may indicate that the patch contains native changes, which cannot be applie
 
             final captured = verify(
               () => apple.runLinker(
-                kernelFile: any(named: 'kernelFile'),
+                kernelFile: any(
+                  named: 'kernelFile',
+                  that: isA<File>().having(
+                    (f) => f.path,
+                    'path',
+                    p.join(projectRoot.path, 'build', 'app.dill'),
+                  ),
+                ),
                 releaseArtifact: captureAny(named: 'releaseArtifact'),
-                splitDebugInfoArgs: any(named: 'splitDebugInfoArgs'),
+                splitDebugInfoArgs: captureAny(named: 'splitDebugInfoArgs'),
                 aotOutputFile: captureAny(named: 'aotOutputFile'),
                 vmCodeFile: captureAny(named: 'vmCodeFile'),
                 analyzeSnapshotArtifact:
@@ -1431,10 +1438,47 @@ This may indicate that the patch contains native changes, which cannot be applie
               (captured[0] as File).path,
               endsWith(p.join('App.framework', 'App')),
             );
-            expect((captured[1] as File).path, endsWith('out.arm64.aot'));
-            expect((captured[2] as File).path, endsWith('out.arm64.vmcode'));
+            expect(captured[1], contains('--strip'));
+            expect((captured[2] as File).path, endsWith('out.arm64.aot'));
+            expect((captured[3] as File).path, endsWith('out.arm64.vmcode'));
             expect(patcher.linkPercentage, equals(99));
             expect(patcher.linkMetadata, equals({'linked': true}));
+          });
+
+          test('writes the linked arm64 symbols to the arm64 file', () async {
+            final splitDebugInfo = Directory.systemTemp.createTempSync();
+            when(
+              () =>
+                  argResults.wasParsed(CommonArguments.splitDebugInfoArg.name),
+            ).thenReturn(true);
+            when(
+              () => argResults[CommonArguments.splitDebugInfoArg.name],
+            ).thenReturn(splitDebugInfo.path);
+
+            await createPatchArtifacts();
+
+            final args =
+                verify(
+                      () => apple.runLinker(
+                        kernelFile: any(named: 'kernelFile'),
+                        releaseArtifact: any(named: 'releaseArtifact'),
+                        splitDebugInfoArgs: captureAny(
+                          named: 'splitDebugInfoArgs',
+                        ),
+                        aotOutputFile: any(named: 'aotOutputFile'),
+                        vmCodeFile: any(named: 'vmCodeFile'),
+                        analyzeSnapshotArtifact: any(
+                          named: 'analyzeSnapshotArtifact',
+                        ),
+                        genSnapshotArtifact: any(named: 'genSnapshotArtifact'),
+                      ),
+                    ).captured.single
+                    as List<String>;
+            final symbolsPath = p.join(
+              splitDebugInfo.path,
+              MacosPatcher.arm64SplitDebugInfoFileName,
+            );
+            expect(args, contains('--save-debugging-info=$symbolsPath'));
           });
 
           test('copies the link files for the arm64 snapshots', () async {
