@@ -13,6 +13,7 @@ class AccountCommand extends ShorebirdCommand {
   /// {@macro account_command}
   AccountCommand() {
     addSubcommand(AccountAppsCommand());
+    addSubcommand(AccountBillingCommand());
     addSubcommand(
       ConsolePageCommand(
         name: 'delete',

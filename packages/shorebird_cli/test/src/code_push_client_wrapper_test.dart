@@ -1,8 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:archive/archive_io.dart';
-import 'package:crypto/crypto.dart';
+import 'package:crypto/crypto.dart' as crypto;
 import 'package:http/http.dart' as http;
 import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
@@ -10,6 +11,7 @@ import 'package:path/path.dart' as p;
 import 'package:platform/testing.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/api_error_exit.dart';
+import 'package:shorebird_cli/src/asset_patching/asset_patch_planner.dart';
 import 'package:shorebird_cli/src/auth/auth.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/deployment_track.dart';
@@ -17,14 +19,17 @@ import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/rollout_schedule.dart';
 import 'package:shorebird_cli/src/server_notices.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
 import 'package:shorebird_cli/src/shorebird_web_console.dart';
+import 'package:shorebird_cli/src/symbols/symbol_extractor.dart';
 import 'package:shorebird_cli/src/version.dart';
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 import 'package:test/test.dart';
 
+import 'commands/enterprises/enterprise_fixtures.dart';
 import 'fakes.dart';
 import 'helpers.dart';
 import 'matchers.dart';
@@ -208,15 +213,28 @@ void main() {
           platformRef.overrideWith(() => platform),
           shorebirdEnvRef.overrideWith(() => shorebirdEnv),
           shorebirdFlutterRef.overrideWith(() => shorebirdFlutter),
+          symbolExtractorRef,
         },
       );
     }
 
     setUpAll(() {
       registerFallbackValue(ReleasePlatform.android);
+      registerFallbackValue(
+        const SetPatchRolloutPercentageRequest(rolloutPercentage: 100),
+      );
       registerFallbackValue(ReleaseStatus.draft);
+      registerFallbackValue(SymbolsFormat.sbsymbols);
+      registerFallbackValue(SymbolsCompression.gzip);
       registerFallbackValue(
         const ArtifactSigningRequest(mode: ReleaseSigningMode.unsigned),
+      );
+      registerFallbackValue(
+        const PatchAssetBlobUpload(
+          hash: 'a',
+          url: 'https://example.com',
+          uploadMethod: ArtifactUploadMethod.resumable,
+        ),
       );
     });
 
@@ -338,9 +356,15 @@ void main() {
 
           await expectLater(
             () async => runWithOverrides(codePushClientWrapper.getCurrentUser),
-            exitsWithCode(ExitCode.software),
+            exitsWithError(
+              message: 'No Shorebird account found for these credentials.',
+              hint: allOf(
+                contains('console.shorebird.dev'),
+                contains('SHOREBIRD_TOKEN'),
+              ),
+              exitCode: ExitCode.software,
+            ),
           );
-          verify(() => logger.err('Could not find current user.')).called(1);
         });
 
         test('returns the current user on success', () async {
@@ -358,6 +382,108 @@ void main() {
           );
 
           expect(user, equals(expectedUser));
+          verify(() => progress.complete()).called(1);
+        });
+      });
+
+      group('getPlan', () {
+        test('exits with code 70 when getting the plan fails', () async {
+          const error = 'something went wrong';
+          when(() => codePushClient.getPlan()).thenThrow(error);
+          await expectLater(
+            () async => runWithOverrides(codePushClientWrapper.getPlan),
+            exitsWithCode(ExitCode.software),
+          );
+          verify(() => progress.fail(error)).called(1);
+        });
+
+        test('returns the plan on success', () async {
+          final plan = Plan(
+            name: 'Pro',
+            currency: 'usd',
+            basePrice: 2000,
+            baseInstallCount: 50000,
+            patchInstallCredit: 0,
+            patchOverageLimit: null,
+            pricePerOverageInstall: null,
+            currentPeriodStart: DateTime.utc(2026, 12),
+            currentPeriodEnd: DateTime.utc(2027),
+            cancelAtPeriodEnd: false,
+            isTiered: false,
+            isTrial: false,
+            baseStanding: 'paid',
+            overageStanding: 'paid',
+            overageState: 'capped',
+            overageBlockedBy: null,
+            overagePeriodStart: null,
+            overagePeriodEnd: null,
+            features: const [],
+            level: 'pro',
+            minimumReleasesKept: null,
+            maxTeamSize: null,
+            availableRoles: const [Role.owner],
+            billingInterval: 'month',
+            billingIntervalCount: 1,
+            subscriberSince: null,
+            appOverageCentsPerApp: 2000,
+            patchOverageEnabled: true,
+            appOverageEnabled: false,
+            overageSpendCapCents: 50000,
+          );
+          when(() => codePushClient.getPlan()).thenAnswer((_) async => plan);
+          expect(
+            await runWithOverrides(codePushClientWrapper.getPlan),
+            equals(plan),
+          );
+          verify(() => progress.complete()).called(1);
+        });
+      });
+
+      group('updateOverageSettings', () {
+        test('passes the settings through', () async {
+          when(
+            () => codePushClient.updateOverageSettings(
+              patchOverageEnabled: any(named: 'patchOverageEnabled'),
+              appOverageEnabled: any(named: 'appOverageEnabled'),
+              overageSpendCapCents: any(named: 'overageSpendCapCents'),
+              removeOverageSpendCap: any(named: 'removeOverageSpendCap'),
+            ),
+          ).thenAnswer((_) async {});
+          await runWithOverrides(
+            () => codePushClientWrapper.updateOverageSettings(
+              appOverageEnabled: true,
+              removeOverageSpendCap: true,
+            ),
+          );
+          verify(
+            () => codePushClient.updateOverageSettings(
+              appOverageEnabled: true,
+              removeOverageSpendCap: true,
+            ),
+          ).called(1);
+          verify(() => progress.complete()).called(1);
+        });
+      });
+
+      group('createBillingPortalSession', () {
+        test('returns the portal URL', () async {
+          final returnUrl = Uri.parse('https://console.shorebird.dev/');
+          final url = Uri.parse('https://billing.stripe.com/p/session/x');
+          when(
+            () => codePushClient.createBillingPortalSession(
+              returnUrl: returnUrl,
+              paymentMethodUpdate: true,
+            ),
+          ).thenAnswer((_) async => url);
+          expect(
+            await runWithOverrides(
+              () => codePushClientWrapper.createBillingPortalSession(
+                returnUrl: returnUrl,
+                paymentMethodUpdate: true,
+              ),
+            ),
+            equals(url),
+          );
           verify(() => progress.complete()).called(1);
         });
       });
@@ -779,15 +905,14 @@ void main() {
             () async => runWithOverrides(
               () => codePushClientWrapper.getApp(appId: appId),
             ),
-            exitsWithCode(ExitCode.software),
+            exitsWithError(
+              message: contains('Could not find app with id: "$appId"'),
+              hint: contains('shorebird apps list'),
+              exitCode: ExitCode.software,
+            ),
           );
 
           verify(() => progress.complete()).called(1);
-          verify(
-            () => logger.err(
-              any(that: contains('Could not find app with id: "$appId"')),
-            ),
-          ).called(1);
         });
 
         test('returns app when app exists', () async {
@@ -1324,6 +1449,71 @@ void main() {
           verify(() => progress.complete()).called(7);
         });
 
+        test('enterprise calls pass through and complete progress', () async {
+          final member = EnterpriseFixtures.member();
+          when(
+            () => codePushClient.getEnterprises(),
+          ).thenAnswer((_) async => [EnterpriseFixtures.acme]);
+          when(
+            () => codePushClient.getEnterprise(enterpriseId: 7),
+          ).thenAnswer((_) async => EnterpriseFixtures.acmeEnterprise);
+          when(
+            () => codePushClient.getEnterpriseOrganizations(enterpriseId: 7),
+          ).thenAnswer((_) async => [EnterpriseFixtures.mobile]);
+          when(
+            () => codePushClient.getEnterpriseApps(enterpriseId: 7),
+          ).thenAnswer((_) async => [EnterpriseFixtures.app]);
+          when(
+            () => codePushClient.getEnterpriseMembers(enterpriseId: 7),
+          ).thenAnswer((_) async => [member]);
+          when(
+            () => codePushClient.getEnterpriseGuests(enterpriseId: 7),
+          ).thenAnswer((_) async => [EnterpriseFixtures.guest]);
+          when(
+            () => codePushClient.setEnterpriseMemberRole(
+              enterpriseId: 7,
+              userId: 9,
+              role: EnterpriseRole.admin,
+            ),
+          ).thenAnswer((_) async {});
+
+          await runWithOverrides(() async {
+            expect(await codePushClientWrapper.getEnterprises(), [
+              EnterpriseFixtures.acme,
+            ]);
+            expect(
+              await codePushClientWrapper.getEnterprise(enterpriseId: 7),
+              EnterpriseFixtures.acmeEnterprise,
+            );
+            expect(
+              await codePushClientWrapper.getEnterpriseOrganizations(
+                enterpriseId: 7,
+              ),
+              [EnterpriseFixtures.mobile],
+            );
+            expect(
+              await codePushClientWrapper.getEnterpriseApps(enterpriseId: 7),
+              [EnterpriseFixtures.app],
+            );
+            expect(
+              await codePushClientWrapper.getEnterpriseMembers(
+                enterpriseId: 7,
+              ),
+              [member],
+            );
+            expect(
+              await codePushClientWrapper.getEnterpriseGuests(enterpriseId: 7),
+              [EnterpriseFixtures.guest],
+            );
+            await codePushClientWrapper.setEnterpriseMemberRole(
+              enterpriseId: 7,
+              userId: 9,
+              role: EnterpriseRole.admin,
+            );
+          });
+          verify(() => progress.complete()).called(7);
+        });
+
         test('getOrganizationAuditLogs passes the filters through', () async {
           const page = GetOrganizationAuditLogsResponse(data: []);
           when(
@@ -1417,6 +1607,78 @@ void main() {
           verify(() => progress.complete()).called(1);
         });
 
+        test('getEnterpriseServiceAccounts passes through', () async {
+          when(
+            () => codePushClient.getEnterpriseServiceAccounts(enterpriseId: 7),
+          ).thenAnswer((_) async => []);
+          await expectLater(
+            runWithOverrides(
+              () => codePushClientWrapper.getEnterpriseServiceAccounts(
+                enterpriseId: 7,
+              ),
+            ),
+            completion(isEmpty),
+          );
+          verify(() => progress.complete()).called(1);
+        });
+
+        test('enterprise audit log and billing pass through', () async {
+          const page = GetOrganizationAuditLogsResponse(data: []);
+          final billing = EnterpriseBilling.fromJson(const {
+            'has_billing_account': false,
+            'plan': null,
+            'position': null,
+          });
+          when(
+            () => codePushClient.getEnterpriseAuditLogs(
+              enterpriseId: 7,
+              perPage: 100,
+              cursor: 'c2',
+              order: AuditLogOrder.asc,
+              startDate: DateTime.utc(2026, 10),
+              endDate: DateTime.utc(2026, 11),
+              appId: 'app-1',
+              actorId: 9,
+              operation: 'app.create',
+            ),
+          ).thenAnswer((_) async => page);
+          when(
+            () => codePushClient.getEnterpriseBilling(enterpriseId: 7),
+          ).thenAnswer((_) async => billing);
+          when(
+            () => codePushClient.getEnterpriseBillingOrganizations(
+              enterpriseId: 7,
+            ),
+          ).thenAnswer((_) async => []);
+          await runWithOverrides(() async {
+            expect(
+              await codePushClientWrapper.getEnterpriseAuditLogs(
+                enterpriseId: 7,
+                perPage: 100,
+                cursor: 'c2',
+                order: AuditLogOrder.asc,
+                startDate: DateTime.utc(2026, 10),
+                endDate: DateTime.utc(2026, 11),
+                appId: 'app-1',
+                actorId: 9,
+                operation: 'app.create',
+              ),
+              page,
+            );
+            expect(
+              await codePushClientWrapper.getEnterpriseBilling(enterpriseId: 7),
+              billing,
+            );
+            expect(
+              await codePushClientWrapper.getEnterpriseBillingOrganizations(
+                enterpriseId: 7,
+              ),
+              isEmpty,
+            );
+          });
+          verify(() => progress.complete()).called(3);
+        });
+
         test('updateCurrentUser sends the display name', () async {
           when(
             () => codePushClient.updateCurrentUser(
@@ -1498,6 +1760,64 @@ void main() {
               appId: appId,
               displayName: displayName,
             ),
+          );
+
+          verify(() => progress.complete()).called(1);
+        });
+      });
+
+      group('archiveApp', () {
+        test('exits with code 70 when archiving the app fails', () async {
+          const error = 'something went wrong';
+          when(
+            () => codePushClient.archiveApp(appId: any(named: 'appId')),
+          ).thenThrow(error);
+
+          await expectLater(
+            () async => runWithOverrides(
+              () => codePushClientWrapper.archiveApp(appId: appId),
+            ),
+            exitsWithCode(ExitCode.software),
+          );
+          verify(() => progress.fail(error)).called(1);
+        });
+
+        test('completes when the app is successfully archived', () async {
+          when(
+            () => codePushClient.archiveApp(appId: appId),
+          ).thenAnswer((_) async {});
+
+          await runWithOverrides(
+            () => codePushClientWrapper.archiveApp(appId: appId),
+          );
+
+          verify(() => progress.complete()).called(1);
+        });
+      });
+
+      group('unarchiveApp', () {
+        test('exits with code 70 when unarchiving the app fails', () async {
+          const error = 'something went wrong';
+          when(
+            () => codePushClient.unarchiveApp(appId: any(named: 'appId')),
+          ).thenThrow(error);
+
+          await expectLater(
+            () async => runWithOverrides(
+              () => codePushClientWrapper.unarchiveApp(appId: appId),
+            ),
+            exitsWithCode(ExitCode.software),
+          );
+          verify(() => progress.fail(error)).called(1);
+        });
+
+        test('completes when the app is successfully unarchived', () async {
+          when(
+            () => codePushClient.unarchiveApp(appId: appId),
+          ).thenAnswer((_) async {});
+
+          await runWithOverrides(
+            () => codePushClientWrapper.unarchiveApp(appId: appId),
           );
 
           verify(() => progress.complete()).called(1);
@@ -1990,15 +2310,14 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
                 releaseVersion: releaseVersion,
               ),
             ),
-            exitsWithCode(ExitCode.software),
+            exitsWithError(
+              message: contains('Release not found: "$releaseVersion"'),
+              hint: contains('shorebird releases list --app-id $appId'),
+              exitCode: ExitCode.software,
+            ),
           );
 
           verify(() => progress.complete()).called(1);
-          verify(
-            () => logger.err(
-              any(that: contains('Release not found: "$releaseVersion"')),
-            ),
-          ).called(1);
         });
 
         test('returns release when release exists', () async {
@@ -3273,7 +3592,7 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               releaseId: releaseId,
               arch: 'runner',
               platform: ReleasePlatform.ios,
-              hash: '${sha256.convert(utf8.encode('runner'))}',
+              hash: '${crypto.sha256.convert(utf8.encode('runner'))}',
               canSideload: true,
               podfileLockHash: 'podfile-lock-hash',
             ),
@@ -3285,7 +3604,7 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               releaseId: releaseId,
               arch: 'ios_supplement',
               platform: ReleasePlatform.ios,
-              hash: '${sha256.convert(utf8.encode('supplement'))}',
+              hash: '${crypto.sha256.convert(utf8.encode('supplement'))}',
               canSideload: false,
               podfileLockHash: null,
             ),
@@ -3459,6 +3778,28 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
         });
 
         test(
+          'exits when the release is signed differently on its platform',
+          () async {
+            stubCreateReleaseArtifact(
+              const CodePushConflictException(
+                message: 'signed differently',
+                response: ErrorResponse(
+                  code: CodePushClientWrapper.conflictingSigningErrorCode,
+                  message: 'signed differently',
+                ),
+              ),
+            );
+
+            await expectLater(upload, exitsWithCode(ExitCode.software));
+
+            verify(() => progress.fail('signed differently')).called(1);
+            verifyNever(
+              () => logger.info(any(that: contains('already exists'))),
+            );
+          },
+        );
+
+        test(
           'exits with code 70 when storage rejects an upload with a 409',
           () async {
             stubCreateReleaseArtifact(
@@ -3493,6 +3834,159 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
             () => logger.err('Your version of shorebird is out of date.'),
           ).called(1);
           verifyNever(() => progress.complete());
+        });
+      });
+    });
+
+    group('symbols', () {
+      const patchId = 9;
+      const arch = 'aarch64';
+
+      late File symbols;
+      late String? uploadedPath;
+      late List<int>? uploadedBytes;
+
+      /// Records what reached the upload, which runs before the compressed
+      /// copy is deleted.
+      Future<void> record(Invocation invocation) async {
+        uploadedPath = invocation.namedArguments[#symbolsPath] as String;
+        uploadedBytes = File(uploadedPath!).readAsBytesSync();
+      }
+
+      setUp(() {
+        uploadedPath = null;
+        uploadedBytes = null;
+        symbols = File(p.join(projectRoot.path, 'app.sbsymbols'))
+          ..createSync(recursive: true)
+          ..writeAsBytesSync(List<int>.filled(64, 3));
+      });
+
+      group('createReleaseSymbols', () {
+        void stubCreateReleaseSymbols({Object? error}) {
+          final stub = when(
+            () => codePushClient.createReleaseSymbols(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              platform: any(named: 'platform'),
+              arch: any(named: 'arch'),
+              format: any(named: 'format'),
+              compression: any(named: 'compression'),
+              symbolsPath: any(named: 'symbolsPath'),
+            ),
+          );
+          if (error == null) {
+            stub.thenAnswer(record);
+          } else {
+            stub.thenThrow(error);
+          }
+        }
+
+        Future<void> createSymbols() => runWithOverrides(
+          () => codePushClientWrapper.createReleaseSymbols(
+            appId: app.appId,
+            releaseId: releaseId,
+            platform: ReleasePlatform.android,
+            arch: arch,
+            format: SymbolsFormat.sbsymbols,
+            symbols: symbols,
+          ),
+        );
+
+        test('uploads the symbols gzipped', () async {
+          stubCreateReleaseSymbols();
+
+          await createSymbols();
+
+          verify(
+            () => codePushClient.createReleaseSymbols(
+              appId: app.appId,
+              releaseId: releaseId,
+              platform: ReleasePlatform.android,
+              arch: arch,
+              format: SymbolsFormat.sbsymbols,
+              compression: SymbolsCompression.gzip,
+              symbolsPath: any(named: 'symbolsPath'),
+            ),
+          ).called(1);
+          expect(
+            gzip.decode(uploadedBytes!),
+            equals(symbols.readAsBytesSync()),
+          );
+          verify(() => progress.complete()).called(1);
+        });
+
+        test('deletes the compressed copy it made', () async {
+          stubCreateReleaseSymbols();
+
+          await createSymbols();
+
+          expect(File(uploadedPath!).existsSync(), isFalse);
+        });
+
+        group('when the upload fails', () {
+          setUp(() {
+            stubCreateReleaseSymbols(
+              error: Exception('no crash reporting on this plan'),
+            );
+          });
+
+          test('says it was skipped and carries on', () async {
+            await expectLater(createSymbols(), completes);
+
+            verify(
+              () => progress.complete(
+                'Skipped $arch sbsymbols for release $releaseId',
+              ),
+            ).called(1);
+            verify(
+              () => logger.detail(
+                any(that: contains('no crash reporting on this plan')),
+              ),
+            ).called(1);
+          });
+        });
+      });
+
+      group('createPatchSymbols', () {
+        test('uploads the symbols gzipped', () async {
+          when(
+            () => codePushClient.createPatchSymbols(
+              appId: any(named: 'appId'),
+              patchId: any(named: 'patchId'),
+              platform: any(named: 'platform'),
+              arch: any(named: 'arch'),
+              format: any(named: 'format'),
+              compression: any(named: 'compression'),
+              symbolsPath: any(named: 'symbolsPath'),
+            ),
+          ).thenAnswer(record);
+
+          await runWithOverrides(
+            () => codePushClientWrapper.createPatchSymbols(
+              appId: app.appId,
+              patchId: patchId,
+              platform: ReleasePlatform.ios,
+              arch: arch,
+              format: SymbolsFormat.sbsymbols,
+              symbols: symbols,
+            ),
+          );
+
+          verify(
+            () => codePushClient.createPatchSymbols(
+              appId: app.appId,
+              patchId: patchId,
+              platform: ReleasePlatform.ios,
+              arch: arch,
+              format: SymbolsFormat.sbsymbols,
+              compression: SymbolsCompression.gzip,
+              symbolsPath: any(named: 'symbolsPath'),
+            ),
+          ).called(1);
+          expect(
+            gzip.decode(uploadedBytes!),
+            equals(symbols.readAsBytesSync()),
+          );
         });
       });
     });
@@ -3644,6 +4138,8 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               appId: any(named: 'appId'),
               patchId: any(named: 'patchId'),
               channelId: any(named: 'channelId'),
+              rolloutPercentage: any(named: 'rolloutPercentage'),
+              platforms: any(named: 'platforms'),
             ),
           ).thenThrow(error);
 
@@ -3666,6 +4162,8 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               appId: any(named: 'appId'),
               patchId: any(named: 'patchId'),
               channelId: any(named: 'channelId'),
+              rolloutPercentage: any(named: 'rolloutPercentage'),
+              platforms: any(named: 'platforms'),
             ),
           ).thenAnswer((_) async => patch);
 
@@ -3678,6 +4176,289 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
           );
 
           verify(() => progress.complete()).called(1);
+        });
+
+        test('promotes at the rollout percentage given', () async {
+          when(
+            () => codePushClient.promotePatch(
+              appId: any(named: 'appId'),
+              patchId: any(named: 'patchId'),
+              channelId: any(named: 'channelId'),
+              rolloutPercentage: any(named: 'rolloutPercentage'),
+              platforms: any(named: 'platforms'),
+            ),
+          ).thenAnswer((_) async {});
+
+          await runWithOverrides(
+            () => codePushClientWrapper.promotePatch(
+              appId: appId,
+              patchId: patchId,
+              channel: channel,
+              rolloutPercentage: 12.5,
+            ),
+          );
+
+          verify(
+            () => logger.progress('Promoting patch to ${channel.name} (12.5%)'),
+          ).called(1);
+          verify(
+            () => codePushClient.promotePatch(
+              appId: appId,
+              patchId: patchId,
+              channelId: channel.id,
+              rolloutPercentage: 12.5,
+            ),
+          ).called(1);
+        });
+        test('promotes on the rollout schedule given', () async {
+          when(
+            () => codePushClient.promotePatch(
+              appId: any(named: 'appId'),
+              patchId: any(named: 'patchId'),
+              channelId: any(named: 'channelId'),
+              rolloutPercentage: any(named: 'rolloutPercentage'),
+              rolloutSteps: any(named: 'rolloutSteps'),
+              rolloutPauseWeekends: any(named: 'rolloutPauseWeekends'),
+              rolloutTimezone: any(named: 'rolloutTimezone'),
+            ),
+          ).thenAnswer((_) async {});
+
+          await runWithOverrides(
+            () => codePushClientWrapper.promotePatch(
+              appId: appId,
+              patchId: patchId,
+              channel: channel,
+              rolloutSchedule: const RolloutSchedule(
+                steps: [
+                  RolloutStep(percentage: 1, durationMinutes: 240),
+                  RolloutStep(percentage: 100),
+                ],
+                pauseWeekends: true,
+                timezone: 'America/New_York',
+              ),
+            ),
+          );
+
+          verify(
+            () => logger.progress(
+              'Promoting patch to ${channel.name} (1%, rising on a schedule)',
+            ),
+          ).called(1);
+          verify(
+            () => codePushClient.promotePatch(
+              appId: appId,
+              patchId: patchId,
+              channelId: channel.id,
+              rolloutSteps: const [
+                RolloutStep(percentage: 1, durationMinutes: 240),
+                RolloutStep(percentage: 100),
+              ],
+              rolloutPauseWeekends: true,
+              rolloutTimezone: 'America/New_York',
+            ),
+          ).called(1);
+        });
+      });
+
+      group('setPatchRollout', () {
+        const releaseId = 7;
+        const patchNumber = 1;
+
+        Future<void> setPatchRollout() => runWithOverrides(
+          () => codePushClientWrapper.setPatchRollout(
+            appId: appId,
+            releaseId: releaseId,
+            patchId: patchId,
+            patchNumber: patchNumber,
+            rolloutPercentage: 50,
+          ),
+        );
+
+        test('exits with code 70 when the request fails', () async {
+          const error = CodePushConflictException(
+            message: 'The rollout percentage can only go up.',
+          );
+          when(
+            () => codePushClient.setPatchRollout(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              patchId: any(named: 'patchId'),
+              request: any(named: 'request'),
+            ),
+          ).thenThrow(error);
+
+          await expectLater(setPatchRollout, throwsA(isA<ApiErrorExit>()));
+          verify(() => progress.fail('$error')).called(1);
+        });
+
+        test('completes progress when the rollout is set', () async {
+          when(
+            () => codePushClient.setPatchRollout(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              patchId: any(named: 'patchId'),
+              request: any(named: 'request'),
+            ),
+          ).thenAnswer((_) async {});
+
+          await setPatchRollout();
+
+          verify(
+            () => logger.progress('Rolling out patch $patchNumber to 50%'),
+          ).called(1);
+          verify(() => progress.complete()).called(1);
+          verify(
+            () => codePushClient.setPatchRollout(
+              appId: appId,
+              releaseId: releaseId,
+              patchId: patchId,
+              request: const SetPatchRolloutPercentageRequest(
+                rolloutPercentage: 50,
+              ),
+            ),
+          ).called(1);
+        });
+
+        test('sends the platforms with a percentage or a schedule', () async {
+          when(
+            () => codePushClient.setPatchRollout(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              patchId: any(named: 'patchId'),
+              request: any(named: 'request'),
+            ),
+          ).thenAnswer((_) async {});
+          const steps = [
+            RolloutStep(percentage: 10, durationMinutes: 60),
+            RolloutStep(percentage: 100),
+          ];
+
+          await runWithOverrides(
+            () => codePushClientWrapper.setPatchRollout(
+              appId: appId,
+              releaseId: releaseId,
+              patchId: patchId,
+              patchNumber: patchNumber,
+              rolloutPercentage: 50,
+              platforms: [ReleasePlatform.ios],
+            ),
+          );
+          await runWithOverrides(
+            () => codePushClientWrapper.setPatchRollout(
+              appId: appId,
+              releaseId: releaseId,
+              patchId: patchId,
+              patchNumber: patchNumber,
+              rolloutSchedule: const RolloutSchedule(steps: steps),
+              platforms: [ReleasePlatform.ios],
+            ),
+          );
+
+          verify(
+            () => codePushClient.setPatchRollout(
+              appId: appId,
+              releaseId: releaseId,
+              patchId: patchId,
+              request: const SetPatchRolloutPercentageRequest(
+                rolloutPercentage: 50,
+                platforms: [ReleasePlatform.ios],
+              ),
+            ),
+          ).called(1);
+          verify(
+            () => codePushClient.setPatchRollout(
+              appId: appId,
+              releaseId: releaseId,
+              patchId: patchId,
+              request: const SetPatchRolloutScheduleRequest(
+                rolloutSteps: steps,
+                rolloutPauseWeekends: false,
+                platforms: [ReleasePlatform.ios],
+              ),
+            ),
+          ).called(1);
+        });
+
+        test('throws without a percentage or a schedule', () {
+          expect(
+            () => runWithOverrides(
+              () => codePushClientWrapper.setPatchRollout(
+                appId: appId,
+                releaseId: releaseId,
+                patchId: patchId,
+                patchNumber: patchNumber,
+              ),
+            ),
+            throwsArgumentError,
+          );
+        });
+
+        test('throws given both a percentage and a schedule', () {
+          expect(
+            () => runWithOverrides(
+              () => codePushClientWrapper.setPatchRollout(
+                appId: appId,
+                releaseId: releaseId,
+                patchId: patchId,
+                patchNumber: patchNumber,
+                rolloutPercentage: 50,
+                rolloutSchedule: const RolloutSchedule(
+                  steps: [
+                    RolloutStep(percentage: 10, durationMinutes: 720),
+                    RolloutStep(percentage: 100),
+                  ],
+                ),
+              ),
+            ),
+            throwsArgumentError,
+          );
+        });
+
+        test('sets the rollout schedule given', () async {
+          when(
+            () => codePushClient.setPatchRollout(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              patchId: any(named: 'patchId'),
+              request: any(named: 'request'),
+            ),
+          ).thenAnswer((_) async {});
+
+          await runWithOverrides(
+            () => codePushClientWrapper.setPatchRollout(
+              appId: appId,
+              releaseId: releaseId,
+              patchId: patchId,
+              patchNumber: patchNumber,
+              rolloutSchedule: const RolloutSchedule(
+                steps: [
+                  RolloutStep(percentage: 10, durationMinutes: 720),
+                  RolloutStep(percentage: 100),
+                ],
+              ),
+            ),
+          );
+
+          verify(
+            () => logger.progress(
+              'Rolling out patch $patchNumber on a schedule from 10%',
+            ),
+          ).called(1);
+          verify(() => progress.complete()).called(1);
+          verify(
+            () => codePushClient.setPatchRollout(
+              appId: appId,
+              releaseId: releaseId,
+              patchId: patchId,
+              request: const SetPatchRolloutScheduleRequest(
+                rolloutSteps: [
+                  RolloutStep(percentage: 10, durationMinutes: 720),
+                  RolloutStep(percentage: 100),
+                ],
+                rolloutPauseWeekends: false,
+              ),
+            ),
+          ).called(1);
         });
       });
 
@@ -3708,6 +4489,43 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
           );
           verify(() => progress.fail(error)).called(1);
         });
+
+        test(
+          'leaves patch_platforms_differ for the command to report',
+          () async {
+            const error = CodePushConflictException(
+              message: 'Upgrade the Shorebird CLI or use the console.',
+              response: ErrorResponse(
+                code: patchPlatformsDifferCode,
+                message: 'Upgrade the Shorebird CLI or use the console.',
+              ),
+            );
+            when(
+              () => codePushClient.rollbackPatch(
+                appId: any(named: 'appId'),
+                releaseId: any(named: 'releaseId'),
+                patchId: any(named: 'patchId'),
+              ),
+            ).thenThrow(error);
+
+            await expectLater(
+              () async => runWithOverrides(
+                () => codePushClientWrapper.rollbackPatch(
+                  appId: appId,
+                  releaseId: releaseId,
+                  patchId: patchId,
+                  patchNumber: patchNumber,
+                ),
+              ),
+              throwsA(
+                isA<ApiErrorExit>().having((e) => e.error, 'error', error),
+              ),
+            );
+            verify(() => progress.fail()).called(1);
+            verifyNever(() => progress.fail(any()));
+            verifyNever(() => logger.info(any(that: contains('Error code'))));
+          },
+        );
 
         test('completes progress when patch is rolled back', () async {
           when(
@@ -3881,6 +4699,61 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
         );
       });
 
+      group('addPatchArtifacts', () {
+        test('uploads the artifacts to the patch without promoting', () async {
+          when(
+            () => codePushClient.createPatchArtifact(
+              appId: any(named: 'appId'),
+              patchId: any(named: 'patchId'),
+              artifactPath: any(named: 'artifactPath'),
+              arch: any(named: 'arch'),
+              platform: any(named: 'platform'),
+              hash: any(named: 'hash'),
+            ),
+          ).thenAnswer((_) async {});
+
+          final result = await runWithOverrides(
+            () => codePushClientWrapper.addPatchArtifacts(
+              appId: appId,
+              patch: patch,
+              platform: releasePlatform,
+              patchArtifactBundles: patchArtifactBundles,
+            ),
+          );
+
+          expect(result, equals(patch));
+          verify(
+            () => codePushClient.createPatchArtifact(
+              appId: appId,
+              artifactPath: patchArtifactBundle.path,
+              patchId: patchId,
+              arch: arch.arch,
+              platform: releasePlatform,
+              hash: patchArtifactBundle.hash,
+            ),
+          ).called(1);
+          verifyNever(
+            () => codePushClient.createPatch(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              metadata: any(named: 'metadata'),
+            ),
+          );
+          verifyNever(
+            () => codePushClient.promotePatch(
+              appId: any(named: 'appId'),
+              patchId: any(named: 'patchId'),
+              channelId: any(named: 'channelId'),
+            ),
+          );
+          verify(
+            () => logger.success(
+              '\n✅ Added ${arch.name} to Patch ${patch.number}!',
+            ),
+          ).called(1);
+        });
+      });
+
       group('createPatchArtifacts', () {
         test('exits with code 70 when creating patch artifact fails', () async {
           const error = 'something went wrong';
@@ -3952,6 +4825,10 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               appId: any(named: 'appId'),
               releaseId: any(named: 'releaseId'),
               metadata: any(named: 'metadata'),
+              platform: any(named: 'platform'),
+              linkKey: any(named: 'linkKey'),
+              gitSha: any(named: 'gitSha'),
+              gitDirty: any(named: 'gitDirty'),
             ),
           ).thenAnswer((_) async => patch);
           when(
@@ -3972,6 +4849,8 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               appId: any(named: 'appId'),
               patchId: any(named: 'patchId'),
               channelId: any(named: 'channelId'),
+              rolloutPercentage: any(named: 'rolloutPercentage'),
+              platforms: any(named: 'platforms'),
             ),
           ).thenAnswer((_) async => patch);
         });
@@ -3993,6 +4872,7 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               appId: appId,
               releaseId: releaseId,
               metadata: {'foo': 'bar'},
+              platform: releasePlatform,
             ),
           ).called(1);
           verify(
@@ -4017,6 +4897,7 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               appId: appId,
               patchId: patchId,
               channelId: channel.id,
+              platforms: [releasePlatform],
             ),
           ).called(1);
         });
@@ -4049,6 +4930,7 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               appId: appId,
               releaseId: releaseId,
               metadata: {'foo': 'bar'},
+              platform: releasePlatform,
             ),
           ).called(1);
           verify(
@@ -4073,11 +4955,64 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               appId: appId,
               patchId: patchId,
               channelId: channel.id,
+              platforms: [releasePlatform],
             ),
           ).called(1);
         });
 
-        test('prints patch number on success', () async {
+        test('promotes at the rollout percentage given', () async {
+          await runWithOverrides(
+            () => codePushClientWrapper.publishPatch(
+              appId: appId,
+              releaseId: releaseId,
+              platform: releasePlatform,
+              track: track,
+              patchArtifactBundles: patchArtifactBundles,
+              metadata: {'foo': 'bar'},
+              rolloutPercentage: 10,
+            ),
+          );
+
+          verify(
+            () => codePushClient.promotePatch(
+              appId: appId,
+              patchId: patchId,
+              channelId: channel.id,
+              rolloutPercentage: 10,
+              platforms: [releasePlatform],
+            ),
+          ).called(1);
+        });
+
+        test('sends the link fields', () async {
+          await runWithOverrides(
+            () => codePushClientWrapper.publishPatch(
+              appId: appId,
+              releaseId: releaseId,
+              platform: releasePlatform,
+              track: track,
+              patchArtifactBundles: patchArtifactBundles,
+              metadata: {'foo': 'bar'},
+              linkKey: 'key',
+              gitSha: 'abc',
+              gitDirty: true,
+            ),
+          );
+
+          verify(
+            () => codePushClient.createPatch(
+              appId: appId,
+              releaseId: releaseId,
+              metadata: {'foo': 'bar'},
+              platform: releasePlatform,
+              linkKey: 'key',
+              gitSha: 'abc',
+              gitDirty: true,
+            ),
+          ).called(1);
+        });
+
+        test('does not print a success message', () async {
           await runWithOverrides(
             () => codePushClientWrapper.publishPatch(
               appId: appId,
@@ -4089,10 +5024,273 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
             ),
           );
 
-          verify(
-            () => logger.success(any(that: contains('Published Patch 2!'))),
-          ).called(1);
+          verifyNever(() => logger.success(any()));
         });
+
+        test(
+          'uploads and commits assets before promotePatch with signing',
+          () async {
+            final assetBytes = Uint8List.fromList(utf8.encode('hello-asset'));
+            final assetPlan = const AssetPatchPlanner().plan(
+              releaseAssets: const {},
+              patchAssets: {'assets/logo.txt': assetBytes},
+            );
+            final blob = assetPlan.blobs.single;
+            final upload = PatchAssetBlobUpload(
+              hash: blob.sha256,
+              url: 'https://storage.googleapis.com/upload/session-1',
+              uploadMethod: ArtifactUploadMethod.resumable,
+            );
+            const unknownUpload = PatchAssetBlobUpload(
+              hash: 'unknown-hash',
+              url: 'https://storage.googleapis.com/upload/session-unknown',
+              uploadMethod: ArtifactUploadMethod.resumable,
+            );
+            when(
+              () => codePushClient.createPatchAssetUploads(
+                appId: any(named: 'appId'),
+                patchId: any(named: 'patchId'),
+                blobs: any(named: 'blobs'),
+              ),
+            ).thenAnswer(
+              (_) async => CreatePatchAssetUploadsResponse(
+                uploads: [upload, unknownUpload],
+              ),
+            );
+            when(
+              () => codePushClient.uploadPatchAssetBlob(
+                upload: any(named: 'upload'),
+                path: any(named: 'path'),
+              ),
+            ).thenAnswer((_) async {});
+            when(
+              () => codePushClient.commitPatchAssets(
+                appId: any(named: 'appId'),
+                patchId: any(named: 'patchId'),
+                assets: any(named: 'assets'),
+                hashSignature: any(named: 'hashSignature'),
+              ),
+            ).thenAnswer(
+              (_) async => CommitPatchAssetManifestResponse(
+                hash: 'manifest-hash',
+                assetBytes: blob.size,
+              ),
+            );
+
+            final expectedCanonicalHash = crypto.sha256
+                .convert(
+                  utf8.encode(
+                    jsonEncode({
+                      'version': 1,
+                      'assets': {
+                        'assets/logo.txt': {
+                          'hash': blob.sha256,
+                          'size': blob.size,
+                          'encoding': 'whole',
+                        },
+                      },
+                    }),
+                  ),
+                )
+                .toString();
+
+            String? signedHash;
+            await runWithOverrides(
+              () => codePushClientWrapper.publishPatch(
+                appId: appId,
+                releaseId: releaseId,
+                platform: releasePlatform,
+                track: track,
+                patchArtifactBundles: patchArtifactBundles,
+                metadata: {'foo': 'bar'},
+                assetPlan: assetPlan,
+                signAssetManifestHash: (hash) async {
+                  signedHash = hash;
+                  return 'sig-$hash';
+                },
+              ),
+            );
+
+            expect(signedHash, equals(expectedCanonicalHash));
+            verifyInOrder([
+              () => codePushClient.createPatch(
+                appId: appId,
+                releaseId: releaseId,
+                metadata: {'foo': 'bar'},
+                platform: releasePlatform,
+              ),
+              () => codePushClient.createPatchArtifact(
+                appId: appId,
+                artifactPath: patchArtifactBundle.path,
+                patchId: patchId,
+                arch: arch.arch,
+                platform: releasePlatform,
+                hash: patchArtifactBundle.hash,
+              ),
+              () => codePushClient.createPatchAssetUploads(
+                appId: appId,
+                patchId: patchId,
+                blobs: [
+                  PatchAssetBlobUploadRequest(
+                    hash: blob.sha256,
+                    size: blob.size,
+                  ),
+                ],
+              ),
+              () => codePushClient.uploadPatchAssetBlob(
+                upload: upload,
+                path: any(named: 'path'),
+              ),
+              () => codePushClient.commitPatchAssets(
+                appId: appId,
+                patchId: patchId,
+                assets: {
+                  'assets/logo.txt': PatchAssetManifestEntry(
+                    hash: blob.sha256,
+                    size: blob.size,
+                    encoding: 'whole',
+                  ),
+                },
+                hashSignature: 'sig-$expectedCanonicalHash',
+              ),
+              () => codePushClient.getChannels(appId: appId),
+              () => codePushClient.promotePatch(
+                appId: appId,
+                patchId: patchId,
+                channelId: channel.id,
+                platforms: [releasePlatform],
+              ),
+            ]);
+          },
+        );
+
+        test(
+          'prints exact bytes vs cap, --no-assets, and contact@shorebird.dev '
+          'on 413 and does not promote',
+          () async {
+            final assetPlan = const AssetPatchPlanner().plan(
+              releaseAssets: const {},
+              patchAssets: {'assets/big.bin': Uint8List(64)},
+              maxBytes: 32,
+            );
+            when(
+              () => codePushClient.createPatchAssetUploads(
+                appId: any(named: 'appId'),
+                patchId: any(named: 'patchId'),
+                blobs: any(named: 'blobs'),
+              ),
+            ).thenThrow(
+              const CodePushException(
+                message: 'Asset limit exceeded',
+                statusCode: HttpStatus.requestEntityTooLarge,
+                response: ErrorResponse(
+                  code: patchAssetLimitExceededCode,
+                  message: 'Asset limit exceeded',
+                ),
+              ),
+            );
+
+            await expectLater(
+              () => runWithOverrides(
+                () => codePushClientWrapper.publishPatch(
+                  appId: appId,
+                  releaseId: releaseId,
+                  platform: releasePlatform,
+                  track: track,
+                  patchArtifactBundles: patchArtifactBundles,
+                  metadata: {'foo': 'bar'},
+                  assetPlan: assetPlan,
+                ),
+              ),
+              exitsWithCode(ExitCode.software),
+            );
+
+            verify(
+              () => progress.fail(
+                any(
+                  that: allOf(
+                    contains('64 bytes'),
+                    contains('32 bytes'),
+                  ),
+                ),
+              ),
+            ).called(1);
+            verify(
+              () => logger.info(
+                any(
+                  that: allOf(
+                    contains('--no-assets'),
+                    contains('contact@shorebird.dev'),
+                  ),
+                ),
+              ),
+            ).called(1);
+            verify(
+              () => logger.info('Error code: $patchAssetLimitExceededCode'),
+            ).called(1);
+            verifyNever(
+              () => codePushClient.promotePatch(
+                appId: any(named: 'appId'),
+                patchId: any(named: 'patchId'),
+                channelId: any(named: 'channelId'),
+                platforms: any(named: 'platforms'),
+              ),
+            );
+          },
+        );
+
+        test(
+          'handles non-413 CodePushException and generic errors during asset '
+          'upload',
+          () async {
+            final assetPlan = const AssetPatchPlanner().plan(
+              releaseAssets: const {},
+              patchAssets: {'assets/a.bin': Uint8List(4)},
+            );
+            when(
+              () => codePushClient.createPatchAssetUploads(
+                appId: any(named: 'appId'),
+                patchId: any(named: 'patchId'),
+                blobs: any(named: 'blobs'),
+              ),
+            ).thenThrow(
+              const CodePushException(
+                message: 'Server error',
+                statusCode: HttpStatus.internalServerError,
+              ),
+            );
+
+            await expectLater(
+              () => runWithOverrides(
+                () => codePushClientWrapper.uploadAndCommitPatchAssets(
+                  appId: appId,
+                  patchId: patchId,
+                  assetPlan: assetPlan,
+                ),
+              ),
+              exitsWithCode(ExitCode.software),
+            );
+
+            when(
+              () => codePushClient.createPatchAssetUploads(
+                appId: any(named: 'appId'),
+                patchId: any(named: 'patchId'),
+                blobs: any(named: 'blobs'),
+              ),
+            ).thenThrow(Exception('network down'));
+
+            await expectLater(
+              () => runWithOverrides(
+                () => codePushClientWrapper.uploadAndCommitPatchAssets(
+                  appId: appId,
+                  patchId: patchId,
+                  assetPlan: assetPlan,
+                ),
+              ),
+              exitsWithCode(ExitCode.software),
+            );
+          },
+        );
       });
     });
 

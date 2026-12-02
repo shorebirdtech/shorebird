@@ -42,6 +42,10 @@ class Plan {
     required this.billingInterval,
     required this.billingIntervalCount,
     required this.subscriberSince,
+    required this.appOverageCentsPerApp,
+    required this.patchOverageEnabled,
+    required this.appOverageEnabled,
+    required this.overageSpendCapCents,
   });
 
   /// Converts a `Map<String, dynamic>` to a [Plan].
@@ -88,6 +92,11 @@ class Plan {
         subscriberSince: maybeParseDateTime(
           checkedKey(json, 'subscriber_since') as String?,
         ),
+        appOverageCentsPerApp: json['app_overage_cents_per_app'] as int,
+        patchOverageEnabled: json['patch_overage_enabled'] as bool,
+        appOverageEnabled: json['app_overage_enabled'] as bool,
+        overageSpendCapCents:
+            checkedKey(json, 'overage_spend_cap_cents') as int?,
       ),
     );
   }
@@ -220,6 +229,21 @@ class Plan {
   /// changes. Null without a subscription.
   final DateTime? subscriberSince;
 
+  /// What one active app past `app_slots` costs each month, in cents.
+  final int appOverageCentsPerApp;
+
+  /// Whether the account has turned patch install overage on. Off for
+  /// a new account.
+  final bool patchOverageEnabled;
+
+  /// Whether the account has turned app overage on. Off for a new
+  /// account. Apps past `app_slots` are refused while it is off.
+  final bool appOverageEnabled;
+
+  /// The most the account agrees to pay for overage each month, in
+  /// cents, shared by patch and app overage. Null for no cap.
+  final int? overageSpendCapCents;
+
   /// Converts a [Plan] to a `Map<String, dynamic>`.
   Map<String, dynamic> toJson() {
     return {
@@ -249,6 +273,10 @@ class Plan {
       'billing_interval': billingInterval,
       'billing_interval_count': billingIntervalCount,
       'subscriber_since': subscriberSince?.toUtc().toIso8601String(),
+      'app_overage_cents_per_app': appOverageCentsPerApp,
+      'patch_overage_enabled': patchOverageEnabled,
+      'app_overage_enabled': appOverageEnabled,
+      'overage_spend_cap_cents': overageSpendCapCents,
     };
   }
 
@@ -280,6 +308,10 @@ class Plan {
     billingInterval,
     billingIntervalCount,
     subscriberSince,
+    appOverageCentsPerApp,
+    patchOverageEnabled,
+    appOverageEnabled,
+    overageSpendCapCents,
   ]);
 
   @override
@@ -311,6 +343,10 @@ class Plan {
         listsEqual(availableRoles, other.availableRoles) &&
         billingInterval == other.billingInterval &&
         billingIntervalCount == other.billingIntervalCount &&
-        subscriberSince == other.subscriberSince;
+        subscriberSince == other.subscriberSince &&
+        appOverageCentsPerApp == other.appOverageCentsPerApp &&
+        patchOverageEnabled == other.patchOverageEnabled &&
+        appOverageEnabled == other.appOverageEnabled &&
+        overageSpendCapCents == other.overageSpendCapCents;
   }
 }

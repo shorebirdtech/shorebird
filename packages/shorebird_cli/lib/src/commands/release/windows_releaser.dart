@@ -13,6 +13,7 @@ import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
+import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 
 /// {@template windows_releaser}
 /// Functions to create a Windows release.
@@ -32,7 +33,26 @@ class WindowsReleaser extends Releaser {
   String get supplementPlatformSubdir => 'windows';
 
   @override
-  String get supplementArtifactArch => 'windows_supplement';
+  String get supplementArtifactArch =>
+      windowsSupplementArtifactArch(windowsTargetArch);
+
+  @override
+  Version get minimumFlutterVersion => windowsTargetArch == Arch.arm64
+      ? minimumSupportedWindowsArm64FlutterVersion
+      : super.minimumFlutterVersion;
+
+  /// A release built on one architecture can take the other's build: an app
+  /// shipped for x64 and arm64 is released once on each kind of machine.
+  @override
+  Future<bool> addsToActiveRelease(Release release) async {
+    final existing = await codePushClientWrapper.maybeGetReleaseArtifact(
+      appId: release.appId,
+      releaseId: release.id,
+      arch: windowsReleaseArtifactArch(windowsTargetArch),
+      platform: releaseType.releasePlatform,
+    );
+    return existing == null;
+  }
 
   @override
   String get artifactDisplayName => 'Windows app';
@@ -86,6 +106,7 @@ class WindowsReleaser extends Releaser {
     return codePushClientWrapper.prepareWindowsReleaseArtifacts(
       releaseDirectory: releaseDir,
       stagingDirectory: stagingDirectory,
+      arch: windowsReleaseArtifactArch(windowsTargetArch),
     );
   }
 

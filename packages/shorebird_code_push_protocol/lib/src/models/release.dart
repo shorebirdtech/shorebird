@@ -25,6 +25,7 @@ class Release {
     @deprecated this.platformStatuses,
     this.notes,
     this.flutterRevisionIssue,
+    this.supportsAssets = false,
   });
 
   /// Converts a `Map<String, dynamic>` to a [Release].
@@ -58,6 +59,7 @@ class Release {
         flutterRevisionIssue: FlutterRevisionIssue.maybeFromJson(
           json['flutter_revision_issue'] as Map<String, dynamic>?,
         ),
+        supportsAssets: (json['supports_assets'] as bool?) ?? false,
       ),
     );
   }
@@ -115,6 +117,10 @@ class Release {
   /// them is not affected.
   final FlutterRevisionIssue? flutterRevisionIssue;
 
+  /// Whether over-the-air Flutter asset patching is enabled for this
+  /// release.
+  final bool supportsAssets;
+
   /// Converts a [Release] to a `Map<String, dynamic>`.
   Map<String, dynamic> toJson() {
     return {
@@ -134,6 +140,7 @@ class Release {
       'updated_at': updatedAt.toUtc().toIso8601String(),
       'notes': ?notes,
       'flutter_revision_issue': ?flutterRevisionIssue?.toJson(),
+      'supports_assets': supportsAssets,
     };
   }
 
@@ -151,6 +158,7 @@ class Release {
     updatedAt,
     notes,
     flutterRevisionIssue,
+    supportsAssets,
   ]);
 
   @override
@@ -168,6 +176,7 @@ class Release {
         createdAt == other.createdAt &&
         updatedAt == other.updatedAt &&
         notes == other.notes &&
-        flutterRevisionIssue == other.flutterRevisionIssue;
+        flutterRevisionIssue == other.flutterRevisionIssue &&
+        supportsAssets == other.supportsAssets;
   }
 }

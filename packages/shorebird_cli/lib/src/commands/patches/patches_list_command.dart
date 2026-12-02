@@ -32,10 +32,12 @@ class PatchesListCommand extends ShorebirdCommand
   @override
   String get description =>
       'List patches for a release.\n\n'
-      'Example output (one line per patch):\n'
-      '  42  #1  track: stable\n'
-      '  43  #2  [no track]\n'
-      '  44  #3  track: beta  [rolled back]\n\n'
+      'Example output (one line per patch number):\n'
+      '  #1  android  track: stable\n'
+      '  #2  android, ios  [no track]\n'
+      '  #3  android, ios  track: beta  [rolled back]\n'
+      '  #4  android, ios  on different tracks (android: stable (10%), '
+      'ios: beta)\n\n'
       '${ShorebirdCommand.jsonHint(_jsonExample)}';
 
   @override
@@ -65,15 +67,7 @@ class PatchesListCommand extends ShorebirdCommand
       return ExitCode.success.code;
     }
 
-    for (final patch in patches) {
-      final id = patch.id;
-      final number = lightCyan.wrap('#${patch.number}');
-      final channel = patch.channel != null
-          ? '  track: ${patch.channel}'
-          : '  [no track]';
-      final rolledBack = patch.isRolledBack ? '  [rolled back]' : '';
-      logger.info('$id  $number$channel$rolledBack');
-    }
+    groupByNumber(patches).map(formatPatchNumberLine).forEach(logger.info);
 
     return ExitCode.success.code;
   }
