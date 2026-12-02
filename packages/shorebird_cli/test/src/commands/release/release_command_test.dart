@@ -18,11 +18,11 @@ import 'package:shorebird_cli/src/commands/release/release.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/config/config.dart';
 import 'package:shorebird_cli/src/extensions/arg_results.dart';
-import 'package:shorebird_cli/src/flutter_version_constraints.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/platform.dart';
+import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/release_bundle.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_documentation.dart';
@@ -900,6 +900,7 @@ void main() {
             stagingDirectory: any(named: 'stagingDirectory'),
           ),
         ).thenAnswer((_) async => null);
+        when(() => releaser.symbolIndexes).thenReturn(const {});
       });
 
       test('saves a bundle instead of publishing', () async {
@@ -1033,6 +1034,36 @@ void main() {
             () => logger.info(any(that: contains('shorebird upload "$path"'))),
           ).called(1);
         });
+      });
+
+      test(
+        'carries the symbol indexes and deletes the debug info directory',
+        () async {
+          final index = File(
+            p.join(projectRoot.path, 'app.android-arm64.sbsymbols'),
+          )..writeAsStringSync('sbsy');
+          when(
+            () => releaser.symbolIndexes,
+          ).thenReturn({Arch.arm64: index});
+          await runWithOverrides(command.run);
+          final bundle = await ReleaseBundle.extract(
+            file: bundleAt('release-$releaseVersion-android.zip'),
+            directory: Directory.systemTemp.createTempSync(),
+          );
+          expect(bundle.symbols.single.arch, equals('aarch64'));
+          expect(bundle.symbols.single.file.readAsStringSync(), 'sbsy');
+          verify(releaser.deleteTempSplitDebugInfoDirectory).called(1);
+        },
+      );
+
+      test('names a Windows bundle after its architecture', () async {
+        when(() => releaser.releaseType).thenReturn(ReleaseType.windows);
+        when(() => releaser.bundleNameSuffix).thenReturn('arm64');
+        await runWithOverrides(command.run);
+        expect(
+          bundleAt('release-$releaseVersion-windows-arm64.zip').existsSync(),
+          isTrue,
+        );
       });
 
       test('names the bundle after the flavor', () async {

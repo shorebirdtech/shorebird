@@ -12,6 +12,7 @@ import 'package:shorebird_cli/src/logging/shorebird_logger.dart';
 import 'package:shorebird_cli/src/release_bundle.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_validator.dart';
+import 'package:shorebird_cli/src/third_party/flutter_tools/lib/src/base/process.dart';
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 import 'package:test/test.dart';
 
@@ -74,6 +75,8 @@ void main() {
       String? target,
       bool withSupplement = false,
       ArtifactSigningRequest? signing,
+      bool windowsArm64 = false,
+      bool withSymbols = false,
     }) {
       File file(String name, String contents) =>
           File(p.join(tempDir.path, 'build', name))
@@ -83,27 +86,37 @@ void main() {
         appId: appId,
         flavor: flavor,
         target: target,
-        releaseType: ReleaseType.android,
+        releaseType: windowsArm64 ? ReleaseType.windows : ReleaseType.android,
         releaseVersion: releaseVersion,
         flutterRevision: flutterRevision,
         flutterVersion: '3.35.0',
         shorebirdVersion: '1.6.0',
         metadata: metadata,
         artifacts: [
-          ReleaseArtifactUpload(
-            file: file('libapp.so', 'arm64'),
-            name: 'aarch64',
-            arch: 'aarch64',
-            platform: ReleasePlatform.android,
-            canSideload: false,
-          ),
-          ReleaseArtifactUpload(
-            file: file('app-release.aab', 'aab'),
-            name: 'aab',
-            arch: 'aab',
-            platform: ReleasePlatform.android,
-            canSideload: true,
-          ),
+          if (windowsArm64)
+            ReleaseArtifactUpload(
+              file: file('windows.zip', 'windows'),
+              name: 'win_archive_arm64',
+              arch: 'win_archive_arm64',
+              platform: ReleasePlatform.windows,
+              canSideload: true,
+            )
+          else ...[
+            ReleaseArtifactUpload(
+              file: file('libapp.so', 'arm64'),
+              name: 'aarch64',
+              arch: 'aarch64',
+              platform: ReleasePlatform.android,
+              canSideload: false,
+            ),
+            ReleaseArtifactUpload(
+              file: file('app-release.aab', 'aab'),
+              name: 'aab',
+              arch: 'aab',
+              platform: ReleasePlatform.android,
+              canSideload: true,
+            ),
+          ],
         ],
         supplement: withSupplement
             ? ReleaseArtifactUpload(
@@ -115,6 +128,10 @@ void main() {
               )
             : null,
         signing: signing,
+        symbols: [
+          if (withSymbols)
+            (arch: 'aarch64', file: file('app.sbsymbols', 'sbsy')),
+        ],
       ).writeTo(bundleFile);
     }
 
@@ -137,6 +154,8 @@ void main() {
       registerFallbackValue(ReleaseStatus.draft);
       registerFallbackValue(<ReleaseArtifactUpload>[]);
       registerFallbackValue(release());
+      registerFallbackValue(SymbolsFormat.sbsymbols);
+      registerFallbackValue(File(''));
     });
 
     setUp(() {
@@ -192,6 +211,17 @@ void main() {
         ),
       ).thenAnswer((_) async {});
 
+      when(
+        () => codePushClientWrapper.createReleaseSymbols(
+          appId: any(named: 'appId'),
+          releaseId: any(named: 'releaseId'),
+          platform: any(named: 'platform'),
+          arch: any(named: 'arch'),
+          format: any(named: 'format'),
+          symbols: any(named: 'symbols'),
+        ),
+      ).thenAnswer((_) async {});
+
       command = runWithOverrides(UploadCommand.new)
         ..testArgResults = argResults;
     });
@@ -243,7 +273,7 @@ void main() {
       bundleFile.writeAsStringSync('not a zip');
       expect(await runWithOverrides(command.run), equals(ExitCode.data.code));
       verify(
-        () => logger.err(any(that: contains('is not a release bundle'))),
+        () => logger.err(any(that: contains('is not a zip file'))),
       ).called(1);
       verifyNever(
         () => codePushClientWrapper.getApp(appId: any(named: 'appId')),
@@ -441,6 +471,252 @@ void main() {
         );
       },
     );
+
+    group('patch signing policy', () {
+      final strictApp = AppMetadata(
+        appId: appId,
+        displayName: 'My App',
+        createdAt: DateTime(2026),
+        updatedAt: DateTime(2026),
+        patchSigningRequired: true,
+        enterpriseName: 'Acme',
+      );
+
+      setUp(() {
+        when(
+          () => codePushClientWrapper.getApp(appId: any(named: 'appId')),
+        ).thenAnswer((_) async => strictApp);
+      });
+
+      test('refuses an unsigned bundle when signing is required', () async {
+        await writeBundle(
+          signing: const ArtifactSigningRequest(
+            mode: ReleaseSigningMode.unsigned,
+          ),
+        );
+        expect(
+          await runWithOverrides(command.run),
+          equals(ExitCode.noPerm.code),
+        );
+        verify(
+          () => logger.err(
+            any(that: contains('Acme requires patch signing')),
+          ),
+        ).called(1);
+        verifyNever(
+          () => codePushClientWrapper.createRelease(
+            appId: any(named: 'appId'),
+            version: any(named: 'version'),
+            flutterRevision: any(named: 'flutterRevision'),
+            flutterVersion: any(named: 'flutterVersion'),
+            platform: any(named: 'platform'),
+          ),
+        );
+      });
+
+      test('refuses a bundle that embeds no key', () async {
+        await writeBundle();
+        expect(
+          await runWithOverrides(command.run),
+          equals(ExitCode.noPerm.code),
+        );
+      });
+
+      test('publishes a signed bundle', () async {
+        await writeBundle(
+          signing: const ArtifactSigningRequest(
+            mode: ReleaseSigningMode.managed,
+            keyId: 7,
+          ),
+        );
+        expect(
+          await runWithOverrides(command.run),
+          equals(ExitCode.success.code),
+        );
+      });
+    });
+
+    group('symbols', () {
+      test('uploads them when crash reporting is on', () async {
+        when(
+          () => codePushClientWrapper.getApp(appId: any(named: 'appId')),
+        ).thenAnswer(
+          (_) async => AppMetadata(
+            appId: appId,
+            displayName: 'My App',
+            createdAt: DateTime(2026),
+            updatedAt: DateTime(2026),
+            crashReportingEnabled: true,
+          ),
+        );
+        await writeBundle(withSymbols: true);
+        await runWithOverrides(command.run);
+        final symbols =
+            verify(
+                  () => codePushClientWrapper.createReleaseSymbols(
+                    appId: appId,
+                    releaseId: 42,
+                    platform: ReleasePlatform.android,
+                    arch: 'aarch64',
+                    format: SymbolsFormat.sbsymbols,
+                    symbols: captureAny(named: 'symbols'),
+                  ),
+                ).captured.single
+                as File;
+        expect(symbols.path, endsWith('app.sbsymbols'));
+      });
+
+      test('skips them when crash reporting is off', () async {
+        await writeBundle(withSymbols: true);
+        await runWithOverrides(command.run);
+        verifyNever(
+          () => codePushClientWrapper.createReleaseSymbols(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            platform: any(named: 'platform'),
+            arch: any(named: 'arch'),
+            format: any(named: 'format'),
+            symbols: any(named: 'symbols'),
+          ),
+        );
+      });
+    });
+
+    group('a Windows release already active', () {
+      setUp(() {
+        when(
+          () => codePushClientWrapper.maybeGetRelease(
+            appId: any(named: 'appId'),
+            releaseVersion: any(named: 'releaseVersion'),
+          ),
+        ).thenAnswer(
+          (_) async => release(
+            statuses: {ReleasePlatform.windows: ReleaseStatus.active},
+          ),
+        );
+      });
+
+      test('takes an architecture it lacks, and stays active', () async {
+        when(
+          () => codePushClientWrapper.maybeGetReleaseArtifact(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            arch: any(named: 'arch'),
+            platform: any(named: 'platform'),
+          ),
+        ).thenAnswer((_) async => null);
+        await writeBundle(windowsArm64: true);
+        expect(
+          await runWithOverrides(command.run),
+          equals(ExitCode.success.code),
+        );
+        verify(
+          () => codePushClientWrapper.maybeGetReleaseArtifact(
+            appId: appId,
+            releaseId: 42,
+            arch: 'win_archive_arm64',
+            platform: ReleasePlatform.windows,
+          ),
+        ).called(1);
+        verifyNever(
+          () => codePushClientWrapper.ensureReleaseIsNotActive(
+            release: any(named: 'release'),
+            platform: any(named: 'platform'),
+          ),
+        );
+        verifyNever(
+          () => codePushClientWrapper.updateReleaseStatus(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            platform: any(named: 'platform'),
+            status: ReleaseStatus.draft,
+            metadata: any(named: 'metadata'),
+          ),
+        );
+        verify(
+          () => codePushClientWrapper.updateReleaseStatus(
+            appId: appId,
+            releaseId: 42,
+            platform: ReleasePlatform.windows,
+            status: ReleaseStatus.active,
+            metadata: metadata,
+          ),
+        ).called(1);
+      });
+
+      test('is refused when it has the architecture already', () async {
+        when(
+          () => codePushClientWrapper.maybeGetReleaseArtifact(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            arch: any(named: 'arch'),
+            platform: any(named: 'platform'),
+          ),
+        ).thenAnswer(
+          (_) async => const ReleaseArtifact(
+            id: 1,
+            releaseId: 42,
+            arch: 'win_archive_arm64',
+            platform: ReleasePlatform.windows,
+            hash: 'hash',
+            size: 1,
+            url: 'https://example.com',
+            canSideload: true,
+          ),
+        );
+        when(
+          () => codePushClientWrapper.ensureReleaseIsNotActive(
+            release: any(named: 'release'),
+            platform: any(named: 'platform'),
+          ),
+        ).thenThrow(ProcessExit(ExitCode.software.code));
+        await writeBundle(windowsArm64: true);
+        await expectLater(
+          runWithOverrides(command.run),
+          throwsA(isA<ProcessExit>()),
+        );
+        verifyNever(
+          () => codePushClientWrapper.uploadReleaseArtifacts(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            artifacts: any(named: 'artifacts'),
+            message: any(named: 'message'),
+          ),
+        );
+      });
+
+      test('refuses any other platform', () async {
+        when(
+          () => codePushClientWrapper.maybeGetRelease(
+            appId: any(named: 'appId'),
+            releaseVersion: any(named: 'releaseVersion'),
+          ),
+        ).thenAnswer(
+          (_) async => release(
+            statuses: {ReleasePlatform.android: ReleaseStatus.active},
+          ),
+        );
+        when(
+          () => codePushClientWrapper.ensureReleaseIsNotActive(
+            release: any(named: 'release'),
+            platform: any(named: 'platform'),
+          ),
+        ).thenThrow(ProcessExit(ExitCode.software.code));
+        await writeBundle();
+        await expectLater(
+          runWithOverrides(command.run),
+          throwsA(isA<ProcessExit>()),
+        );
+        verifyNever(
+          () => codePushClientWrapper.maybeGetReleaseArtifact(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            arch: any(named: 'arch'),
+            platform: any(named: 'platform'),
+          ),
+        );
+      });
+    });
 
     group('with --json', () {
       Future<({int exitCode, Map<String, dynamic> json})> runJson() =>

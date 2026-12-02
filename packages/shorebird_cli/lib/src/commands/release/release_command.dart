@@ -736,6 +736,7 @@ Flutter, it must equal the version of the app that embeds the module.''',
           'release',
           releaseVersion,
           releaser.releaseType.cliName,
+          ?releaser.bundleNameSuffix,
           ?flavor,
         ].join('-').replaceAll(RegExp('[^A-Za-z0-9.+_-]'), '_'),
       ),
@@ -763,6 +764,13 @@ Flutter, it must equal the version of the app that embeds the module.''',
         artifacts: artifacts,
         supplement: supplement,
         signing: releaser.signing,
+        // Extracted by prepareSupplementArtifact, only when the app has crash
+        // reporting on, as `shorebird release` would have uploaded them.
+        symbols: [
+          for (final MapEntry(key: arch, value: file)
+              in releaser.symbolIndexes.entries)
+            (arch: arch.arch, file: file),
+        ],
       );
       final progress = logger.progress('Saving release bundle');
       try {
@@ -774,6 +782,7 @@ Flutter, it must equal the version of the app that embeds the module.''',
       progress.complete();
     } finally {
       stagingDirectory.deleteTemporarySync();
+      releaser.deleteTempSplitDebugInfoDirectory();
     }
 
     final bundlePath = '${bundleFile.path}.zip';

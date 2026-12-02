@@ -55,6 +55,10 @@ class WindowsReleaser extends Releaser {
   }
 
   @override
+  String get bundleNameSuffix =>
+      windowsTargetArch == Arch.arm64 ? 'arm64' : 'x64';
+
+  @override
   String get artifactDisplayName => 'Windows app';
 
   @override

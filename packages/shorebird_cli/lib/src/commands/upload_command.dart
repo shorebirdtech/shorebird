@@ -98,15 +98,35 @@ class UploadCommand extends ShorebirdCommand {
     final platform = bundle.platform;
     final app = await codePushClientWrapper.getApp(appId: appId);
 
+    // As `shorebird release` checks before building: the server refuses an
+    // unsigned release when the app's enterprise requires patch signing, and
+    // the policy may have changed since the bundle was built.
+    final signingMode = bundle.signing?.mode ?? ReleaseSigningMode.unsigned;
+    if ((app.patchSigningRequired ?? false) &&
+        signingMode == ReleaseSigningMode.unsigned) {
+      return reportError(
+        message:
+            '${app.enterpriseName ?? 'Your enterprise'} requires patch '
+            'signing, but this bundle was built without it.',
+        hint:
+            'Build the bundle again without --no-patch-signing: '
+            'shorebird release --no-upload.',
+        exitCode: ExitCode.noPerm.code,
+      );
+    }
+
     final existingRelease = await codePushClientWrapper.maybeGetRelease(
       appId: appId,
       releaseVersion: bundle.releaseVersion,
     );
+    final isActive = existingRelease?.isActiveOn(platform) ?? false;
     if (existingRelease != null) {
-      codePushClientWrapper.ensureReleaseIsNotActive(
-        release: existingRelease,
-        platform: platform,
-      );
+      if (!isActive || !await _addsToActiveRelease(existingRelease, bundle)) {
+        codePushClientWrapper.ensureReleaseIsNotActive(
+          release: existingRelease,
+          platform: platform,
+        );
+      }
       // All artifacts of a release must be built with the same Flutter
       // revision.
       if (existingRelease.flutterRevision != bundle.flutterRevision) {
@@ -156,12 +176,17 @@ ${switch (bundle.signing?.mode) {
           flutterVersion: bundle.flutterVersion,
           platform: platform,
         );
-    await codePushClientWrapper.updateReleaseStatus(
-      appId: appId,
-      releaseId: release.id,
-      platform: platform,
-      status: ReleaseStatus.draft,
-    );
+    // A release already active on this platform (one this bundle adds an
+    // architecture to) stays active, so its devices keep getting patches
+    // while this uploads, as with `shorebird release`.
+    if (!isActive) {
+      await codePushClientWrapper.updateReleaseStatus(
+        appId: appId,
+        releaseId: release.id,
+        platform: platform,
+        status: ReleaseStatus.draft,
+      );
+    }
     await codePushClientWrapper.uploadReleaseArtifacts(
       appId: appId,
       releaseId: release.id,
@@ -176,6 +201,20 @@ ${switch (bundle.signing?.mode) {
         signing: bundle.signing,
         message: 'Uploading supplement artifacts',
       );
+    }
+    // The bundle holds symbols only if crash reporting was on when it was
+    // built; `shorebird release` uploads them only while it is still on.
+    if (app.crashReportingEnabled) {
+      for (final symbols in bundle.symbols) {
+        await codePushClientWrapper.createReleaseSymbols(
+          appId: appId,
+          releaseId: release.id,
+          platform: platform,
+          arch: symbols.arch,
+          format: SymbolsFormat.sbsymbols,
+          symbols: symbols.file,
+        );
+      }
     }
     await codePushClientWrapper.updateReleaseStatus(
       appId: appId,
@@ -220,5 +259,27 @@ ${switch (bundle.signing?.mode) {
         '${lightCyan.wrap(patchCommand)}',
       );
     return ExitCode.success.code;
+  }
+
+  /// Whether [bundle] may add its artifacts to [release], which is already
+  /// active on the bundle's platform: the rule `shorebird release` applies
+  /// (`Releaser.addsToActiveRelease`). Windows builds one architecture per
+  /// machine, so a bundle may add an architecture the release doesn't have
+  /// yet; any other platform's release is complete once active.
+  Future<bool> _addsToActiveRelease(
+    Release release,
+    ReleaseBundle bundle,
+  ) async {
+    if (bundle.platform != ReleasePlatform.windows) return false;
+    for (final artifact in bundle.artifacts) {
+      final existing = await codePushClientWrapper.maybeGetReleaseArtifact(
+        appId: release.appId,
+        releaseId: release.id,
+        arch: artifact.arch,
+        platform: bundle.platform,
+      );
+      if (existing != null) return false;
+    }
+    return true;
   }
 }

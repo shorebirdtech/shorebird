@@ -162,6 +162,48 @@ void main() {
       expect(read.supplement!.file.readAsStringSync(), equals('supplement'));
     });
 
+    test('round-trips symbol indexes', () async {
+      final bundle = ReleaseBundle(
+        appId: 'app-id',
+        releaseType: ReleaseType.android,
+        releaseVersion: '1.0.0+1',
+        flutterRevision: 'deadbeef',
+        shorebirdVersion: '1.6.0',
+        metadata: const {},
+        artifacts: androidBundle().artifacts,
+        symbols: [
+          (arch: 'aarch64', file: writeFile('symbols/app.sbsymbols', 'arm64')),
+          (arch: 'arm', file: writeFile('symbols-arm/app.sbsymbols', 'arm')),
+        ],
+      );
+      await bundle.writeTo(bundleFile);
+      final extracted = await ReleaseBundle.extract(
+        file: bundleFile,
+        directory: extractDir,
+      );
+      expect(
+        [
+          for (final s in extracted.symbols)
+            (
+              s.arch,
+              s.file.readAsStringSync(),
+              p.isWithin(extractDir.path, s.file.path),
+            ),
+        ],
+        equals([('aarch64', 'arm64', true), ('arm', 'arm', true)]),
+      );
+    });
+
+    test('reads a bundle written before symbols were carried', () async {
+      await androidBundle().writeTo(bundleFile);
+      editManifest((manifest) => manifest.remove('symbols'));
+      final extracted = await ReleaseBundle.extract(
+        file: bundleFile,
+        directory: extractDir,
+      );
+      expect(extracted.symbols, isEmpty);
+    });
+
     test('round-trips how the build is signed', () async {
       const signing = ArtifactSigningRequest(
         mode: ReleaseSigningMode.managed,
@@ -189,14 +231,20 @@ void main() {
         bundleFile
           ..createSync(recursive: true)
           ..writeAsStringSync('not a zip');
-        expect(extract, throwsBundleError('is not a release bundle'));
+        expect(
+          extract,
+          throwsBundleError('is not a zip file, or it is damaged'),
+        );
       });
 
       test('a truncated zip', () async {
         await androidBundle().writeTo(bundleFile);
         final bytes = bundleFile.readAsBytesSync();
         bundleFile.writeAsBytesSync(bytes.sublist(0, bytes.length - 10));
-        expect(extract, throwsBundleError('is not a release bundle'));
+        expect(
+          extract,
+          throwsBundleError('is not a zip file, or it is damaged'),
+        );
       });
 
       test('a zip with no manifest', () {
