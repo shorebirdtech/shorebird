@@ -352,6 +352,24 @@ void main() {
           );
         });
 
+        test('throws when the file is truncated', () async {
+          final aab = writeZip('app.aab', {
+            'base/lib/arm64-v8a/libapp.so': 'arm64 code'.codeUnits,
+          });
+          final bytes = aab.readAsBytesSync();
+          aab.writeAsBytesSync(bytes.sublist(0, bytes.length - 10));
+          await expectLater(
+            differences(aab),
+            throwsA(
+              isA<StoreBinaryException>().having(
+                (e) => e.message,
+                'message',
+                contains('Could not read'),
+              ),
+            ),
+          );
+        });
+
         test('throws for a file that is not an .aab or .apk', () async {
           await expectLater(
             differences(writeFile('app.ipa', [0])),

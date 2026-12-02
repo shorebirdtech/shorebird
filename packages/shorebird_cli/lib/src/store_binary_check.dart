@@ -184,7 +184,8 @@ abstract final class StoreBinaryCheck {
     final input = InputFileStream(path);
     try {
       return {
-        for (final entry in ZipDecoder().decodeStream(input).files)
+        for (final entry
+            in ZipDecoder().decodeStream(input, verify: true).files)
           if (entry.isFile)
             if (_libappEntry.firstMatch(entry.name) case final match?)
               match.group(1)!: sha256.convert(entry.content).toString(),
@@ -199,7 +200,8 @@ abstract final class StoreBinaryCheck {
   static String? _appFrameworkHash(String path, RegExp entryName) {
     final input = InputFileStream(path);
     try {
-      for (final entry in ZipDecoder().decodeStream(input).files) {
+      for (final entry
+          in ZipDecoder().decodeStream(input, verify: true).files) {
         if (entry.isFile && entryName.hasMatch(entry.name)) {
           return machOCodeHash(entry.content);
         }
