@@ -56,7 +56,13 @@ class MacosReleaser extends Releaser with AppleReleaserMixin {
   String get artifactDisplayName => 'macOS app';
 
   @override
-  List<Validator> get applePlatformValidators => doctor.macosCommandValidators;
+  List<Validator> get applePlatformValidators =>
+      // The executable memory entitlement depends on the Flutter the release
+      // builds with, which isn't installed yet: buildReleaseArtifacts checks
+      // it.
+      MacosEntitlementsValidator.withoutExecutableMemoryCheck(
+        doctor.macosCommandValidators,
+      );
 
   @override
   Future<void> assertArgsAreValid() async {
@@ -67,6 +73,7 @@ class MacosReleaser extends Releaser with AppleReleaserMixin {
   @override
   Future<FileSystemEntity> buildReleaseArtifacts() async {
     _builtArchitectures = null;
+    await MacosEntitlementsValidator.assertBeforeBuild();
     await runReleaseBuild(
       (buildArgs, base64PublicKey) => artifactBuilder.buildMacos(
         flavor: flavor,
@@ -95,6 +102,11 @@ class MacosReleaser extends Releaser with AppleReleaserMixin {
           'App',
         ),
       ),
+    );
+    // An App whose slices can't be read counts as universal, as it does for
+    // builtArchitectures.
+    MacosEntitlementsValidator.assertBuiltAppCanLoadPatches(
+      architectures: builtArchitectures,
     );
 
     return appDirectory;
