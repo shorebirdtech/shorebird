@@ -14,7 +14,22 @@
 //   patch 2 published          -> patch_2
 //   patch 2 rolled back        -> patch_1  (back to the prior patch)
 //   patch 2 rolled forward     -> patch_2
+//   patch 2 truncated on disk  -> release or patch_1, not a crash
 //   patches 2 and 1 rolled back -> release (back to the release)
+//
+// Every launch also loads a JSON asset from the bundle and prints what it
+// read, so each check also says the asset loads with and without a patch
+// installed. The patches don't change it: nothing builds an asset-carrying
+// patch yet.
+//
+// The truncated patch checks the updater's boot validation: an installed patch
+// whose file is shorter than the one downloaded must not be booted.
+//
+// All of this is the updater's shared Rust and the engine's shared code, with
+// no Android or iOS code of its own (where patches are stored is passed in,
+// and assets load as without Shorebird), so it runs on Linux, the cheapest
+// platform. patch_e2e.dart and boot_recovery_e2e.dart cover Android's own
+// paths.
 //
 // Booting patch 2 deletes patch 1 from disk, so rolling back 2 downloads 1
 // afresh: that step passes on the server's response alone. An updater that
@@ -41,7 +56,7 @@ Future<void> main(List<String> args) async {
   final xvfb = await startXvfb();
   await runE2e(
     title: 'Rollback on Linux, Flutter ${flutter ?? 'pinned by the CLI'}',
-    columns: ['Step', 'Expected', 'Runs', 'Result', 'Time'],
+    columns: ['Step', 'Expected', 'Runs', 'Asset', 'Result', 'Time'],
     body: () => run(work, flutter),
     tearDown: () async => xvfb.kill(),
   );
@@ -51,6 +66,8 @@ Future<void> main(List<String> args) async {
 /// step.
 Future<void> run(Directory work, String? flutter) async {
   final app = await createApp(work, 'linux', version: releaseVersion);
+  addAsset(app);
+  setMain(app, 'release');
   await timed(
     'release',
     () => sh(app, 'shorebird', [
@@ -72,7 +89,7 @@ Future<void> run(Directory work, String? flutter) async {
   final home = Directory('${work.path}/install_home')..createSync();
 
   for (final patch in ['patch_1', 'patch_2']) {
-    setLabel(app, patch);
+    setMain(app, patch);
     await timed(
       patch,
       () => sh(app, 'shorebird', [
@@ -93,6 +110,8 @@ Future<void> run(Directory work, String? flutter) async {
   await setRolledBack(app, 2, rolledBack: false);
   await check('patch 2 rolled forward', install, home, expected: 'patch_2');
 
+  await checkTruncated(install, home);
+
   await setRolledBack(app, 2, rolledBack: true);
   await setRolledBack(app, 1, rolledBack: true);
   await check(
@@ -101,6 +120,106 @@ Future<void> run(Directory work, String? flutter) async {
     home,
     expected: 'release',
   );
+}
+
+/// The value the bundled asset holds, which every launch must read.
+const assetValue = 'from-the-bundle';
+
+/// Bundles assets/e2e.json with the app.
+void addAsset(Directory app) {
+  File('${app.path}/assets/e2e.json')
+    ..createSync(recursive: true)
+    ..writeAsStringSync('{"value": "$assetValue"}\n');
+  File('${app.path}/pubspec.yaml').writeAsStringSync(
+    'flutter:\n  assets:\n    - assets/e2e.json\n',
+    mode: FileMode.append,
+  );
+}
+
+/// Makes the app load assets/e2e.json and print
+/// `e2e-label: <label> e2e-asset: <its value>`, or `missing` when it can't.
+void setMain(Directory app, String label) {
+  File('${app.path}/lib/main.dart').writeAsStringSync('''
+import 'dart:convert';
+
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  var asset = 'missing';
+  try {
+    final json = await rootBundle.loadString('assets/e2e.json');
+    asset = (jsonDecode(json) as Map<String, dynamic>)['value'] as String;
+  } catch (_) {}
+  print('e2e-label: $label e2e-asset: \$asset');
+}
+''');
+}
+
+/// The asset value the app printed in [log], if it printed one.
+String? assetIn(String log) =>
+    RegExp(r'e2e-asset: (\S+)').firstMatch(log)?.group(1);
+
+/// Cuts installed patch 2 to half its size, then launches the install once and
+/// checks it boots the release or patch 1 rather than crashing.
+Future<void> checkTruncated(Directory install, Directory home) async {
+  const step = 'patch 2 truncated on disk';
+  final patch = home
+      .listSync(recursive: true)
+      .whereType<File>()
+      .where((f) => f.path.endsWith('/patches/2/dlc.vmcode'))
+      .singleOrNull;
+  if (patch == null) throw Exception('Patch 2 is not installed under $home.');
+  final size = patch.lengthSync();
+  patch.openSync(mode: FileMode.append)
+    ..truncateSync(size ~/ 2)
+    ..closeSync();
+  print('Truncated ${patch.path} from $size to ${size ~/ 2} bytes.');
+
+  final stopwatch = Stopwatch()..start();
+  final process = await startLinux(install, home);
+  final (booted, log) = await watch(
+    process,
+    until: RegExp('e2e-label: '),
+    timeout: bootTimeout,
+  );
+  final exitCode = await process.exitCode;
+  final running = booted ? labelIn(log)! : 'nothing (exit code $exitCode)';
+  record(
+    step,
+    expected: 'release or patch_1',
+    pass: running == 'release' || running == 'patch_1',
+    running: running,
+    asset: assetIn(log),
+    elapsed: stopwatch.elapsed,
+    logs: {'launch': log},
+  );
+}
+
+/// Adds [step]'s row to the report: what it [expected], what was [running],
+/// and the [asset] value it read, which must be [assetValue].
+void record(
+  String step, {
+  required String expected,
+  required bool pass,
+  required String running,
+  required String? asset,
+  required Duration elapsed,
+  required Map<String, String> logs,
+}) {
+  final verdict = pass && asset == assetValue ? 'PASS' : 'FAIL';
+  if (verdict == 'FAIL') failed = true;
+  results.add(
+    '| $step | $expected | $running | ${asset ?? 'none'} | $verdict '
+    '| ${elapsed.inSeconds}s |',
+  );
+  print('$step: expected $expected, runs $running, asset $asset: $verdict');
+  if (verdict == 'FAIL') {
+    for (final MapEntry(:key, :value) in logs.entries) {
+      print('--- $key log\n$value');
+    }
+  }
 }
 
 /// Rolls patch [number] back, or forward, with the CLI.
@@ -134,14 +253,13 @@ Future<void> check(
     ({required until, required timeout}) =>
         launchLinux(install, home, until: until, timeout: timeout),
   );
-  final verdict = running == expected ? 'PASS' : 'FAIL';
-  if (verdict == 'FAIL') failed = true;
-  results.add(
-    '| $step | $expected | $running | $verdict '
-    '| ${stopwatch.elapsed.inSeconds}s |',
+  record(
+    step,
+    expected: expected,
+    pass: running == expected,
+    running: running,
+    asset: assetIn(bootLog),
+    elapsed: stopwatch.elapsed,
+    logs: {'update launch': updateLog, 'boot launch': bootLog},
   );
-  print('$step: expected $expected, runs $running: $verdict');
-  if (verdict == 'FAIL') {
-    print('--- update launch log\n$updateLog\n--- boot launch log\n$bootLog');
-  }
 }
