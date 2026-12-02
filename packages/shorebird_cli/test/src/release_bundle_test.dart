@@ -418,6 +418,49 @@ void main() {
       );
     });
 
+    group('extract refuses symbols', () {
+      Future<void> writeWithSymbols() => ReleaseBundle(
+        appId: 'app-id',
+        releaseType: ReleaseType.android,
+        releaseVersion: '1.0.0+1',
+        flutterRevision: 'deadbeef',
+        shorebirdVersion: '1.6.0',
+        metadata: const {},
+        artifacts: androidBundle().artifacts,
+        symbols: [
+          (arch: 'aarch64', file: writeFile('symbols/app.sbsymbols', 'arm64')),
+        ],
+      ).writeTo(bundleFile);
+
+      Map<String, dynamic> firstSymbols(Map<String, dynamic> m) =>
+          (m['symbols'] as List<dynamic>).first as Map<String, dynamic>;
+
+      test('at a path outside the bundle', () async {
+        await writeWithSymbols();
+        File(p.join(tempDir.path, 'outside.txt')).writeAsStringSync('x');
+        editManifest((m) => firstSymbols(m)['path'] = '../../outside.txt');
+        expect(extract, throwsBundleError('not a path inside the bundle'));
+      });
+
+      test('whose contents changed', () async {
+        await writeWithSymbols();
+        editManifest((m) => firstSymbols(m)['sha256'] = '00');
+        expect(extract, throwsBundleError('does not match the hash'));
+      });
+
+      test('the manifest lists but the zip lacks', () async {
+        await writeWithSymbols();
+        editManifest((m) => firstSymbols(m)['path'] = 'symbols/9/missing');
+        expect(extract, throwsBundleError('is missing symbols/9/missing'));
+      });
+
+      test('for an unknown architecture', () async {
+        await writeWithSymbols();
+        editManifest((m) => firstSymbols(m)['arch'] = 'web');
+        expect(extract, throwsBundleError('unknown architecture "web"'));
+      });
+    });
+
     group('extract refuses, besides', () {
       test('a bundle with no artifacts', () async {
         await androidBundle().writeTo(bundleFile);
