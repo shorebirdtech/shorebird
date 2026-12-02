@@ -2,8 +2,13 @@ import 'dart:io';
 
 import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as p;
+import 'package:platform/testing.dart';
+import 'package:pub_semver/pub_semver.dart';
+import 'package:pubspec_parse/pubspec_parse.dart';
 import 'package:scoped_deps/scoped_deps.dart';
+import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
+import 'package:shorebird_cli/src/shorebird_flutter.dart';
 import 'package:shorebird_cli/src/validators/validators.dart';
 import 'package:test/test.dart';
 
@@ -39,14 +44,31 @@ void main() {
 </plist>
 ''';
 
+    const entitlementsPlistWithNetworkOnly = '''
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.network.client</key>
+	<true/>
+</dict>
+</plist>
+''';
+
     late Directory projectRoot;
+    late NativePlatform platform;
     late ShorebirdEnv shorebirdEnv;
+    late ShorebirdFlutter shorebirdFlutter;
     late MacosEntitlementsValidator validator;
 
     R runWithOverrides<R>(R Function() body) {
       return runScoped(
         body,
-        values: {shorebirdEnvRef.overrideWith(() => shorebirdEnv)},
+        values: {
+          platformRef.overrideWith(() => platform),
+          shorebirdEnvRef.overrideWith(() => shorebirdEnv),
+          shorebirdFlutterRef.overrideWith(() => shorebirdFlutter),
+        },
       );
     }
 
@@ -68,9 +90,20 @@ void main() {
 
     setUp(() {
       projectRoot = Directory.systemTemp.createTempSync();
+      platform = TestNativePlatform(
+        operatingSystem: NativePlatform.macOS,
+        environment: {},
+      );
       shorebirdEnv = MockShorebirdEnv();
+      shorebirdFlutter = MockShorebirdFlutter();
 
       when(() => shorebirdEnv.getFlutterProjectRoot()).thenReturn(projectRoot);
+      when(() => shorebirdEnv.flutterRevision).thenReturn('deadbeef');
+      when(() => shorebirdEnv.getPubspecYaml()).thenReturn(null);
+      when(
+        () => shorebirdFlutter.getVersion(),
+      ).thenAnswer((_) async => Version(3, 50, 1));
+      when(() => shorebirdFlutter.getConfig()).thenReturn({});
 
       validator = MacosEntitlementsValidator();
     });
@@ -195,6 +228,111 @@ void main() {
               ),
               isTrue,
             );
+          });
+        });
+
+        group('when only the network entitlement is present', () {
+          setUp(() {
+            setUpProjectRoot(entitlements: entitlementsPlistWithNetworkOnly);
+          });
+
+          List<String> missingKeys(List<ValidationIssue> issues) => [
+            for (final issue in issues) issue.message,
+          ];
+
+          Future<List<ValidationIssue>> validate() =>
+              runWithOverrides(() => validator.validate());
+
+          void expectExecutableMemoryRequired(List<ValidationIssue> issues) {
+            expect(issues, hasLength(1));
+            expect(
+              missingKeys(issues).single,
+              contains(
+                MacosEntitlementsValidator.allowUnsignedExecutableMemoryKey,
+              ),
+            );
+          }
+
+          test('requires it before Flutter 3.50.2, even arm64 only', () async {
+            platform = TestNativePlatform(
+              operatingSystem: NativePlatform.macOS,
+              environment: {'FLUTTER_MACOS_ARM64_ONLY': 'true'},
+            );
+            expectExecutableMemoryRequired(await validate());
+          });
+
+          test('requires it when the Flutter version is unknown', () async {
+            when(
+              () => shorebirdFlutter.getVersion(),
+            ).thenAnswer((_) async => null);
+            expectExecutableMemoryRequired(await validate());
+          });
+
+          test('is not checked when checkExecutableMemory is false', () async {
+            validator = MacosEntitlementsValidator(
+              checkExecutableMemory: false,
+            );
+            expect(await validate(), isEmpty);
+            verifyNever(() => shorebirdFlutter.getVersion());
+          });
+
+          group('on Flutter 3.50.2', () {
+            setUp(() {
+              when(
+                () => shorebirdFlutter.getVersion(),
+              ).thenAnswer((_) async => Version(3, 50, 2));
+            });
+
+            test('requires it for a universal build', () async {
+              expectExecutableMemoryRequired(await validate());
+            });
+
+            test('allows leaving it out with flutter config '
+                '--enable-macos-arm64-only', () async {
+              when(
+                () => shorebirdFlutter.getConfig(),
+              ).thenReturn({'enable-macos-arm64-only': 'true'});
+              expect(await validate(), isEmpty);
+            });
+
+            test(
+              'allows leaving it out with FLUTTER_MACOS_ARM64_ONLY',
+              () async {
+                platform = TestNativePlatform(
+                  operatingSystem: NativePlatform.macOS,
+                  environment: {'FLUTTER_MACOS_ARM64_ONLY': 'TRUE'},
+                );
+                expect(await validate(), isEmpty);
+              },
+            );
+
+            test('flutter config --no-enable-macos-arm64-only overrides '
+                'FLUTTER_MACOS_ARM64_ONLY', () async {
+              platform = TestNativePlatform(
+                operatingSystem: NativePlatform.macOS,
+                environment: {'FLUTTER_MACOS_ARM64_ONLY': 'true'},
+              );
+              when(
+                () => shorebirdFlutter.getConfig(),
+              ).thenReturn({'enable-macos-arm64-only': 'false'});
+              expectExecutableMemoryRequired(await validate());
+            });
+
+            test('the pubspec.yaml setting overrides flutter config', () async {
+              when(
+                () => shorebirdFlutter.getConfig(),
+              ).thenReturn({'enable-macos-arm64-only': 'false'});
+              when(() => shorebirdEnv.getPubspecYaml()).thenReturn(
+                Pubspec.parse('''
+name: app
+flutter:
+  config:
+    enable-macos-arm64-only: true
+'''),
+              );
+              expect(await validate(), isEmpty);
+              verifyNever(() => shorebirdFlutter.getConfig());
+            });
           });
         });
 

@@ -13,6 +13,7 @@ import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/code_signer.dart';
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/commands/release/release.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/config/config.dart';
@@ -164,6 +165,42 @@ void main() {
         when(flavorValidator.validate).thenAnswer((_) async => []);
       });
 
+      test('leaves the executable memory entitlement to the build', () async {
+        when(() => doctor.macosCommandValidators).thenReturn([
+          MacosEntitlementsValidator(),
+          flavorValidator,
+        ]);
+        when(
+          () => shorebirdValidator.validatePreconditions(
+            checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
+            checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
+            validators: any(named: 'validators'),
+            supportedOperatingSystems: any(named: 'supportedOperatingSystems'),
+          ),
+        ).thenAnswer((_) async {});
+        await runWithOverrides(releaser.assertPreconditions);
+        final validators =
+            verify(
+                  () => shorebirdValidator.validatePreconditions(
+                    checkUserIsAuthenticated: true,
+                    checkShorebirdInitialized: true,
+                    validators: captureAny(named: 'validators'),
+                    supportedOperatingSystems: {NativePlatform.macOS},
+                  ),
+                ).captured.single
+                as List<Validator>;
+        expect(validators, hasLength(2));
+        expect(
+          validators.first,
+          isA<MacosEntitlementsValidator>().having(
+            (v) => v.checkExecutableMemory,
+            'checkExecutableMemory',
+            isFalse,
+          ),
+        );
+        expect(validators.last, flavorValidator);
+      });
+
       group('when validation fails', () {
         final exception = ValidationFailedException();
 
@@ -293,6 +330,81 @@ void main() {
         when(
           () => shorebirdFlutter.getVersionAndRevision(),
         ).thenAnswer((_) async => flutterVersionAndRevision);
+      });
+
+      group('when the executable memory entitlement is missing', () {
+        setUp(() {
+          when(
+            () => shorebirdEnv.getFlutterProjectRoot(),
+          ).thenReturn(projectRoot);
+          when(() => shorebirdEnv.flutterRevision).thenReturn('deadbeef');
+          when(() => shorebirdEnv.getPubspecYaml()).thenReturn(null);
+          when(() => shorebirdFlutter.getConfig()).thenReturn({
+            'enable-macos-arm64-only': 'true',
+          });
+          File(
+              p.join(
+                projectRoot.path,
+                'macos',
+                'Runner',
+                'Release.entitlements',
+              ),
+            )
+            ..createSync(recursive: true)
+            ..writeAsStringSync('''
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.network.client</key>
+	<true/>
+</dict>
+</plist>
+''');
+        });
+
+        test('fails before building with the target Flutter '
+            'before 3.50.2', () async {
+          when(
+            () => shorebirdFlutter.getVersion(),
+          ).thenAnswer((_) async => Version(3, 50, 1));
+          await expectLater(
+            () => runWithOverrides(releaser.buildReleaseArtifacts),
+            throwsA(
+              isA<CommandError>().having(
+                (e) => e.message,
+                'message',
+                contains(
+                  MacosEntitlementsValidator.allowUnsignedExecutableMemoryKey,
+                ),
+              ),
+            ),
+          );
+          verifyNever(
+            () => artifactBuilder.buildMacos(
+              flavor: any(named: 'flavor'),
+              target: any(named: 'target'),
+              args: any(named: 'args'),
+              base64PublicKey: any(named: 'base64PublicKey'),
+            ),
+          );
+        });
+
+        test('builds an arm64-only app with the target Flutter '
+            '3.50.2', () async {
+          when(
+            () => shorebirdFlutter.getVersion(),
+          ).thenAnswer((_) async => Version(3, 50, 2));
+          await runWithOverrides(releaser.buildReleaseArtifacts);
+          verify(
+            () => artifactBuilder.buildMacos(
+              flavor: any(named: 'flavor'),
+              target: any(named: 'target'),
+              args: any(named: 'args'),
+              base64PublicKey: any(named: 'base64PublicKey'),
+            ),
+          ).called(1);
+        });
       });
 
       group('when flavor is provided', () {
