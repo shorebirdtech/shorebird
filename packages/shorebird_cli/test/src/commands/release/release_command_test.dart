@@ -10,11 +10,14 @@ import 'package:platform/testing.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/artifact_builder/build_trace_session.dart';
+import 'package:shorebird_cli/src/artifact_builder/shorebird_tracer.dart';
+import 'package:shorebird_cli/src/build_history.dart';
 import 'package:shorebird_cli/src/cache.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/commands/release/release.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/config/config.dart';
+import 'package:shorebird_cli/src/extensions/arg_results.dart';
 import 'package:shorebird_cli/src/flutter_version_constraints.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
@@ -30,6 +33,7 @@ import 'package:shorebird_cli/src/third_party/flutter_tools/lib/src/base/process
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 import 'package:test/test.dart';
 
+import '../../fakes.dart';
 import '../../helpers.dart';
 import '../../matchers.dart';
 import '../../mocks.dart';
@@ -67,6 +71,8 @@ void main() {
     late ArgResults argResults;
     late ArtifactBuilder artifactBuilder;
     late Cache cache;
+    late BuildHistory buildHistory;
+    late CodePushClient codePushClient;
     late CodePushClientWrapper codePushClientWrapper;
     late Directory shorebirdRoot;
     late Directory projectRoot;
@@ -88,9 +94,11 @@ void main() {
             () => BuildTraceSession(commandStartedAt: DateTime(2023)),
           ),
           cacheRef.overrideWith(() => cache),
+          buildHistoryRef.overrideWith(() => buildHistory),
           codePushClientWrapperRef.overrideWith(() => codePushClientWrapper),
           loggerRef.overrideWith(() => logger),
           shorebirdEnvRef.overrideWith(() => shorebirdEnv),
+          shorebirdTracerRef.overrideWith(ShorebirdTracer.new),
           shorebirdFlutterRef.overrideWith(() => shorebirdFlutter),
           shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
         },
@@ -98,6 +106,7 @@ void main() {
     }
 
     setUpAll(() {
+      registerFallbackValue(FakeCreateBuildRunRequest());
       registerFallbackValue(Directory(''));
       registerFallbackValue(release);
       registerFallbackValue(ReleasePlatform.android);
@@ -115,11 +124,25 @@ void main() {
       ).thenAnswer((_) async {});
       when(artifactBuilder.writeBuildTraceSummary).thenReturn(null);
       cache = MockCache();
+      buildHistory = BuildHistory(runId: 'run-id');
+      codePushClient = MockCodePushClient();
       codePushClientWrapper = MockCodePushClientWrapper();
+      when(
+        () => codePushClientWrapper.codePushClient,
+      ).thenReturn(codePushClient);
+      when(
+        () => codePushClient.createBuildRun(
+          appId: any(named: 'appId'),
+          request: any(named: 'request'),
+        ),
+      ).thenAnswer((_) async => const CreateBuildRunResponse(id: 1));
       logger = MockShorebirdLogger();
       progress = MockProgress();
       releaser = MockReleaser();
       when(() => releaser.minimumFlutterVersion).thenReturn(Version(0, 0, 0));
+      when(
+        () => releaser.addsToActiveRelease(any()),
+      ).thenAnswer((_) async => false);
       shorebirdRoot = Directory.systemTemp.createTempSync();
       projectRoot = Directory.systemTemp.createTempSync();
       shorebirdEnv = MockShorebirdEnv();
@@ -192,6 +215,12 @@ void main() {
         ),
       ).thenAnswer((_) async {});
       when(
+        () => releaser.uploadSymbolArtifacts(
+          appId: any(named: 'appId'),
+          releaseId: any(named: 'releaseId'),
+        ),
+      ).thenAnswer((_) async {});
+      when(
         () => releaser.postReleaseInstructions,
       ).thenReturn(postReleaseInstructions);
       when(() => releaser.releaseType).thenReturn(ReleaseType.android);
@@ -246,6 +275,14 @@ void main() {
 
     test('has non-empty description', () {
       expect(command.description, isNotEmpty);
+    });
+
+    test('accepts a hidden --dd-max-bytes option with no default', () {
+      final option = ReleaseCommand()
+          .argParser
+          .options[CommonArguments.ddMaxBytesArg.name]!;
+      expect(option.hide, isTrue);
+      expect(option.defaultsTo, isNull);
     });
 
     test('accepts a hidden --no-confirm and rejects --confirm', () {
@@ -356,6 +393,49 @@ void main() {
         ).called(1);
         verifyNever(() => releaser.buildReleaseArtifacts());
       });
+
+      group('when the releaser adds to the active release', () {
+        setUp(() {
+          when(
+            () => releaser.addsToActiveRelease(existingRelease),
+          ).thenAnswer((_) async => true);
+        });
+
+        test('uploads to it without making it a draft', () async {
+          final exitCode = await runWithOverrides(command.run);
+
+          expect(exitCode, equals(ExitCode.success.code));
+          verifyNever(
+            () => codePushClientWrapper.ensureReleaseIsNotActive(
+              release: any(named: 'release'),
+              platform: any(named: 'platform'),
+            ),
+          );
+          verifyNever(
+            () => codePushClientWrapper.updateReleaseStatus(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              platform: any(named: 'platform'),
+              status: ReleaseStatus.draft,
+            ),
+          );
+          verify(
+            () => releaser.uploadReleaseArtifacts(
+              release: existingRelease,
+              appId: appId,
+            ),
+          ).called(1);
+          verify(
+            () => codePushClientWrapper.updateReleaseStatus(
+              appId: appId,
+              releaseId: existingRelease.id,
+              platform: ReleasePlatform.android,
+              status: ReleaseStatus.active,
+              metadata: any(named: 'metadata'),
+            ),
+          ).called(1);
+        });
+      });
     });
 
     test('executes commands in order, completes successfully', () async {
@@ -369,8 +449,8 @@ void main() {
           flavorArg: null,
           releasePlatform: ReleasePlatform.android,
         ),
-        cache.updateAll,
         () => codePushClientWrapper.getApp(appId: appId),
+        () => releaser.crashReportingEnabled = false,
         () => logger.info(
           'Building $artifactDisplayName with Flutter $flutterRevision',
         ),
@@ -391,6 +471,214 @@ void main() {
           '''To create a patch for this release, run ${lightCyan.wrap('shorebird patch --platforms=android --release-version=${release.version}')}''',
         ),
       ]);
+      verifyNever(
+        () => releaser.uploadSymbolArtifacts(
+          appId: any(named: 'appId'),
+          releaseId: any(named: 'releaseId'),
+        ),
+      );
+    });
+
+    group('when crash reporting is enabled on the app', () {
+      setUp(() {
+        when(
+          () => codePushClientWrapper.getApp(appId: any(named: 'appId')),
+        ).thenAnswer(
+          (_) async => AppMetadata(
+            appId: appId,
+            displayName: appDisplayName,
+            crashReportingEnabled: true,
+            createdAt: DateTime(2023),
+            updatedAt: DateTime(2023),
+          ),
+        );
+      });
+
+      test('enables symbol extraction and uploads symbol artifacts', () async {
+        final exitCode = await runWithOverrides(command.run);
+        expect(exitCode, equals(ExitCode.success.code));
+
+        verifyInOrder([
+          () => codePushClientWrapper.getApp(appId: appId),
+          () => releaser.crashReportingEnabled = true,
+          () => releaser.uploadSupplementArtifact(
+            appId: appId,
+            releaseId: release.id,
+          ),
+          () => releaser.uploadSymbolArtifacts(
+            appId: appId,
+            releaseId: release.id,
+          ),
+        ]);
+      });
+    });
+
+    group('when the release version has no version name', () {
+      setUp(() {
+        when(
+          () => releaser.getReleaseVersion(
+            releaseArtifactRoot: any(named: 'releaseArtifactRoot'),
+          ),
+        ).thenAnswer((_) async => ' +4280');
+      });
+
+      test('warns and still releases', () async {
+        final exitCode = await runWithOverrides(command.run);
+        expect(exitCode, equals(ExitCode.success.code));
+        verify(
+          () => logger.warn(
+            any(that: contains('" +4280" has a build number but no version')),
+          ),
+        ).called(1);
+      });
+    });
+
+    test('does not warn about the version name when it has one', () async {
+      await runWithOverrides(command.run);
+      verifyNever(() => logger.warn(any(that: contains('no version name'))));
+    });
+
+    group("when the app's enterprise requires patch signing", () {
+      setUp(() {
+        when(
+          () => codePushClientWrapper.getApp(appId: any(named: 'appId')),
+        ).thenAnswer(
+          (_) async => AppMetadata(
+            appId: appId,
+            displayName: appDisplayName,
+            createdAt: DateTime(2023),
+            updatedAt: DateTime(2023),
+            patchSigningRequired: true,
+            enterpriseName: 'Acme Corp',
+          ),
+        );
+      });
+
+      test('refuses --no-patch-signing before building', () async {
+        when(
+          () => argResults[CommonArguments.patchSigningArg.name],
+        ).thenReturn(false);
+        for (final arg in [
+          CommonArguments.publicKeyArg.name,
+          CommonArguments.publicKeyCmd.name,
+        ]) {
+          when(() => argResults.wasParsed(arg)).thenReturn(false);
+        }
+
+        await expectLater(
+          () => runWithOverrides(command.run),
+          exitsWithError(
+            message:
+                "Acme Corp requires patch signing, so a release can't be "
+                'built without it.',
+            hint: 'Release again without --no-patch-signing.',
+            exitCode: ExitCode.noPerm,
+          ),
+        );
+        verifyNever(
+          () => shorebirdFlutter.installRevision(
+            revision: any(named: 'revision'),
+          ),
+        );
+        verifyNever(() => releaser.buildReleaseArtifacts());
+      });
+
+      test('releases when patches are signed', () async {
+        final exitCode = await runWithOverrides(command.run);
+        expect(exitCode, equals(ExitCode.success.code));
+      });
+    });
+
+    group('build history', () {
+      CreateBuildRunRequest sentRun() =>
+          verify(
+                () => codePushClient.createBuildRun(
+                  appId: appId,
+                  request: captureAny(named: 'request'),
+                ),
+              ).captured.single
+              as CreateBuildRunRequest;
+
+      test('records a published release as succeeded', () async {
+        await runWithOverrides(command.run);
+
+        final run = sentRun();
+        expect(run.runId, equals('run-id'));
+        expect(run.command, equals(BuildRunCommand.release));
+        expect(run.platform, equals(ReleasePlatform.android));
+        expect(run.outcome, equals(BuildRunOutcome.succeeded));
+        expect(run.reason, isNull);
+        expect(run.releaseId, equals(release.id));
+        expect(run.patchId, isNull);
+        expect(run.dryRun, isFalse);
+        expect(run.metadata, isNotNull);
+      });
+
+      test('records a dry run that found no issues', () async {
+        when(() => argResults['dry-run']).thenReturn(true);
+
+        await expectLater(
+          runWithOverrides(command.run),
+          exitsWithCode(ExitCode.success),
+        );
+
+        final run = sentRun();
+        expect(run.outcome, equals(BuildRunOutcome.succeeded));
+        expect(run.dryRun, isTrue);
+        expect(run.releaseId, isNull);
+        expect(run.metadata, isNotNull);
+      });
+
+      test('records a failed build', () async {
+        when(
+          () => releaser.buildReleaseArtifacts(),
+        ).thenThrow(Exception('xcode'));
+
+        await expectLater(
+          runWithOverrides(command.run),
+          exitsWithCode(ExitCode.software),
+        );
+
+        final run = sentRun();
+        expect(run.outcome, equals(BuildRunOutcome.failed));
+        expect(run.reason, equals(BuildRunFailureReason.buildFailed));
+      });
+
+      test('records a failed upload', () async {
+        when(
+          () => releaser.uploadReleaseArtifacts(
+            release: any(named: 'release'),
+            appId: any(named: 'appId'),
+          ),
+        ).thenThrow(ProcessExit(ExitCode.software.code));
+
+        await expectLater(
+          runWithOverrides(command.run),
+          exitsWithCode(ExitCode.software),
+        );
+
+        final run = sentRun();
+        expect(run.reason, equals(BuildRunFailureReason.uploadFailed));
+        expect(run.releaseId, equals(release.id));
+      });
+
+      test('records nothing before the app is confirmed', () async {
+        when(
+          () => codePushClientWrapper.getApp(appId: any(named: 'appId')),
+        ).thenThrow(ProcessExit(ExitCode.software.code));
+
+        await expectLater(
+          runWithOverrides(command.run),
+          exitsWithCode(ExitCode.software),
+        );
+
+        verifyNever(
+          () => codePushClient.createBuildRun(
+            appId: any(named: 'appId'),
+            request: any(named: 'request'),
+          ),
+        );
+      });
     });
 
     group('when build fails', () {
@@ -855,7 +1143,6 @@ void main() {
             flavorArg: flavor,
             releasePlatform: ReleasePlatform.android,
           ),
-          cache.updateAll,
           () => codePushClientWrapper.getApp(appId: appId),
           () => logger.info(
             'Building $artifactDisplayName with Flutter $flutterRevision',
@@ -1569,6 +1856,26 @@ Did you mean --release-version=1.0.0+1?''',
         });
       });
 
+      for (final value in ['-1', 'lots', '1.5', '']) {
+        test('rejects --dd-max-bytes "$value"', () async {
+          when(
+            () => argResults[CommonArguments.ddMaxBytesArg.name],
+          ).thenReturn(value);
+          await expectLater(
+            () => runWithOverrides(
+              () => command.assertArgsAreValid(MockReleaser()),
+            ),
+            throwsA(
+              isA<UsageException>().having(
+                (e) => e.message,
+                'message',
+                '--dd-max-bytes must be a non-negative integer (got $value).',
+              ),
+            ),
+          );
+        });
+      }
+
       test('rejects --no-patch-signing with a public key', () async {
         when(
           () => argResults[CommonArguments.patchSigningArg.name],
@@ -1645,6 +1952,49 @@ Did you mean --release-version=1.0.0+1?''',
           );
         },
       );
+
+      group('when the Flutter version is a Shorebird side version', () {
+        late MockReleaser releaser;
+
+        setUp(() {
+          releaser = MockReleaser();
+          when(() => releaser.useObfuscation).thenReturn(false);
+          when(
+            () => releaser.minimumFlutterVersion,
+          ).thenReturn(Version(0, 0, 0));
+          when(releaser.assertArgsAreValid).thenAnswer((_) async => {});
+        });
+
+        test('clears the release floor its upstream version clears', () async {
+          final sideVersion = Version.parse('3.32.6-sb.1');
+          expect(sideVersion, lessThan(minimumSupportedWindowsFlutterVersion));
+          when(() => releaser.releaseType).thenReturn(ReleaseType.windows);
+          when(
+            () => releaser.minimumFlutterVersion,
+          ).thenReturn(minimumSupportedWindowsFlutterVersion);
+          when(
+            () => shorebirdFlutter.resolveFlutterVersion(any()),
+          ).thenAnswer((_) async => sideVersion);
+
+          await runWithOverrides(() => command.assertArgsAreValid(releaser));
+
+          verify(releaser.assertArgsAreValid).called(1);
+        });
+
+        test('clears the obfuscation floor on iOS', () async {
+          final sideVersion = Version.parse('3.41.2-sb.1');
+          expect(sideVersion, lessThan(minimumObfuscationFlutterVersion));
+          when(() => releaser.releaseType).thenReturn(ReleaseType.ios);
+          when(() => releaser.useObfuscation).thenReturn(true);
+          when(
+            () => shorebirdFlutter.resolveFlutterVersion(any()),
+          ).thenAnswer((_) async => sideVersion);
+
+          await runWithOverrides(() => command.assertArgsAreValid(releaser));
+
+          verify(releaser.assertArgsAreValid).called(1);
+        });
+      });
 
       group('when obfuscating below the obfuscation map floor', () {
         late MockReleaser releaser;
@@ -1766,5 +2116,21 @@ Did you mean --release-version=1.0.0+1?''',
         });
       });
     });
+  });
+
+  test('ReleaseCommand accepts flutter build options without --', () {
+    final results = ReleaseCommand().argParser.parse([
+      'android',
+      '--no-tree-shake-icons',
+      '-D',
+      'FOO=a,b',
+      '-P',
+      'key=value',
+    ]);
+    expect(results.forwardedArgs, [
+      '--dart-define=FOO=a,b',
+      '--android-project-arg=key=value',
+      '--no-tree-shake-icons',
+    ]);
   });
 }

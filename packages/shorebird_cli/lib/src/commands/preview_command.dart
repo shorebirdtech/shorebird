@@ -20,6 +20,7 @@ import 'package:shorebird_cli/src/config/shorebird_yaml.dart';
 import 'package:shorebird_cli/src/deployment_track.dart';
 import 'package:shorebird_cli/src/executables/devicectl/apple_device.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
+import 'package:shorebird_cli/src/extensions/directory.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
@@ -52,7 +53,9 @@ class PreviewCommand extends ShorebirdCommand {
       ..addOption(
         'device-id',
         abbr: 'd',
-        help: 'The ID of the device or simulator to preview the release on.',
+        help:
+            'The ID of the device or Android emulator to preview the release '
+            "on. iOS simulators aren't supported yet.",
       )
       ..addOption(
         CommonArguments.appIdArg.name,
@@ -470,10 +473,18 @@ This is only applicable when previewing Android releases.''',
   Future<String?> promptForApp() async {
     final apps = await codePushClientWrapper.getApps();
     if (apps.isEmpty) return null;
+    // Apps can share a display name, so tell those apart by their id.
+    final seenNames = <String>{};
+    final sharedNames = {
+      for (final app in apps)
+        if (!seenNames.add(app.displayName)) app.displayName,
+    };
     final app = logger.chooseOne(
       'Which app would you like to preview?',
       choices: apps,
-      display: (app) => app.displayName,
+      display: (app) => sharedNames.contains(app.displayName)
+          ? '${app.displayName} (${app.appId})'
+          : app.displayName,
       hint:
           'Pass --app-id=<app-id> to preview a specific app without '
           'prompting.',
@@ -545,11 +556,23 @@ This is only applicable when previewing Android releases.''',
     required DeploymentTrack track,
   }) async {
     const platform = ReleasePlatform.windows;
+    // This machine's own build when the release has one; otherwise the x64
+    // build, which Windows on Arm runs under emulation.
+    final nativeArch = windowsReleaseArtifactArch(windowsTargetArch);
+    final hasNativeBuild =
+        nativeArch == primaryWindowsReleaseArtifactArch ||
+        await codePushClientWrapper.maybeGetReleaseArtifact(
+              appId: appId,
+              releaseId: release.id,
+              arch: nativeArch,
+              platform: platform,
+            ) !=
+            null;
     final appDirectory = await _downloadReleaseApp(
       appId: appId,
       release: release,
       platform: platform,
-      arch: primaryWindowsReleaseArtifactArch,
+      arch: hasNativeBuild ? nativeArch : primaryWindowsReleaseArtifactArch,
       fileExtension: 'exe',
     );
 
@@ -671,18 +694,25 @@ This is only applicable when previewing Android releases.''',
       ),
     );
 
-    if (!aabFile.existsSync()) {
+    if (!aabFile.existsSync() || aabFile.lengthSync() == 0) {
+      aabFile.parent.createSync(recursive: true);
+      final stagingDirectory = aabFile.parent.createTempSync(
+        Cache.releaseArtifactDownloadPrefix,
+      );
       try {
-        aabFile.createSync(recursive: true);
+        final stagedAab = File(
+          p.join(stagingDirectory.path, p.basename(aabFile.path)),
+        )..createSync();
         await artifactManager.downloadWithProgressUpdates(
           Uri.parse(releaseAabArtifact.url),
           message: 'Downloading ${releaseAabArtifact.arch}',
-          outputPath: aabFile.path,
+          outputPath: stagedAab.path,
         );
+        stagedAab.renameSync(aabFile.path);
       } on Exception catch (error) {
-        // Remove the partial file so the next run does not treat it as cached.
-        if (aabFile.existsSync()) aabFile.deleteSync();
         reportDownloadFailure(releaseAabArtifact, error);
+      } finally {
+        stagingDirectory.deleteTemporarySync();
       }
     }
 
@@ -855,6 +885,7 @@ Skipping the ios-deploy fallback because it does not support iOS 17 or later.'''
           ? 'Using device ${deviceForLaunch.name}'
           : '''No iOS 17+ device found, looking for devices running iOS 16 or lower''';
       deviceLocateProgress.complete(progressCompleteMessage);
+      if (deviceForLaunch == null) logger.info(iosSimulatorNotSupportedMessage);
 
       logger.info(
         'This will reinstall the app and clear its data on the device.',
@@ -882,6 +913,14 @@ Skipping the ios-deploy fallback because it does not support iOS 17 or later.'''
       return ExitCode.software.code;
     }
   }
+
+  /// Printed when no iOS 17+ device is found, since people without a phone
+  /// expect a running simulator to be used.
+  @visibleForTesting
+  static const iosSimulatorNotSupportedMessage =
+      "`shorebird preview` doesn't support the iOS simulator yet: Shorebird "
+      "releases are release builds, which Flutter doesn't build for the "
+      'simulator. Use a physical iPhone or iPad.';
 
   /// Returns a paired iOS 17+ device that devicectl knows about but cannot
   /// currently reach (e.g. locked, screen off, off Wi-Fi while wireless
@@ -1173,38 +1212,56 @@ Skipping the ios-deploy fallback because it does not support iOS 17 or later.'''
   }
 
   /// Downloads the zipped [artifact] and extracts it into [outputDirectory]
-  /// (with [extract], defaulting to [ArtifactManager.extractZip]) unless the
-  /// directory already exists.
+  /// with [extract] or [ArtifactManager.extractZip] unless a non-empty
+  /// directory already exists there.
   ///
-  /// Removes [outputDirectory] if the download or extraction fails so the
-  /// next run does not treat the partial download as a cached artifact.
-  /// Throws [ProcessExit] on failure.
+  /// Stages the download and extraction in a sibling temporary directory under
+  /// [outputDirectory]'s parent so an interrupted run never leaves a partial
+  /// directory at the cached path, and so the final rename stays on the target
+  /// filesystem. Throws [ProcessExit] on failure.
   @visibleForTesting
   Future<void> downloadAndExtractIfNeeded({
     required ReleaseArtifact artifact,
     required Directory outputDirectory,
     Future<void> Function(File archive, Directory outputDirectory)? extract,
   }) async {
-    if (outputDirectory.existsSync()) return;
+    if (outputDirectory.existsSync() && outputDirectory.listSync().isNotEmpty) {
+      return;
+    }
+    outputDirectory.parent.createSync(recursive: true);
+    final stagingDirectory = outputDirectory.parent.createTempSync(
+      Cache.releaseArtifactDownloadPrefix,
+    );
     try {
-      outputDirectory.createSync(recursive: true);
+      final stagedArchive = File(
+        p.join(stagingDirectory.path, '${artifact.id}.zip'),
+      );
+      final stagedOutputDirectory = Directory(
+        p.join(stagingDirectory.path, p.basename(outputDirectory.path)),
+      )..createSync();
       final archiveFile = await artifactManager.downloadWithProgressUpdates(
         Uri.parse(artifact.url),
         message: 'Downloading ${artifact.arch}',
+        outputPath: stagedArchive.path,
       );
       if (extract != null) {
-        await extract(archiveFile, outputDirectory);
+        await extract(archiveFile, stagedOutputDirectory);
       } else {
         await artifactManager.extractZip(
           zipFile: archiveFile,
-          outputDirectory: outputDirectory,
+          outputDirectory: stagedOutputDirectory,
         );
       }
-    } on Exception catch (error) {
       if (outputDirectory.existsSync()) {
-        outputDirectory.deleteSync(recursive: true);
+        if (outputDirectory.listSync().isNotEmpty) return;
+        // Win32 MoveFileExW refuses to replace an existing directory.
+        outputDirectory.deleteSync();
       }
+      stagedOutputDirectory.renameSync(outputDirectory.path);
+    } on Exception catch (error) {
       reportDownloadFailure(artifact, error);
+    } finally {
+      stagingDirectory.deleteTemporarySync();
     }
   }
 

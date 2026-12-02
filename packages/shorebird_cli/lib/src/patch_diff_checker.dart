@@ -3,7 +3,10 @@ import 'dart:io';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/archive_analysis/android_archive_differ.dart';
+import 'package:shorebird_cli/src/archive_analysis/apple_archive_differ.dart';
 import 'package:shorebird_cli/src/archive_analysis/archive_differ.dart';
+import 'package:shorebird_cli/src/archive_analysis/bundle_dependencies.dart';
+import 'package:shorebird_cli/src/archive_analysis/file_set_diff.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_documentation.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
@@ -15,13 +18,68 @@ const String allowNativeDiffsHint =
     "If you don't understand these native changes, don't ship this patch. "
     'Pass --allow-native-diffs to override this warning for this patch.';
 
-/// Advice shown after listing dependencies whose versions changed.
-const String _pinDependenciesHint =
-    'A changed dependency version is a common cause of DEX changes. '
-    'Pin dependency versions (or use Gradle dependency locking) so patch '
-    'builds resolve the same versions as the release.\n'
+/// Advice shown after listing dependencies whose versions changed: Gradle's
+/// standard fixes, with a constraint ready to paste for each library that
+/// resolved to a different version than the release's.
+String _pinDependenciesHint(List<DependencyVersionChange> changes) {
+  final pins = <String>{
+    for (final change in changes)
+      // A library added or removed since the release can't be pinned back.
+      if ((change.oldVersion, change.newVersion) case (final version?, _?))
+        // A constraint applies to a module, whatever its classifier.
+        _strictPin(change.name.split(':').take(2).join(':'), version),
+  };
+  const cause =
+      "A dependency that resolves to a different version than the release's "
+      "is a common cause of DEX changes you didn't make, often because a "
+      'plugin asks for a version range.';
+  const pinAdvice =
+      "To build this patch with the release's versions, add this to your app "
+      "module's build file (usually android/app/build.gradle or "
+      'build.gradle.kts):';
+  const removeBeforeRelease =
+      'Remove these lines before your next release: a strict version wins '
+      'even over a newer version a plugin requires, without any error.';
+  const lockingAdvice =
+      "To keep future patches on their release's versions, use Gradle "
+      'dependency locking '
+      '(https://docs.gradle.org/current/userguide/dependency_locking.html) '
+      'and commit the lockfile with each release.';
+  const generalAdvice =
+      'Pin dependency versions (or use Gradle dependency locking) so patch '
+      'builds resolve the same versions as the release.';
+  const safeToPass =
+      "Patches only contain Dart code, so devices keep running the release's "
+      'versions of these libraries. If these version changes explain all of '
+      "the differences above and your Dart code doesn't rely on them, it is "
+      'safe to pass --allow-native-diffs for this patch.';
+  return [
+    cause,
+    if (pins.isNotEmpty) ...[
+      pinAdvice,
+      '  dependencies {',
+      '    constraints {',
+      ...pins,
+      '    }',
+      '  }',
+      removeBeforeRelease,
+      lockingAdvice,
+    ] else
+      generalAdvice,
+    safeToPass,
+  ].join('\n');
+}
+
+String _strictPin(String module, String version) =>
+    '      implementation("$module") { version { strictly("$version") } }';
+
+/// Advice shown after listing embedded Apple frameworks whose versions changed.
+const String _pinFrameworksHint =
+    'A changed framework version is a common cause of native Mach-O changes. '
+    'Pin pod and Swift package versions in Podfile.lock / Package.resolved so '
+    'patch builds resolve the same versions as the release.\n'
     "Patches only contain Dart code, so devices keep running the release's "
-    'versions of these libraries. If these version changes explain all of '
+    'versions of these frameworks. If these version changes explain all of '
     "the differences above and your Dart code doesn't rely on them, it is "
     'safe to pass --allow-native-diffs for this patch.';
 
@@ -48,12 +106,47 @@ class DiffStatus {
   final bool hasNativeChanges;
 }
 
+/// A kind of change a patch can't carry.
+enum UnpatchableChange {
+  /// Native code changed (Java/Kotlin, Swift/Objective-C, native libraries).
+  native(description: 'native code', flag: '--allow-native-diffs'),
+
+  /// Assets changed.
+  asset(description: 'assets', flag: '--allow-asset-diffs');
+
+  const UnpatchableChange({required this.description, required this.flag});
+
+  /// What changed, as a customer reads it ("native code", "assets").
+  final String description;
+
+  /// The flag that publishes the patch without this change.
+  final String flag;
+}
+
 /// Thrown when an unpatchable change is detected in an environment where the
 /// user cannot be prompted to continue.
-class UnpatchableChangeException implements Exception {}
+class UnpatchableChangeException implements Exception {
+  /// Creates an [UnpatchableChangeException] for [changes].
+  const UnpatchableChangeException(this.changes, {this.status});
+
+  /// The changes that blocked the patch, in [UnpatchableChange] order.
+  final Set<UnpatchableChange> changes;
+
+  /// Every change the check found, including any the patch was allowed.
+  final DiffStatus? status;
+}
 
 /// Thrown when the user cancels after being prompted to continue.
-class UserCancelledException implements Exception {}
+class UserCancelledException implements Exception {
+  /// Creates a [UserCancelledException] for the declined [change].
+  const UserCancelledException(this.change, {this.status});
+
+  /// The change the user was asked about.
+  final UnpatchableChange change;
+
+  /// Every change the check found, including any the user accepted.
+  final DiffStatus? status;
+}
 
 /// A reference to a [PatchDiffChecker] instance.
 ScopedRef<PatchDiffChecker> patchDiffCheckerRef = create(PatchDiffChecker.new);
@@ -75,15 +168,22 @@ class PatchDiffChecker {
     required bool allowNativeChanges,
     bool confirmNativeChanges = true,
     bool showDexDiff = false,
+    bool warnOnlyOnLayoutNoise = false,
   }) async {
     final progress = logger.progress(
       'Verifying patch can be applied to release',
     );
 
-    final contentDiffs = await archiveDiffer.changedFiles(
-      releaseArchive.path,
-      localArchive.path,
-    );
+    final FileSetDiff contentDiffs;
+    try {
+      contentDiffs = await archiveDiffer.changedFiles(
+        releaseArchive.path,
+        localArchive.path,
+      );
+    } on Exception {
+      progress.fail();
+      rethrow;
+    }
     progress.complete();
 
     final status = DiffStatus(
@@ -95,26 +195,38 @@ class PatchDiffChecker {
       ),
     );
 
+    // Where the CLI can't prompt, a change the user didn't allow fails the
+    // patch, so its message is an error, not a warning.
+    final canPrompt = shorebirdEnv.canAcceptUserInput;
+    // Changes that fail the patch, collected so the error names every flag
+    // the user needs rather than one per run.
+    final blocked = <UnpatchableChange>{};
+
     if (status.hasNativeChanges && confirmNativeChanges) {
-      logger
-        ..warn(
-          '''Your app contains native changes, which cannot be applied with a patch.''',
-        )
-        ..info(
-          yellow.wrap(
-            archiveDiffer.nativeFileSetDiff(contentDiffs).prettyString,
-          ),
-        );
+      final nativeDiff = archiveDiffer.nativeFileSetDiff(contentDiffs);
+      final isNonBlockingLayoutNoise =
+          !canPrompt &&
+          warnOnlyOnLayoutNoise &&
+          contentDiffs is AppleFileSetDiff &&
+          contentDiffs.isLayoutNoiseOnly(nativeDiff);
+
+      const nativeMessage =
+          'Your app contains native changes, which cannot be applied with a '
+          'patch.';
+      if (!allowNativeChanges && !canPrompt && !isNonBlockingLayoutNoise) {
+        logger.err(nativeMessage);
+      } else {
+        logger.warn(nativeMessage);
+      }
+      logger.info(yellow.wrap(nativeDiff.prettyString));
 
       // Show detailed DEX diff information if available.
       var dexDetailWasHidden = false;
       if (contentDiffs is AndroidFileSetDiff &&
           contentDiffs.dexDiffResults.isNotEmpty) {
-        for (final dexPath
-            in archiveDiffer
-                .nativeFileSetDiff(contentDiffs)
-                .changedPaths
-                .where((p) => p.endsWith('.dex'))) {
+        for (final dexPath in nativeDiff.changedPaths.where(
+          (p) => p.endsWith('.dex'),
+        )) {
           final dexResult = contentDiffs.dexDiffResults[dexPath];
           if (dexResult != null) {
             if (dexResult.hasHiddenCodeDiff) dexDetailWasHidden = true;
@@ -134,6 +246,21 @@ class PatchDiffChecker {
         }
       }
 
+      // Show detailed ELF (.so) diff information if available.
+      if (contentDiffs is AndroidFileSetDiff &&
+          contentDiffs.elfDiffResults.isNotEmpty) {
+        for (final elfPath in nativeDiff.changedPaths.where(
+          (p) => p.endsWith('.so'),
+        )) {
+          final elfResult = contentDiffs.elfDiffResults[elfPath];
+          if (elfResult != null) {
+            logger.info(
+              yellow.wrap(elfResult.describe(showFullCodeDiff: showDexDiff)),
+            );
+          }
+        }
+      }
+
       // Name the dependencies whose versions moved, which usually explains a
       // DEX change the developer didn't make.
       if (contentDiffs is AndroidFileSetDiff &&
@@ -144,7 +271,38 @@ class PatchDiffChecker {
               '\nDependency versions differ from the release:',
               for (final change in contentDiffs.dependencyVersionChanges)
                 '  ${change.describe()}',
-              _pinDependenciesHint,
+              _pinDependenciesHint(contentDiffs.dependencyVersionChanges),
+            ].join('\n'),
+          ),
+        );
+      }
+
+      // Show detailed Mach-O diff information if available.
+      if (contentDiffs is AppleFileSetDiff &&
+          contentDiffs.machODiffResults.isNotEmpty) {
+        for (final machOPath in nativeDiff.changedPaths) {
+          final machOResult = contentDiffs.machODiffResults[machOPath];
+          if (machOResult != null) {
+            logger.info(
+              yellow.wrap(
+                machOResult.describe(showFullCodeDiff: showDexDiff),
+              ),
+            );
+          }
+        }
+      }
+
+      // Name the embedded frameworks whose versions moved between the release
+      // and the patch.
+      if (contentDiffs is AppleFileSetDiff &&
+          contentDiffs.frameworkVersionChanges.isNotEmpty) {
+        logger.info(
+          yellow.wrap(
+            [
+              '\nFramework versions differ from the release:',
+              for (final change in contentDiffs.frameworkVersionChanges)
+                '  ${change.describe()}',
+              _pinFrameworksHint,
             ].join('\n'),
           ),
         );
@@ -154,35 +312,44 @@ class PatchDiffChecker {
         yellow.wrap(
           '''
 
-If you don't know why you're seeing this error, visit our troubleshooting page at ${nativeChangesTroubleshootingUrl.toLink()}''',
+If you don't know why you're seeing this, visit our troubleshooting page at ${nativeChangesTroubleshootingUrl.toLink()}''',
         ),
       );
 
       if (!allowNativeChanges) {
-        if (!shorebirdEnv.canAcceptUserInput) {
-          logger.info(yellow.wrap(allowNativeDiffsHint));
-          throw UnpatchableChangeException();
-        }
-
-        if (!logger.confirm(
+        if (!canPrompt) {
+          if (isNonBlockingLayoutNoise) {
+            logger.warn(
+              'Continuing without prompting because only Apple build layout '
+              'differences were detected and dependencies match the release.',
+            );
+          } else {
+            blocked.add(UnpatchableChange.native);
+          }
+        } else if (!logger.confirm(
           'Continue anyway?',
           hint: allowNativeDiffsHint,
         )) {
-          throw UserCancelledException();
+          throw UserCancelledException(
+            UnpatchableChange.native,
+            status: status,
+          );
         }
       }
     }
 
     if (status.hasAssetChanges) {
-      logger
-        ..warn(
-          '''Your app contains asset changes, which will not be included in the patch.''',
-        )
-        ..info(
-          yellow.wrap(
-            archiveDiffer.assetsFileSetDiff(contentDiffs).prettyString,
-          ),
-        );
+      const assetMessage =
+          'Your app contains asset changes, which will not be included in the '
+          'patch.';
+      if (!allowAssetChanges && !canPrompt) {
+        logger.err(assetMessage);
+      } else {
+        logger.warn(assetMessage);
+      }
+      logger.info(
+        yellow.wrap(archiveDiffer.assetsFileSetDiff(contentDiffs).prettyString),
+      );
 
       final diffs = await archiveDiffer.availableAssetDiffs(
         fileSetDiff: contentDiffs,
@@ -197,23 +364,27 @@ If you don't know why you're seeing this error, visit our troubleshooting page a
         yellow.wrap(
           '''
 
-If you don't know why you're seeing this error, visit our troubleshooting page at ${assetChangesTroubleshootingUrl.toLink()}''',
+If you don't know why you're seeing this, visit our troubleshooting page at ${assetChangesTroubleshootingUrl.toLink()}''',
         ),
       );
 
       if (!allowAssetChanges) {
-        if (!shorebirdEnv.canAcceptUserInput) {
-          logger.info(yellow.wrap(allowAssetDiffsHint));
-          throw UnpatchableChangeException();
-        }
-
-        if (!logger.confirm(
+        if (!canPrompt) {
+          blocked.add(UnpatchableChange.asset);
+        } else if (!logger.confirm(
           'Continue anyway?',
           hint: allowAssetDiffsHint,
         )) {
-          throw UserCancelledException();
+          throw UserCancelledException(
+            UnpatchableChange.asset,
+            status: status,
+          );
         }
       }
+    }
+
+    if (blocked.isNotEmpty) {
+      throw UnpatchableChangeException(blocked, status: status);
     }
 
     return status;

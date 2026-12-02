@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/artifact_builder/build_trace_session.dart';
+import 'package:shorebird_cli/src/build_history.dart';
 import 'package:shorebird_cli/src/cache.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/command_error.dart';
@@ -16,6 +17,7 @@ import 'package:shorebird_cli/src/config/config.dart';
 import 'package:shorebird_cli/src/extensions/arg_results.dart';
 import 'package:shorebird_cli/src/extensions/directory.dart';
 import 'package:shorebird_cli/src/extensions/string.dart';
+import 'package:shorebird_cli/src/flutter_build_options.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
@@ -47,6 +49,8 @@ class ReleaseCommand extends ShorebirdCommand {
     argParser
       ..addMultiOption(
         CommonArguments.dartDefineArg.name,
+        abbr: 'D',
+        splitCommas: false,
         help: CommonArguments.dartDefineArg.description,
       )
       ..addMultiOption(
@@ -74,7 +78,7 @@ class ReleaseCommand extends ShorebirdCommand {
       )
       ..addFlag(
         'codesign',
-        help: 'Codesign the app bundle or XCFrameworks (iOS and macOS only).',
+        help: 'Codesign the app bundle or XCFrameworks (iOS only).',
         defaultsTo: true,
       )
       ..addFlag(
@@ -149,9 +153,13 @@ Also accepts the following special values:
       )
       ..addOption(
         'release-version',
-        help: '''
-The version of the Android or iOS app that embeds this module
-(e.g. "$releaseVersionExample"). Required for aar and ios-framework only.''',
+        help:
+            '''
+The version of this module build (e.g. "$releaseVersionExample"), a new one
+for each build you release. Required for aar and ios-framework only.
+Flutter $minimumModuleReleaseVersionFlutterVersion and later build it into the module, so its patches
+reach every app that embeds it, whatever that app's version. With an earlier
+Flutter, it must equal the version of the app that embeds the module.''',
       )
       ..addMultiOption(
         'target-platform',
@@ -183,13 +191,17 @@ The version of the Android or iOS app that embeds this module
       )
       ..addOption(
         CommonArguments.ddMaxBytesArg.name,
-        defaultsTo: '10000',
         hide: true,
         help: CommonArguments.ddMaxBytesArg.description,
-      );
+      )
+      ..addFlutterBuildOptions();
   }
 
   late final ResolveReleaser _resolveReleaser;
+
+  // Installs the Flutter it builds with (see ShorebirdFlutter.installRevision).
+  @override
+  bool get usesPinnedFlutter => false;
 
   @override
   String get description =>
@@ -197,6 +209,9 @@ The version of the Android or iOS app that embeds this module
 
   @override
   String get name => 'release';
+
+  @override
+  String get usageFooter => flutterBuildOptionsUsage('release');
 
   @override
   Future<int> run() async {
@@ -210,7 +225,7 @@ The version of the Android or iOS app that embeds this module
     // the one whose platform statuses are complete.
     final releases = <int, Release>{};
     for (final releaseType in releaseTypes) {
-      final release = await createRelease(_resolveReleaser(releaseType));
+      final release = await _recordReleaseRun(_resolveReleaser(releaseType));
       if (release != null) releases[release.id] = release;
     }
 
@@ -246,6 +261,37 @@ The version of the Android or iOS app that embeds this module
     }
 
     return ExitCode.success.code;
+  }
+
+  /// The build history record of the platform being released, if [run] is
+  /// releasing.
+  BuildRun? _buildRun;
+
+  /// [shorebirdEnv] with the Flutter the release is built with, once it is
+  /// known.
+  ShorebirdEnv? _releaseShorebirdEnv;
+
+  /// Creates the release for [releaser] with [createRelease], recording the
+  /// run in the app's build history.
+  Future<Release?> _recordReleaseRun(Releaser releaser) {
+    _releaseShorebirdEnv = null;
+    final run = _buildRun = buildHistory.start(
+      command: BuildRunCommand.release,
+      platform: releaser.releaseType.releasePlatform,
+      dryRun: results['dry-run'] == true,
+    );
+    return buildHistory.record(
+      run,
+      () => createRelease(releaser),
+      // Described with the release's Flutter, as the published release is.
+      metadata: () => runScoped(
+        () async => (await _releaseMetadata(releaser)).toJson(),
+        values: {
+          if (_releaseShorebirdEnv case final env?)
+            shorebirdEnvRef.overrideWith(() => env),
+        },
+      ),
+    );
   }
 
   /// Returns a [Releaser] for the given [ReleaseType].
@@ -417,20 +463,26 @@ The version of the Android or iOS app that embeds this module
     await assertArgsAreValid(releaser);
     await _validateFlavors(releaser);
 
-    await cache.updateAll();
+    // Artifacts are updated once the target Flutter is in scope
+    // (_buildAndPublishRelease): they are per engine revision, and the
+    // pinned one's would go unused by a --flutter-version build.
 
     // This command handles logging, we don't need to provide our own
     // progress, error logs, etc.
     final app = await codePushClientWrapper.getApp(appId: appId);
+    releaser.crashReportingEnabled = app.crashReportingEnabled;
+    _buildRun
+      ?..appId = appId
+      ..buildFlags = buildHistory.buildFlags(results, target: target);
+    _assertSigningAllowedByPolicy(app);
     final targetFlutterRevision = await _installTargetFlutter();
     await _ensureRequestedVersionIsReleasable(
       releaser: releaser,
       flutterRevision: targetFlutterRevision,
     );
 
-    final releaseFlutterShorebirdEnv = shorebirdEnv.copyWith(
-      flutterRevisionOverride: targetFlutterRevision,
-    );
+    final releaseFlutterShorebirdEnv = _releaseShorebirdEnv = shorebirdEnv
+        .copyWith(flutterRevisionOverride: targetFlutterRevision);
     return await runScoped(
       () => _buildAndPublishRelease(
         releaser: releaser,
@@ -438,6 +490,25 @@ The version of the Android or iOS app that embeds this module
         flutterRevision: targetFlutterRevision,
       ),
       values: {shorebirdEnvRef.overrideWith(() => releaseFlutterShorebirdEnv)},
+    );
+  }
+
+  /// Exits before building if [app]'s enterprise requires patch signing and
+  /// the release would be built without it (`--no-patch-signing`): the
+  /// server refuses such a release, so building it would only waste the
+  /// build.
+  void _assertSigningAllowedByPolicy(AppMetadata app) {
+    if (app.patchSigningRequired != true || results.patchSigningEnabled) {
+      return;
+    }
+    throw CommandError(
+      message:
+          '${app.enterpriseName ?? 'Your enterprise'} requires patch '
+          "signing, so a release can't be built without it.",
+      hint:
+          'Release again without '
+          '--no-${CommonArguments.patchSigningArg.name}.',
+      exitCode: ExitCode.noPerm,
     );
   }
 
@@ -478,7 +549,7 @@ The version of the Android or iOS app that embeds this module
     await ensureVersionIsReleasable(
       version: buildNumber != null ? '$version+$buildNumber' : version,
       flutterRevision: flutterRevision,
-      releasePlatform: releaser.releaseType.releasePlatform,
+      releaser: releaser,
     );
   }
 
@@ -506,12 +577,13 @@ The version of the Android or iOS app that embeds this module
     final releaseVersion = await releaser.getReleaseVersion(
       releaseArtifactRoot: releaseArtifact,
     );
+    _warnIfVersionNameIsEmpty(releaseVersion);
 
     // Ensure we can create a release from what we've built.
     await ensureVersionIsReleasable(
       version: releaseVersion,
       flutterRevision: flutterRevision,
-      releasePlatform: releaser.releaseType.releasePlatform,
+      releaser: releaser,
     );
 
     if (results['dry-run'] == true) {
@@ -541,6 +613,7 @@ The version of the Android or iOS app that embeds this module
 
     final release = await _publishRelease(
       releaser: releaser,
+      app: app,
       releaseVersion: releaseVersion,
     );
     return _refreshReleaseForJson(release);
@@ -576,6 +649,24 @@ The version of the Android or iOS app that embeds this module
     throw PreconditionFailedExit(failure);
   }
 
+  /// Warns when [releaseVersion] has a build number but no version name
+  /// (e.g. `+4280`), which happens when the app is built with an empty
+  /// versionName or CFBundleShortVersionString. Such a release works and can
+  /// be patched, but it has no readable version and won't line up with the
+  /// same build on other platforms.
+  void _warnIfVersionNameIsEmpty(String releaseVersion) {
+    if (!releaseVersion.trim().startsWith('+')) return;
+    logger.warn(
+      'The release version "$releaseVersion" has a build number but no '
+      "version name, so it has no readable version and won't match the same "
+      'build on other platforms. It still works and can be patched.\n'
+      'Check that --build-name, if passed, is not empty (e.g. an unset CI '
+      'variable), and that versionName in android/app/build.gradle (or '
+      'build.gradle.kts) or CFBundleShortVersionString in Info.plist is not '
+      'set from something empty.',
+    );
+  }
+
   /// Builds the release artifacts, exiting with [ExitCode.software] if the
   /// build fails.
   Future<FileSystemEntity> _buildReleaseArtifacts(Releaser releaser) async {
@@ -586,6 +677,7 @@ The version of the Android or iOS app that embeds this module
     try {
       return await releaser.buildReleaseArtifacts();
     } on ArtifactBuildException catch (e) {
+      _buildRun?.failWith(BuildRunFailureReason.buildFailed);
       throw CommandError(
         message: e.message,
         hint: e.fixRecommendation.isNullOrEmpty ? null : e.fixRecommendation,
@@ -597,6 +689,7 @@ The version of the Android or iOS app that embeds this module
       // server's error for --json.
       rethrow;
     } on Exception catch (e) {
+      _buildRun?.failWith(BuildRunFailureReason.buildFailed);
       throw CommandError(
         message: 'Failed to build release artifacts: $e',
         exitCode: ExitCode.software,
@@ -717,17 +810,31 @@ The version of the Android or iOS app that embeds this module
   /// artifacts, marks it active, and tells the user how to patch it.
   Future<Release> _publishRelease({
     required Releaser releaser,
+    required AppMetadata app,
     required String releaseVersion,
   }) async {
     final release = await getOrCreateRelease(
       version: releaseVersion,
       releasePlatform: releaser.releaseType.releasePlatform,
     );
+    _buildRun?.releaseId = release.id;
     await prepareRelease(release: release, releaser: releaser);
-    await releaser.uploadReleaseArtifacts(release: release, appId: appId);
-    await releaser.uploadSupplementArtifact(
-      appId: appId,
-      releaseId: release.id,
+    await blameFailureOn(
+      _buildRun,
+      BuildRunFailureReason.uploadFailed,
+      () async {
+        await releaser.uploadReleaseArtifacts(release: release, appId: appId);
+        await releaser.uploadSupplementArtifact(
+          appId: appId,
+          releaseId: release.id,
+        );
+        if (app.crashReportingEnabled) {
+          await releaser.uploadSymbolArtifacts(
+            appId: appId,
+            releaseId: release.id,
+          );
+        }
+      },
     );
     await finalizeRelease(release: release, releaser: releaser);
 
@@ -785,6 +892,16 @@ The version of the Android or iOS app that embeds this module
 
     assertPublicKeyArgsValid();
 
+    // Checked here, as `shorebird patch` does, so a typo fails the release
+    // rather than silently building with the default.
+    final ddMaxBytes = results[CommonArguments.ddMaxBytesArg.name] as String?;
+    if (ddMaxBytes != null && (int.tryParse(ddMaxBytes) ?? -1) < 0) {
+      usageException(
+        '--${CommonArguments.ddMaxBytesArg.name} must be a non-negative '
+        'integer (got $ddMaxBytes).',
+      );
+    }
+
     final shorebirdYaml = shorebirdEnv.getShorebirdYaml();
     final hasPublicKey =
         results.wasParsed(CommonArguments.publicKeyArg.name) ||
@@ -815,7 +932,7 @@ The version of the Android or iOS app that embeds this module
           : await resolveFlutterVersionArg(),
     );
     final minimumFlutterVersion = releaser.minimumFlutterVersion;
-    if (version != null && version < minimumFlutterVersion) {
+    if (version != null && !version.satisfiesFloor(minimumFlutterVersion)) {
       final cliName = releaser.releaseType.cliName;
       throw CommandError(
         message:
@@ -831,7 +948,7 @@ The version of the Android or iOS app that embeds this module
     if (releaser.useObfuscation &&
         patchesLinkAgainstRelease(releaser.releaseType.releasePlatform) &&
         version != null &&
-        version < minimumObfuscationFlutterVersion) {
+        !version.satisfiesFloor(minimumObfuscationFlutterVersion)) {
       throw CommandError(
         message:
             'Obfuscation on '
@@ -891,24 +1008,29 @@ The version of the Android or iOS app that embeds this module
 
   /// Asserts that a release with version [version] can be released using
   /// flutter revision [flutterRevision]. If a release has already been
-  /// published with the given [version] for the platform [releasePlatform], or
-  /// if a release already exists with [version] but was compiled with a
-  /// different Flutter revision, an error will be thrown.
+  /// published with the given [version] for [releaser]'s platform (unless
+  /// [Releaser.addsToActiveRelease] allows adding to it), or if a release
+  /// already exists with [version] but was compiled with a different Flutter
+  /// revision, an error will be thrown.
   Future<void> ensureVersionIsReleasable({
     required String version,
     required String flutterRevision,
-    required ReleasePlatform releasePlatform,
+    required Releaser releaser,
   }) async {
+    final releasePlatform = releaser.releaseType.releasePlatform;
     final existingRelease = await codePushClientWrapper.maybeGetRelease(
       appId: appId,
       releaseVersion: version,
     );
 
     if (existingRelease != null) {
-      codePushClientWrapper.ensureReleaseIsNotActive(
-        release: existingRelease,
-        platform: releasePlatform,
-      );
+      if (!existingRelease.isActiveOn(releasePlatform) ||
+          !await releaser.addsToActiveRelease(existingRelease)) {
+        codePushClientWrapper.ensureReleaseIsNotActive(
+          release: existingRelease,
+          platform: releasePlatform,
+        );
+      }
 
       // All artifacts associated with a given release must be built
       // with the same Flutter revision.
@@ -927,6 +1049,7 @@ The version of the Android or iOS app that embeds this module
           version: existingRelease.flutterVersion,
         );
 
+        _buildRun?.failWith(BuildRunFailureReason.releaseIncompatible);
         throw CommandError(
           message:
               'Release $version was built with Flutter '
@@ -995,10 +1118,15 @@ ${summary.join('\n')}
   }
 
   /// Prepares the release by updating the release status to draft.
+  ///
+  /// A release already active on this platform (one this run adds another
+  /// architecture to, see [Releaser.addsToActiveRelease]) stays active, so
+  /// its devices keep getting patches while this run uploads.
   Future<void> prepareRelease({
     required Release release,
     required Releaser releaser,
   }) async {
+    if (release.isActiveOn(releaser.releaseType.releasePlatform)) return;
     await codePushClientWrapper.updateReleaseStatus(
       appId: appId,
       releaseId: release.id,
@@ -1029,6 +1157,14 @@ ${summary.join('\n')}
     // No-op when tracing wasn't set up (older Flutter pin).
     artifactBuilder.writeBuildTraceSummary();
 
+    final metadata = (await _releaseMetadata(releaser)).toJson();
+    _buildRun?.metadata = metadata;
+    return metadata;
+  }
+
+  /// The metadata sent with the release, describing how [releaser] built
+  /// it. Must run with [shorebirdEnv] scoped to the release's Flutter.
+  Future<UpdateReleaseMetadata> _releaseMetadata(Releaser releaser) {
     final hasPublicKey =
         results.wasParsed(CommonArguments.publicKeyArg.name) ||
         results.wasParsed(CommonArguments.publicKeyCmd.name);
@@ -1049,8 +1185,7 @@ ${summary.join('\n')}
       // or when trace parsing failed; uploader sends null-as-omitted.
       buildTraceSummary: buildTraceSession.summary?.toJson(),
     );
-    final updatedMetadata = await releaser.updatedReleaseMetadata(baseMetadata);
-    return updatedMetadata.toJson();
+    return releaser.updatedReleaseMetadata(baseMetadata);
   }
 
   /// Instructions explaining how to patch the release that was just created.

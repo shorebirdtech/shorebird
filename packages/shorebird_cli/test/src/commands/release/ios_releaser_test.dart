@@ -21,7 +21,7 @@ import 'package:shorebird_cli/src/executables/xcodebuild.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/os/operating_system_interface.dart';
-import 'package:shorebird_cli/src/platform/apple/apple.dart';
+import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
@@ -139,6 +139,15 @@ void main() {
     group('artifactDisplayName', () {
       test('has expected value', () {
         expect(iosReleaser.artifactDisplayName, 'iOS app');
+      });
+    });
+
+    group('debugInfoFileNames', () {
+      test('names the arm64 file the iOS build writes', () {
+        expect(
+          iosReleaser.debugInfoFileNames,
+          equals({Arch.arm64: 'app.ios-arm64.symbols'}),
+        );
       });
     });
 
@@ -292,6 +301,7 @@ $body
             flavor: any(named: 'flavor'),
             target: any(named: 'target'),
             args: any(named: 'args'),
+            applyLegacyDdDefault: any(named: 'applyLegacyDdDefault'),
           ),
         ).thenAnswer(
           (_) async => AppleBuildResult(kernelFile: File('/path/to/app.dill')),
@@ -344,6 +354,7 @@ $body
               args: any(named: 'args'),
               base64PublicKey: any(named: 'base64PublicKey'),
               ddMaxBytes: any(named: 'ddMaxBytes'),
+              applyLegacyDdDefault: any(named: 'applyLegacyDdDefault'),
             ),
           ).thenAnswer(
             (_) async =>
@@ -363,6 +374,29 @@ $body
                 target: any(named: 'target'),
                 args: any(named: 'args'),
                 base64PublicKey: base64PublicKey,
+                applyLegacyDdDefault: any(named: 'applyLegacyDdDefault'),
+              ),
+            ).called(1);
+          },
+        );
+
+        test(
+          'forwards --dd-max-bytes and asks for the release DD default',
+          () async {
+            when(
+              () => argResults[CommonArguments.ddMaxBytesArg.name],
+            ).thenReturn('0');
+            await runWithOverrides(() => iosReleaser.buildReleaseArtifacts());
+
+            verify(
+              () => artifactBuilder.buildIpa(
+                codesign: any(named: 'codesign'),
+                flavor: any(named: 'flavor'),
+                target: any(named: 'target'),
+                args: any(named: 'args'),
+                base64PublicKey: any(named: 'base64PublicKey'),
+                ddMaxBytes: 0,
+                applyLegacyDdDefault: true,
               ),
             ).called(1);
           },
@@ -400,6 +434,133 @@ $body
         });
       });
 
+      group('when --split-debug-info is passed', () {
+        void buildWritesSymbols(String fixtureName) {
+          when(
+            () => artifactBuilder.buildIpa(
+              codesign: any(named: 'codesign'),
+              flavor: any(named: 'flavor'),
+              target: any(named: 'target'),
+              args: any(named: 'args'),
+              applyLegacyDdDefault: any(named: 'applyLegacyDdDefault'),
+            ),
+          ).thenAnswer((_) async {
+            File(
+              p.join(fixturesDirectory, 'dsym', fixtureName),
+            ).copySync(
+              (File(
+                p.join(projectRoot.path, 'symbols', 'app.ios-arm64.symbols'),
+              )..createSync(recursive: true)).path,
+            );
+            return AppleBuildResult(kernelFile: File('/path/to/app.dill'));
+          });
+        }
+
+        setUp(() {
+          when(
+            () => argResults.rest,
+          ).thenReturn(['--split-debug-info', 'symbols']);
+        });
+
+        test('warns when the dSYM has no __debug_info', () async {
+          buildWritesSymbols('no_debug_info.dwarf');
+
+          await runWithOverrides(iosReleaser.buildReleaseArtifacts);
+
+          verify(
+            () => logger.warn(
+              any(
+                that: allOf(
+                  startsWith(
+                    '${p.join('symbols', 'app.ios-arm64.symbols')} has no '
+                    'Dart debug info',
+                  ),
+                  contains('Xcode 27'),
+                ),
+              ),
+            ),
+          ).called(1);
+        });
+
+        test('does not warn when the dSYM has __debug_info', () async {
+          buildWritesSymbols('with_debug_info.dwarf');
+
+          await runWithOverrides(iosReleaser.buildReleaseArtifacts);
+
+          verifyNever(
+            () => logger.warn(any(that: contains('no Dart debug info'))),
+          );
+        });
+
+        test('checks the --obfuscate default directory', () async {
+          when(() => argResults.rest).thenReturn([]);
+          when(() => argResults['obfuscate']).thenReturn(true);
+          when(() => argResults.wasParsed('obfuscate')).thenReturn(true);
+          when(() => shorebirdEnv.flutterRevision).thenReturn('deadbeef');
+          when(
+            () => shorebirdFlutter.shouldPreStripLibappInGenSnapshot(
+              platform: any(named: 'platform'),
+              flutterRevision: any(named: 'flutterRevision'),
+            ),
+          ).thenAnswer((_) async => true);
+          when(
+            () => artifactBuilder.buildIpa(
+              codesign: any(named: 'codesign'),
+              flavor: any(named: 'flavor'),
+              target: any(named: 'target'),
+              args: any(named: 'args'),
+              applyLegacyDdDefault: any(named: 'applyLegacyDdDefault'),
+            ),
+          ).thenAnswer((_) async {
+            File(
+                p.join(
+                  projectRoot.path,
+                  'build',
+                  'shorebird',
+                  'obfuscation_map.json',
+                ),
+              )
+              ..createSync(recursive: true)
+              ..writeAsStringSync('{}');
+            File(
+              p.join(fixturesDirectory, 'dsym', 'no_debug_info.dwarf'),
+            ).copySync(
+              (File(
+                p.join(
+                  projectRoot.path,
+                  'build',
+                  'shorebird',
+                  'symbols',
+                  'app.ios-arm64.symbols',
+                ),
+              )..createSync(recursive: true)).path,
+            );
+            return AppleBuildResult(kernelFile: File('/path/to/app.dill'));
+          });
+
+          await runWithOverrides(iosReleaser.buildReleaseArtifacts);
+
+          verify(
+            () => logger.warn(
+              any(
+                that: startsWith(
+                  '${p.join('build', 'shorebird', 'symbols')}'
+                  '${p.separator}app.ios-arm64.symbols has no Dart debug info',
+                ),
+              ),
+            ),
+          ).called(1);
+        });
+
+        test('does not warn when the build wrote no symbols file', () async {
+          await runWithOverrides(iosReleaser.buildReleaseArtifacts);
+
+          verifyNever(
+            () => logger.warn(any(that: contains('no Dart debug info'))),
+          );
+        });
+      });
+
       group('when platform was specified via arg results rest', () {
         setUp(() {
           when(() => argResults.rest).thenReturn(['ios', '--verbose']);
@@ -417,7 +578,12 @@ $body
               xcarchiveDirectory: xcarchiveDirectory,
             ),
           ).called(1);
-          verify(() => artifactBuilder.buildIpa(args: ['--verbose'])).called(1);
+          verify(
+            () => artifactBuilder.buildIpa(
+              args: ['--verbose'],
+              applyLegacyDdDefault: true,
+            ),
+          ).called(1);
         });
       });
 
@@ -581,6 +747,7 @@ $body
               flavor: any(named: 'flavor'),
               target: any(named: 'target'),
               args: any(named: 'args'),
+              applyLegacyDdDefault: any(named: 'applyLegacyDdDefault'),
             ),
           ).thenAnswer((_) async {
             final mapPath = p.join(
@@ -607,6 +774,7 @@ $body
               flavor: any(named: 'flavor'),
               target: any(named: 'target'),
               args: captureAny(named: 'args'),
+              applyLegacyDdDefault: any(named: 'applyLegacyDdDefault'),
             ),
           ).captured;
 
@@ -630,6 +798,7 @@ $body
               flavor: any(named: 'flavor'),
               target: any(named: 'target'),
               args: captureAny(named: 'args'),
+              applyLegacyDdDefault: any(named: 'applyLegacyDdDefault'),
             ),
           ).captured;
 

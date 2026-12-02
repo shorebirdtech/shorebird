@@ -1,32 +1,47 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:archive/archive.dart' show ArchiveException;
 import 'package:args/args.dart';
 import 'package:args/command_runner.dart';
 import 'package:collection/collection.dart';
+import 'package:crypto/crypto.dart';
 import 'package:equatable/equatable.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as p;
 import 'package:pub_semver/pub_semver.dart';
 import 'package:scoped_deps/scoped_deps.dart';
+import 'package:shorebird_cli/src/api_error_exit.dart';
 import 'package:shorebird_cli/src/archive_analysis/archive_analysis.dart';
 import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/artifact_builder/build_trace_session.dart';
+import 'package:shorebird_cli/src/artifact_builder/build_trace_summary.dart';
+import 'package:shorebird_cli/src/artifact_builder/shorebird_tracer.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
-import 'package:shorebird_cli/src/cache.dart';
+import 'package:shorebird_cli/src/asset_patching/asset_extractor.dart';
+import 'package:shorebird_cli/src/asset_patching/asset_patch_planner.dart';
+import 'package:shorebird_cli/src/build_flags.dart';
+import 'package:shorebird_cli/src/build_history.dart';
+import 'package:shorebird_cli/src/cache.dart' hide PatchArtifact;
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/commands/patch/patch.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/config/config.dart';
 import 'package:shorebird_cli/src/deployment_track.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
+import 'package:shorebird_cli/src/extensions/arg_results.dart';
+import 'package:shorebird_cli/src/interactive_mode.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/patch_diff_checker.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/release_type.dart';
+import 'package:shorebird_cli/src/rollout_percentage.dart';
+import 'package:shorebird_cli/src/rollout_schedule.dart';
 import 'package:shorebird_cli/src/shorebird_documentation.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
@@ -49,6 +64,8 @@ class _FakeRelease extends Fake with Equatable implements Release {
   @override
   List<Object?> get props => [updatedAt];
 }
+
+class _MockAssetExtractor extends Mock implements AssetExtractor {}
 
 void main() {
   useTempWorkingDirectory();
@@ -129,8 +146,12 @@ void main() {
     late ArgResults argResults;
     late ArtifactBuilder artifactBuilder;
     late ArtifactManager artifactManager;
+    late AssetExtractor assetExtractor;
     late Cache cache;
+    late BuildHistory buildHistory;
+    late CodePushClient codePushClient;
     late CodePushClientWrapper codePushClientWrapper;
+    late Git git;
     late ShorebirdLogger logger;
     late Patcher patcher;
     late Progress progress;
@@ -147,13 +168,18 @@ void main() {
           aotToolsRef.overrideWith(() => aotTools),
           artifactBuilderRef.overrideWith(() => artifactBuilder),
           artifactManagerRef.overrideWith(() => artifactManager),
+          assetExtractorRef.overrideWith(() => assetExtractor),
+          assetPatchPlannerRef.overrideWith(AssetPatchPlanner.new),
           buildTraceSessionRef.overrideWith(
             () => BuildTraceSession(commandStartedAt: DateTime(2023)),
           ),
           cacheRef.overrideWith(() => cache),
+          buildHistoryRef.overrideWith(() => buildHistory),
           codePushClientWrapperRef.overrideWith(() => codePushClientWrapper),
+          gitRef.overrideWith(() => git),
           loggerRef.overrideWith(() => logger),
           shorebirdEnvRef.overrideWith(() => shorebirdEnv),
+          shorebirdTracerRef.overrideWith(ShorebirdTracer.new),
           shorebirdFlutterRef.overrideWith(() => shorebirdFlutter),
           shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
         },
@@ -161,6 +187,7 @@ void main() {
     }
 
     setUpAll(() {
+      registerFallbackValue(FakeCreateBuildRunRequest());
       registerFallbackValue(CreatePatchMetadata.forTest());
       registerFallbackValue(DeploymentTrack.stable);
       registerFallbackValue(FakeDiffStatus());
@@ -169,7 +196,9 @@ void main() {
       registerFallbackValue(FileSetDiff.empty());
       registerFallbackValue(release);
       registerFallbackValue(FakeReleaseArtifact());
+      registerFallbackValue(<Arch>[]);
       registerFallbackValue(ReleasePlatform.android);
+      registerFallbackValue(ReleaseType.android);
       registerFallbackValue(Uri.parse('https://example.com'));
     });
 
@@ -214,14 +243,30 @@ void main() {
       ).thenAnswer((_) async {});
       when(artifactBuilder.writeBuildTraceSummary).thenReturn(null);
       artifactManager = MockArtifactManager();
+      assetExtractor = _MockAssetExtractor();
       cache = MockCache();
+      buildHistory = BuildHistory(runId: 'run-id');
+      codePushClient = MockCodePushClient();
       codePushClientWrapper = MockCodePushClientWrapper();
+      when(
+        () => codePushClientWrapper.codePushClient,
+      ).thenReturn(codePushClient);
+      when(
+        () => codePushClient.createBuildRun(
+          appId: any(named: 'appId'),
+          request: any(named: 'request'),
+        ),
+      ).thenAnswer((_) async => const CreateBuildRunResponse(id: 1));
+      git = MockGit();
       logger = MockShorebirdLogger();
       progress = MockProgress();
       patcher = MockPatcher();
       shorebirdEnv = MockShorebirdEnv();
       shorebirdFlutter = MockShorebirdFlutter();
       shorebirdValidator = MockShorebirdValidator();
+      final buildDirectory = Directory.systemTemp.createTempSync();
+      addTearDown(() => buildDirectory.deleteSync(recursive: true));
+      when(() => shorebirdEnv.buildDirectory).thenReturn(buildDirectory);
 
       when(() => argResults['dry-run']).thenReturn(false);
       when(() => argResults['platforms']).thenReturn(['android']);
@@ -247,6 +292,15 @@ void main() {
         () => argResults.wasParsed(CommonArguments.signCmd.name),
       ).thenReturn(false);
       when(() => argResults.rest).thenReturn([]);
+      when(() => argResults.arguments).thenReturn([]);
+
+      // Not a git checkout unless a test says otherwise.
+      when(
+        () => git.revParse(
+          revision: any(named: 'revision'),
+          directory: any(named: 'directory'),
+        ),
+      ).thenThrow(const ProcessException('git', ['rev-parse']));
 
       when(aotTools.isLinkDebugInfoSupported).thenAnswer((_) async => true);
       when(aotTools.isLinkMetadataSupported).thenAnswer((_) async => true);
@@ -284,9 +338,22 @@ void main() {
           releaseId: any(named: 'releaseId'),
           track: any(named: 'track'),
           artifacts: any(named: 'artifacts'),
+          assetPlan: any(named: 'assetPlan'),
           metadata: any(named: 'metadata'),
+          rolloutPercentage: any(named: 'rolloutPercentage'),
+          rolloutSchedule: any(named: 'rolloutSchedule'),
+          linkKey: any(named: 'linkKey'),
+          gitSha: any(named: 'gitSha'),
+          gitDirty: any(named: 'gitDirty'),
         ),
       ).thenAnswer((_) async => const CreatePatchResponse(id: 3, number: 2));
+      when(
+        () => patcher.uploadSymbolArtifacts(
+          appId: any(named: 'appId'),
+          patchId: any(named: 'patchId'),
+          architectures: any(named: 'architectures'),
+        ),
+      ).thenAnswer((_) async {});
 
       when(
         () => codePushClientWrapper.getReleaseArtifacts(
@@ -389,6 +456,9 @@ void main() {
         () =>
             shorebirdFlutter.installRevision(revision: any(named: 'revision')),
       ).thenAnswer((_) async => {});
+      when(
+        () => shorebirdFlutter.isInstalled(revision: any(named: 'revision')),
+      ).thenReturn(true);
 
       when(
         () => shorebirdValidator.validateFlavors(
@@ -540,10 +610,1019 @@ void main() {
                 metadata: any(named: 'metadata'),
                 track: any(named: 'track'),
                 artifacts: any(named: 'artifacts'),
+                linkKey: any(named: 'linkKey'),
+                gitSha: any(named: 'gitSha'),
+                gitDirty: any(named: 'gitDirty'),
               ),
             );
           },
         );
+      });
+    });
+
+    group('linking', () {
+      const sha = 'abc1234def5678abc1234def5678abc1234def56';
+      final twoPlatformRelease = Release(
+        id: release.id,
+        appId: appId,
+        version: releaseVersion,
+        flutterRevision: flutterRevision,
+        flutterVersion: flutterVersion,
+        displayName: release.displayName,
+        platforms: const {
+          ReleasePlatform.android: ReleasePlatformDetails(
+            status: ReleaseStatus.active,
+          ),
+          ReleasePlatform.ios: ReleasePlatformDetails(
+            status: ReleaseStatus.active,
+          ),
+        },
+        createdAt: release.createdAt,
+        updatedAt: release.updatedAt,
+      );
+
+      late Patcher iosPatcher;
+
+      void stubUpload(Patcher p, CreatePatchResponse response) {
+        when(
+          () => p.uploadPatchArtifacts(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            track: any(named: 'track'),
+            artifacts: any(named: 'artifacts'),
+            metadata: any(named: 'metadata'),
+            rolloutPercentage: any(named: 'rolloutPercentage'),
+            linkKey: any(named: 'linkKey'),
+            gitSha: any(named: 'gitSha'),
+            gitDirty: any(named: 'gitDirty'),
+          ),
+        ).thenAnswer((_) async => response);
+      }
+
+      Patcher stubbedPatcher(ReleaseType type) {
+        final p = MockPatcher();
+        when(() => p.releaseType).thenReturn(type);
+        when(p.assertArgsAreValid).thenAnswer((_) async {});
+        when(p.assertPreconditions).thenAnswer((_) async {});
+        when(
+          () => p.prepareForRelease(
+            appId: any(named: 'appId'),
+            release: any(named: 'release'),
+          ),
+        ).thenAnswer((_) async {});
+        when(() => p.requiresReleaseVersionArg).thenReturn(false);
+        when(
+          () => p.buildPatchArtifact(
+            releaseVersion: any(named: 'releaseVersion'),
+          ),
+        ).thenAnswer((_) async => File(''));
+        when(() => p.primaryReleaseArtifactArch).thenReturn('aab');
+        when(
+          () => p.createPatchArtifacts(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            releaseArtifact: any(named: 'releaseArtifact'),
+            supplementDirectory: any(named: 'supplementDirectory'),
+          ),
+        ).thenAnswer((_) async => patchArtifactBundles);
+        when(
+          () => p.updatedCreatePatchMetadata(any()),
+        ).thenAnswer((_) async => patchMetadata);
+        when(
+          () => p.assertUnpatchableDiffs(
+            releaseArtifact: any(named: 'releaseArtifact'),
+            releaseArchive: any(named: 'releaseArchive'),
+            patchArchive: any(named: 'patchArchive'),
+          ),
+        ).thenAnswer((_) async => diffStatus);
+        return p;
+      }
+
+      void stubCleanCheckout({String status = ''}) {
+        when(
+          () => git.revParse(
+            revision: 'HEAD',
+            directory: any(named: 'directory'),
+          ),
+        ).thenAnswer((_) async => sha);
+        when(
+          () => git.statusPorcelain(directory: any(named: 'directory')),
+        ).thenAnswer((_) async => status);
+      }
+
+      void patchBothPlatforms() {
+        when(() => argResults['platforms']).thenReturn(['android', 'ios']);
+        command =
+            PatchCommand(
+                resolvePatcher: (type) =>
+                    type == ReleaseType.ios ? iosPatcher : patcher,
+              )
+              ..testArgResults = argResults
+              ..testRunner = usageRunner();
+      }
+
+      ReleasePatch publishedRow({
+        required ReleasePlatform platform,
+        required int number,
+        String? linkKey = sha,
+        String? channel = 'stable',
+        bool hasArtifacts = true,
+        bool isRolledBack = false,
+        String hash = '#',
+        double? rolloutPercentage,
+      }) => ReleasePatch(
+        id: number * 10,
+        number: number,
+        channel: channel,
+        rolloutPercentage: rolloutPercentage,
+        artifacts: [
+          if (hasArtifacts)
+            PatchArtifact(
+              id: 1,
+              patchId: number * 10,
+              // The arch of patchArtifactBundles, which the patcher builds.
+              arch: 'arm32',
+              platform: platform,
+              hash: hash,
+              size: 1,
+              createdAt: DateTime(2023),
+            ),
+        ],
+        isRolledBack: isRolledBack,
+        platform: platform,
+        linkKey: linkKey,
+      );
+
+      void stubLinkedPatches(List<ReleasePatch> patches) {
+        when(
+          () => codePushClientWrapper.getReleasePatches(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+          ),
+        ).thenAnswer((_) async => patches);
+      }
+
+      setUp(() {
+        iosPatcher = stubbedPatcher(ReleaseType.ios);
+        stubUpload(patcher, const CreatePatchResponse(id: 3, number: 2));
+        stubUpload(iosPatcher, const CreatePatchResponse(id: 4, number: 2));
+        when(
+          () => codePushClientWrapper.getRelease(
+            appId: any(named: 'appId'),
+            releaseVersion: any(named: 'releaseVersion'),
+          ),
+        ).thenAnswer((_) async => twoPlatformRelease);
+        when(
+          () => codePushClientWrapper.getReleaseArtifact(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            arch: any(named: 'arch'),
+            platform: any(named: 'platform'),
+          ),
+        ).thenAnswer((_) async => aabArtifact);
+        stubLinkedPatches([]);
+      });
+
+      group('--patch-key', () {
+        for (final value in ['', '  ']) {
+          test('rejects "$value"', () async {
+            when(() => argResults['patch-key']).thenReturn(value);
+
+            await expectLater(
+              runWithOverrides(command.run),
+              throwsA(
+                isA<UsageException>().having(
+                  (e) => e.message,
+                  'message',
+                  '--patch-key cannot be empty.',
+                ),
+              ),
+            );
+          });
+        }
+
+        test('rejects a key longer than the server accepts', () async {
+          when(() => argResults['patch-key']).thenReturn('k' * 256);
+
+          await expectLater(
+            runWithOverrides(command.run),
+            throwsA(
+              isA<UsageException>().having(
+                (e) => e.message,
+                'message',
+                '--patch-key must be at most 255 characters (got 256).',
+              ),
+            ),
+          );
+        });
+
+        test('rejects --patch-key with --no-link', () async {
+          when(() => argResults['patch-key']).thenReturn('key');
+          when(() => argResults['no-link']).thenReturn(true);
+
+          await expectLater(
+            runWithOverrides(command.run),
+            throwsA(
+              isA<UsageException>().having(
+                (e) => e.message,
+                'message',
+                'Pass --patch-key or --no-link, not both.',
+              ),
+            ),
+          );
+        });
+
+        test('sends the key given, trimmed', () async {
+          when(() => argResults['patch-key']).thenReturn(' my-key ');
+
+          await runWithOverrides(command.run);
+
+          verify(
+            () => patcher.uploadPatchArtifacts(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              track: any(named: 'track'),
+              artifacts: any(named: 'artifacts'),
+              metadata: any(named: 'metadata'),
+              linkKey: 'my-key',
+            ),
+          ).called(1);
+        });
+      });
+
+      test("sends HEAD's SHA as the key on a clean tree", () async {
+        stubCleanCheckout();
+
+        await runWithOverrides(command.run);
+
+        verify(
+          () => patcher.uploadPatchArtifacts(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            track: any(named: 'track'),
+            artifacts: any(named: 'artifacts'),
+            metadata: any(named: 'metadata'),
+            linkKey: sha,
+            gitSha: sha,
+            gitDirty: false,
+          ),
+        ).called(1);
+      });
+
+      test('sends the commit but no key with --no-link', () async {
+        stubCleanCheckout();
+        when(() => argResults['no-link']).thenReturn(true);
+
+        await runWithOverrides(command.run);
+
+        verify(
+          () => patcher.uploadPatchArtifacts(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            track: any(named: 'track'),
+            artifacts: any(named: 'artifacts'),
+            metadata: any(named: 'metadata'),
+            gitSha: sha,
+            gitDirty: false,
+          ),
+        ).called(1);
+        verifyNever(
+          () => codePushClientWrapper.getReleasePatches(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+          ),
+        );
+      });
+
+      group('says what linking did', () {
+        Future<void> publishWith(PatchLink link) async {
+          stubCleanCheckout();
+          stubUpload(
+            patcher,
+            CreatePatchResponse(id: 3, number: 7, link: link),
+          );
+          await runWithOverrides(command.run);
+        }
+
+        test('when linked', () async {
+          await publishWith(
+            const PatchLink(
+              result: 'linked',
+              platforms: ['ios'],
+            ),
+          );
+          verify(
+            () =>
+                logger.info('Linked Android to patch 7 (iOS, commit abc1234).'),
+          ).called(1);
+        });
+
+        test('when linked by --patch-key', () async {
+          when(() => argResults['patch-key']).thenReturn('my-key');
+          await publishWith(
+            const PatchLink(
+              result: 'linked',
+              platforms: ['ios'],
+            ),
+          );
+          verify(
+            () => logger.info('Linked Android to patch 7 (iOS).'),
+          ).called(1);
+        });
+
+        test('when linked without other platforms named', () async {
+          when(() => argResults['patch-key']).thenReturn('my-key');
+          await publishWith(const PatchLink(result: 'linked'));
+          verify(() => logger.info('Linked Android to patch 7.')).called(1);
+        });
+
+        test('when an unfinished patch was resumed', () async {
+          await publishWith(const PatchLink(result: 'reused'));
+          verify(
+            () => logger.info('Resumed the unfinished patch 7 for Android.'),
+          ).called(1);
+        });
+
+        test('when the platform has a newer patch', () async {
+          await publishWith(
+            const PatchLink(
+              result: 'not_linked',
+              reason: 'platform_has_newer_patch',
+              linkNumber: 5,
+              platformPatchNumber: 6,
+            ),
+          );
+          verify(
+            () => logger.info(
+              'Not linked: Android already has patch 6 on release '
+              '$releaseVersion, so it cannot join patch 5. Android is '
+              'patch 7.',
+            ),
+          ).called(1);
+        });
+
+        test('when the platform has a newer patch it does not name', () async {
+          await publishWith(
+            const PatchLink(
+              result: 'not_linked',
+              reason: 'platform_has_newer_patch',
+              linkNumber: 5,
+            ),
+          );
+          verify(
+            () => logger.info(
+              'Not linked: Android already has a newer patch on release '
+              '$releaseVersion, so it cannot join patch 5. Android is '
+              'patch 7.',
+            ),
+          ).called(1);
+        });
+
+        test('when the platform already published under the key', () async {
+          await publishWith(
+            const PatchLink(
+              result: 'not_linked',
+              reason: 'platform_already_patched',
+              linkNumber: 5,
+            ),
+          );
+          verify(
+            () => logger.info(
+              'Not linked: Android already published patch 5 under this '
+              'key. Android is patch 7.',
+            ),
+          ).called(1);
+        });
+
+        test('names an unknown platform as the server sent it', () async {
+          await publishWith(
+            const PatchLink(result: 'linked', platforms: ['web']),
+          );
+          verify(
+            () =>
+                logger.info('Linked Android to patch 7 (web, commit abc1234).'),
+          ).called(1);
+        });
+
+        test('when the number is rolled back', () async {
+          await publishWith(
+            const PatchLink(
+              result: 'not_linked',
+              reason: 'number_rolled_back',
+              linkNumber: 5,
+            ),
+          );
+          verify(
+            () => logger.info(
+              'Not linked: patch 5 is rolled back on a platform, so Android '
+              'cannot join it. Android is patch 7.',
+            ),
+          ).called(1);
+        });
+
+        test('when the reason is one it does not know', () async {
+          await publishWith(
+            const PatchLink(result: 'not_linked', reason: 'something_new'),
+          );
+          verify(
+            () => logger.info(
+              'Not linked: Android could not join the patch for other '
+              'platforms. Android is patch 7.',
+            ),
+          ).called(1);
+        });
+
+        test('nothing when there was nothing to link to', () async {
+          await publishWith(const PatchLink(result: 'none'));
+          verifyNever(
+            () => logger.info(any(that: contains('inked'))),
+          );
+        });
+      });
+
+      group('when patching more than one platform', () {
+        setUp(patchBothPlatforms);
+
+        test('sends one key with every platform', () async {
+          stubCleanCheckout();
+
+          await runWithOverrides(command.run);
+
+          for (final p in [patcher, iosPatcher]) {
+            verify(
+              () => p.uploadPatchArtifacts(
+                appId: any(named: 'appId'),
+                releaseId: any(named: 'releaseId'),
+                track: any(named: 'track'),
+                artifacts: any(named: 'artifacts'),
+                metadata: any(named: 'metadata'),
+                linkKey: sha,
+                gitSha: sha,
+                gitDirty: false,
+              ),
+            ).called(1);
+          }
+          verify(
+            () => git.statusPorcelain(directory: any(named: 'directory')),
+          ).called(1);
+        });
+
+        test('sends one random key outside a git checkout', () async {
+          final keys = <String?>[];
+          for (final p in [patcher, iosPatcher]) {
+            when(
+              () => p.uploadPatchArtifacts(
+                appId: any(named: 'appId'),
+                releaseId: any(named: 'releaseId'),
+                track: any(named: 'track'),
+                artifacts: any(named: 'artifacts'),
+                metadata: any(named: 'metadata'),
+                rolloutPercentage: any(named: 'rolloutPercentage'),
+                linkKey: any(named: 'linkKey'),
+                gitSha: any(named: 'gitSha'),
+                gitDirty: any(named: 'gitDirty'),
+              ),
+            ).thenAnswer((invocation) async {
+              keys.add(invocation.namedArguments[#linkKey] as String?);
+              return const CreatePatchResponse(id: 3, number: 2);
+            });
+          }
+
+          await runWithOverrides(command.run);
+
+          expect(keys, hasLength(2));
+          expect(keys.first, isNotNull);
+          expect(keys.last, equals(keys.first));
+        });
+
+        test('says once how to raise the rollout of a shared number, for '
+            'the platforms it published', () async {
+          when(() => argResults['rollout']).thenReturn('10');
+
+          await runWithOverrides(command.run);
+
+          verify(
+            () => logger.info(
+              any(
+                that: allOf(
+                  startsWith('Patch 2 on release'),
+                  contains(
+                    '--patch-number 2 --percentage <percentage> '
+                    '--platforms android,ios',
+                  ),
+                ),
+              ),
+            ),
+          ).called(1);
+        });
+
+        test('says once which platforms got which number', () async {
+          await runWithOverrides(command.run);
+
+          verify(
+            () => logger.success('\n✅ Published patch 2 (Android, iOS)!'),
+          ).called(1);
+        });
+
+        test('names each number when platforms got different ones', () async {
+          stubUpload(iosPatcher, const CreatePatchResponse(id: 4, number: 3));
+
+          await runWithOverrides(command.run);
+
+          verify(
+            () => logger.success(
+              '\n✅ Published patch 2 (Android) and patch 3 (iOS)!',
+            ),
+          ).called(1);
+        });
+
+        test('says platforms on different releases do not link', () async {
+          stubCleanCheckout();
+          final olderRelease = Release(
+            id: 99,
+            appId: appId,
+            version: '1.0.0+1',
+            flutterRevision: flutterRevision,
+            flutterVersion: flutterVersion,
+            displayName: '1.0.0+1',
+            platforms: twoPlatformRelease.platforms,
+            createdAt: release.createdAt,
+            updatedAt: release.updatedAt,
+          );
+          var calls = 0;
+          when(
+            () => codePushClientWrapper.getRelease(
+              appId: any(named: 'appId'),
+              releaseVersion: any(named: 'releaseVersion'),
+            ),
+          ).thenAnswer(
+            (_) async => calls++ == 0 ? twoPlatformRelease : olderRelease,
+          );
+          stubUpload(iosPatcher, const CreatePatchResponse(id: 4, number: 1));
+
+          await runWithOverrides(command.run);
+
+          verify(
+            () => logger.success(
+              '\n✅ Published patch 2 on release $releaseVersion (Android) and '
+              'patch 1 on release 1.0.0+1 (iOS)!',
+            ),
+          ).called(1);
+          verify(
+            () => logger.info(
+              'Not linked across releases: patches share a number only '
+              'within one release, and these platforms patched different '
+              'ones (Android $releaseVersion, iOS 1.0.0+1).',
+            ),
+          ).called(1);
+        });
+
+        group('when a platform fails after another was published', () {
+          setUp(() {
+            when(
+              () => iosPatcher.uploadPatchArtifacts(
+                appId: any(named: 'appId'),
+                releaseId: any(named: 'releaseId'),
+                track: any(named: 'track'),
+                artifacts: any(named: 'artifacts'),
+                metadata: any(named: 'metadata'),
+                rolloutPercentage: any(named: 'rolloutPercentage'),
+                linkKey: any(named: 'linkKey'),
+                gitSha: any(named: 'gitSha'),
+                gitDirty: any(named: 'gitDirty'),
+              ),
+            ).thenThrow(ProcessExit(ExitCode.software.code));
+          });
+
+          test('prints the command that finishes a random key', () async {
+            when(() => argResults.arguments).thenReturn([
+              '--platforms=android,ios',
+              '--release-version=$releaseVersion',
+            ]);
+
+            await expectLater(
+              runWithOverrides(command.run),
+              exitsWithCode(ExitCode.software),
+            );
+
+            final message =
+                verify(
+                      () => logger.info(
+                        captureAny(
+                          that: startsWith('To give the remaining platforms'),
+                        ),
+                      ),
+                    ).captured.single
+                    as String;
+            expect(
+              message,
+              matches(
+                RegExp(
+                  '^To give the remaining platforms the same patch number, '
+                  r'run:\n  .*shorebird patch --platforms=ios '
+                  '--patch-key=[0-9a-f-]{36} '
+                  '--release-version=${RegExp.escape(releaseVersion)}',
+                ),
+              ),
+            );
+          });
+
+          test('keeps every other argument, quoted for a shell', () async {
+            when(() => argResults.arguments).thenReturn([
+              '-p',
+              'android',
+              '--platforms',
+              'ios',
+              '--rollout-steps=10,50,100',
+              '--pause-weekends',
+              '--dart-define=GREETING=hello world',
+              '--',
+              '--verbose',
+            ]);
+
+            await expectLater(
+              runWithOverrides(command.run),
+              exitsWithCode(ExitCode.software),
+            );
+
+            final message =
+                verify(
+                      () => logger.info(
+                        captureAny(
+                          that: startsWith('To give the remaining platforms'),
+                        ),
+                      ),
+                    ).captured.single
+                    as String;
+            expect(
+              message,
+              matches(
+                RegExp(
+                  '--platforms=ios --patch-key=[0-9a-f-]{36} '
+                  '--rollout-steps=10,50,100 --pause-weekends '
+                  "'--dart-define=GREETING=hello world' -- --verbose",
+                ),
+              ),
+            );
+            expect(message, isNot(contains('android')));
+          });
+
+          test('with --json, puts the key and what published in the error '
+              'envelope', () async {
+            final tracker = JsonEnvelopeTracker();
+            await expectLater(
+              runScoped(
+                () => runWithOverrides(command.run),
+                values: {
+                  isJsonModeRef.overrideWith(() => true),
+                  jsonEnvelopeTrackerRef.overrideWith(() => tracker),
+                },
+              ),
+              exitsWithCode(ExitCode.software),
+            );
+
+            final data = tracker.errorData!;
+            expect(data['link_key'], matches(RegExp(r'^[0-9a-f-]{36}$')));
+            expect(data['unfinished_platforms'], equals(['ios']));
+            final patches = data['patches'] as List<Object?>;
+            expect(patches, hasLength(1));
+            verifyNever(
+              () => logger.info(
+                any(that: startsWith('To give the remaining platforms')),
+              ),
+            );
+          });
+
+          test('says what was published before the failure', () async {
+            await expectLater(
+              runWithOverrides(command.run),
+              exitsWithCode(ExitCode.software),
+            );
+
+            verify(
+              () => logger.success('\n✅ Published patch 2 (Android)!'),
+            ).called(1);
+          });
+
+          test('prints nothing to resume a commit key', () async {
+            stubCleanCheckout();
+
+            await expectLater(
+              runWithOverrides(command.run),
+              exitsWithCode(ExitCode.software),
+            );
+
+            verifyNever(
+              () => logger.info(
+                any(that: startsWith('To give the remaining platforms')),
+              ),
+            );
+          });
+
+          test('a rerun on the same commit skips Android', () async {
+            stubCleanCheckout();
+            await expectLater(
+              runWithOverrides(command.run),
+              exitsWithCode(ExitCode.software),
+            );
+            verify(
+              () => patcher.buildPatchArtifact(
+                releaseVersion: any(named: 'releaseVersion'),
+              ),
+            ).called(1);
+
+            clearInteractions(codePushClientWrapper);
+            clearInteractions(logger);
+            clearInteractions(patcher);
+            // The server now has Android's patch under the commit.
+            stubLinkedPatches([
+              publishedRow(platform: ReleasePlatform.android, number: 2),
+            ]);
+            stubUpload(
+              iosPatcher,
+              const CreatePatchResponse(
+                id: 4,
+                number: 2,
+                link: PatchLink(
+                  result: 'linked',
+                  platforms: ['android'],
+                ),
+              ),
+            );
+            patchBothPlatforms();
+
+            await runWithOverrides(command.run);
+
+            verifyNever(
+              () => patcher.uploadPatchArtifacts(
+                appId: any(named: 'appId'),
+                releaseId: any(named: 'releaseId'),
+                track: any(named: 'track'),
+                artifacts: any(named: 'artifacts'),
+                metadata: any(named: 'metadata'),
+                rolloutPercentage: any(named: 'rolloutPercentage'),
+                linkKey: any(named: 'linkKey'),
+                gitSha: any(named: 'gitSha'),
+                gitDirty: any(named: 'gitDirty'),
+              ),
+            );
+            verify(
+              () => codePushClientWrapper.getReleasePatches(
+                appId: appId,
+                releaseId: twoPlatformRelease.id,
+              ),
+            ).called(1);
+            verify(
+              () => logger.info('Android already published as patch 2.'),
+            ).called(1);
+            verify(
+              () => logger.info(
+                'Linked iOS to patch 2 (Android, commit abc1234).',
+              ),
+            ).called(1);
+            verify(
+              () => logger.success('\n✅ Published patch 2 (iOS)!'),
+            ).called(1);
+          });
+        });
+      });
+
+      group('skipping a platform published under the key', () {
+        setUp(stubCleanCheckout);
+
+        Future<void> upload() => patcher.uploadPatchArtifacts(
+          appId: any(named: 'appId'),
+          releaseId: any(named: 'releaseId'),
+          track: any(named: 'track'),
+          artifacts: any(named: 'artifacts'),
+          metadata: any(named: 'metadata'),
+          rolloutPercentage: any(named: 'rolloutPercentage'),
+          linkKey: any(named: 'linkKey'),
+          gitSha: any(named: 'gitSha'),
+          gitDirty: any(named: 'gitDirty'),
+        );
+
+        Future<void> expectPublished({required bool published}) async {
+          await runWithOverrides(command.run);
+          if (published) {
+            verify(upload).called(1);
+          } else {
+            verifyNever(upload);
+          }
+        }
+
+        test(
+          'skips when its newest patch on the track is the same build',
+          () async {
+            stubLinkedPatches([
+              publishedRow(platform: ReleasePlatform.android, number: 2),
+            ]);
+            await expectPublished(published: false);
+            verify(
+              () => patcher.buildPatchArtifact(
+                releaseVersion: any(named: 'releaseVersion'),
+              ),
+            ).called(1);
+            verify(
+              () => logger.info('Android already published as patch 2.'),
+            ).called(1);
+            verifyNever(
+              () => logger.info(any(that: contains('keeps its rollout'))),
+            );
+          },
+        );
+
+        test('publishes again when the build differs', () async {
+          stubLinkedPatches([
+            publishedRow(
+              platform: ReleasePlatform.android,
+              number: 2,
+              hash: 'other',
+            ),
+          ]);
+          await expectPublished(published: true);
+          verify(
+            () => logger.info(
+              "Android's build differs from patch 2, built from this commit, "
+              'so it is published again.',
+            ),
+          ).called(1);
+        });
+
+        test('publishes again when the build has another arch', () async {
+          final row = publishedRow(
+            platform: ReleasePlatform.android,
+            number: 2,
+          );
+          stubLinkedPatches([
+            row.copyWith(
+              artifacts: [
+                ...row.artifacts,
+                PatchArtifact(
+                  id: 2,
+                  patchId: row.id,
+                  arch: 'aarch64',
+                  platform: ReleasePlatform.android,
+                  hash: '#',
+                  size: 1,
+                  createdAt: DateTime(2023),
+                ),
+              ],
+            ),
+          ]);
+          await expectPublished(published: true);
+        });
+
+        test('says how to change the rollout of a skipped patch', () async {
+          when(() => argResults['rollout']).thenReturn('50');
+          stubLinkedPatches([
+            publishedRow(
+              platform: ReleasePlatform.android,
+              number: 2,
+              rolloutPercentage: 10,
+            ),
+          ]);
+          await expectPublished(published: false);
+          verify(
+            () => logger.info(
+              'Patch 2 keeps its rollout. To change it, run:\n'
+              '  shorebird patches rollout --release-version $releaseVersion '
+              '--patch-number 2 --percentage <percentage>',
+            ),
+          ).called(1);
+        });
+
+        test('says nothing new was published', () async {
+          stubLinkedPatches([
+            publishedRow(platform: ReleasePlatform.android, number: 2),
+          ]);
+
+          await runWithOverrides(command.run);
+
+          verify(() => logger.info('\nNothing new to publish.')).called(1);
+          verifyNever(() => logger.success(any(that: contains('Published'))));
+        });
+
+        test('reports the skipped platform in --json', () async {
+          stubLinkedPatches([
+            publishedRow(platform: ReleasePlatform.android, number: 2),
+          ]);
+          final (:exitCode, :json) = await captureJson(
+            () => runScoped(
+              () => runWithOverrides(command.run),
+              values: {isJsonModeRef.overrideWith(() => true)},
+            ),
+          );
+          expect(exitCode, equals(ExitCode.success.code));
+          final data = json['data'] as Map<String, dynamic>;
+          expect(data['link_key'], equals(sha));
+          expect(
+            (data['patches'] as List).single,
+            containsPair('already_published', true),
+          );
+        });
+
+        test('builds when the patch is on another track', () async {
+          stubLinkedPatches([
+            publishedRow(
+              platform: ReleasePlatform.android,
+              number: 2,
+              channel: 'staging',
+            ),
+          ]);
+          await expectPublished(published: true);
+        });
+
+        test('builds when the patch has no artifacts', () async {
+          stubLinkedPatches([
+            publishedRow(
+              platform: ReleasePlatform.android,
+              number: 2,
+              hasArtifacts: false,
+            ),
+          ]);
+          await expectPublished(published: true);
+        });
+
+        test('builds when a newer patch under the key is unfinished', () async {
+          stubLinkedPatches([
+            publishedRow(platform: ReleasePlatform.android, number: 2),
+            publishedRow(
+              platform: ReleasePlatform.android,
+              number: 3,
+              channel: null,
+            ),
+          ]);
+          await expectPublished(published: true);
+        });
+
+        test("builds when only another platform's patch has the key", () async {
+          stubLinkedPatches([
+            publishedRow(platform: ReleasePlatform.ios, number: 2),
+          ]);
+          await expectPublished(published: true);
+        });
+
+        test('builds when the patch does not have the key', () async {
+          stubLinkedPatches([
+            publishedRow(
+              platform: ReleasePlatform.android,
+              number: 2,
+              linkKey: null,
+            ),
+          ]);
+          await expectPublished(published: true);
+        });
+
+        test('builds with --patch-key, which does not name a commit', () async {
+          when(() => argResults['patch-key']).thenReturn('hotfix');
+          stubLinkedPatches([
+            publishedRow(
+              platform: ReleasePlatform.android,
+              number: 2,
+              linkKey: 'hotfix',
+            ),
+          ]);
+          await expectPublished(published: true);
+        });
+
+        test('builds when the platform has a newer patch', () async {
+          stubLinkedPatches([
+            publishedRow(platform: ReleasePlatform.android, number: 2),
+            publishedRow(
+              platform: ReleasePlatform.android,
+              number: 3,
+              linkKey: 'other',
+            ),
+          ]);
+          await expectPublished(published: true);
+        });
+
+        test('builds when the patch is rolled back', () async {
+          stubLinkedPatches([
+            publishedRow(
+              platform: ReleasePlatform.android,
+              number: 2,
+              isRolledBack: true,
+            ),
+          ]);
+          await expectPublished(published: true);
+        });
+
+        test('does not look on a dirty tree', () async {
+          stubCleanCheckout(status: ' M lib/main.dart\n');
+          when(() => shorebirdEnv.isRunningOnCI).thenReturn(true);
+          stubLinkedPatches([
+            publishedRow(platform: ReleasePlatform.android, number: 2),
+          ]);
+          await expectPublished(published: true);
+          verifyNever(
+            () => codePushClientWrapper.getReleasePatches(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+            ),
+          );
+        });
       });
     });
 
@@ -642,6 +1721,24 @@ void main() {
               );
             },
           );
+        });
+
+        group('when the release Flutter version is a side version', () {
+          setUp(() {
+            when(() => shorebirdFlutter.getVersion()).thenAnswer(
+              (_) async => Version.parse('$minimumFlutterVersion-sb.1'),
+            );
+          });
+
+          test('builds the patch', () async {
+            await runWithOverrides(() => command.createPatch(patcher));
+
+            verify(
+              () => patcher.buildPatchArtifact(
+                releaseVersion: any(named: 'releaseVersion'),
+              ),
+            ).called(1);
+          });
         });
 
         group('when the release Flutter version is supported', () {
@@ -996,6 +2093,88 @@ A patch cannot change the Flutter version a release was built with. To fix this,
         });
       });
 
+      group("when the app's enterprise requires patch signing", () {
+        Release releaseSignedWith(ReleaseSigningMode? mode) => Release(
+          id: release.id,
+          appId: release.appId,
+          version: release.version,
+          flutterRevision: release.flutterRevision,
+          flutterVersion: release.flutterVersion,
+          displayName: release.displayName,
+          platforms: {
+            releasePlatform: ReleasePlatformDetails(
+              status: ReleaseStatus.active,
+              signingMode: mode?.value,
+            ),
+          },
+          createdAt: release.createdAt,
+          updatedAt: release.updatedAt,
+        );
+
+        void releaseIs(Release release) {
+          when(
+            () => codePushClientWrapper.getRelease(
+              appId: any(named: 'appId'),
+              releaseVersion: any(named: 'releaseVersion'),
+            ),
+          ).thenAnswer((_) async => release);
+        }
+
+        setUp(() {
+          when(
+            () => codePushClientWrapper.getApp(appId: any(named: 'appId')),
+          ).thenAnswer(
+            (_) async => AppMetadata(
+              appId: appId,
+              displayName: appDisplayName,
+              createdAt: DateTime(2023),
+              updatedAt: DateTime(2023),
+              patchSigningRequired: true,
+              enterpriseName: 'Acme Corp',
+            ),
+          );
+        });
+
+        for (final mode in [ReleaseSigningMode.unsigned, null]) {
+          test('refuses a release with signing mode ${mode?.value} before '
+              'building', () async {
+            releaseIs(releaseSignedWith(mode));
+            await expectLater(
+              () => runWithOverrides(() => command.createPatch(patcher)),
+              exitsWithError(
+                message:
+                    'Acme Corp requires patch signing, and release '
+                    '${release.version} (${releasePlatform.displayName}) '
+                    "wasn't built with signing, so its devices can't verify "
+                    'a patch.',
+                hint: 'Ship a new release and patch that.',
+                exitCode: ExitCode.noPerm,
+              ),
+            );
+            verifyNever(
+              () => shorebirdFlutter.installRevision(
+                revision: any(named: 'revision'),
+              ),
+            );
+            verifyNever(
+              () => patcher.buildPatchArtifact(
+                releaseVersion: any(named: 'releaseVersion'),
+              ),
+            );
+          });
+        }
+
+        test('patches a release signed with a managed key', () async {
+          releaseIs(releaseSignedWith(ReleaseSigningMode.managed));
+          await runWithOverrides(() => command.createPatch(patcher));
+          verify(
+            () => patcher.buildPatchArtifact(
+              releaseVersion: any(named: 'releaseVersion'),
+            ),
+          ).called(1);
+        });
+      });
+
       group("when the release embeds the customer's key", () {
         final signedRelease = Release(
           id: release.id,
@@ -1266,6 +2445,49 @@ A patch cannot change the Flutter version a release was built with. To fix this,
           },
         );
 
+        group('crash reporting symbols', () {
+          test('skips symbol upload when crash reporting is off', () async {
+            await runWithOverrides(() => command.createPatch(patcher));
+
+            verify(() => patcher.crashReportingEnabled = false).called(1);
+            verifyNever(
+              () => patcher.uploadSymbolArtifacts(
+                appId: any(named: 'appId'),
+                patchId: any(named: 'patchId'),
+                architectures: any(named: 'architectures'),
+              ),
+            );
+          });
+
+          test(
+            'uploads symbol artifacts for built architectures when opted in',
+            () async {
+              when(
+                () => codePushClientWrapper.getApp(appId: any(named: 'appId')),
+              ).thenAnswer(
+                (_) async => AppMetadata(
+                  appId: appId,
+                  displayName: appDisplayName,
+                  crashReportingEnabled: true,
+                  createdAt: DateTime(2023),
+                  updatedAt: DateTime(2023),
+                ),
+              );
+
+              await runWithOverrides(() => command.createPatch(patcher));
+
+              verify(() => patcher.crashReportingEnabled = true).called(1);
+              verify(
+                () => patcher.uploadSymbolArtifacts(
+                  appId: appId,
+                  patchId: 3,
+                  architectures: patchArtifactBundles.keys,
+                ),
+              ).called(1);
+            },
+          );
+        });
+
         group('when a supplemental release artifact exists', () {
           setUp(() {
             when(
@@ -1312,6 +2534,58 @@ A patch cannot change the Flutter version a release was built with. To fix this,
             expect(supplementDirectory.existsSync(), isFalse);
           });
 
+          test('gives the patch build the extracted supplement', () async {
+            await runWithOverrides(() => command.createPatch(patcher));
+
+            final supplementDirectory =
+                verify(
+                      () => patcher.createPatchArtifacts(
+                        appId: appId,
+                        releaseId: release.id,
+                        releaseArtifact: any(named: 'releaseArtifact'),
+                        supplementDirectory: captureAny(
+                          named: 'supplementDirectory',
+                        ),
+                      ),
+                    ).captured.single
+                    as Directory;
+            verify(
+              () => patcher.releaseSupplementDirectory = supplementDirectory,
+            ).called(1);
+          });
+
+          group('when the supplement is damaged', () {
+            setUp(() {
+              when(
+                () => artifactManager.extractZip(
+                  zipFile: any(named: 'zipFile'),
+                  outputDirectory: any(named: 'outputDirectory'),
+                ),
+              ).thenThrow(ArchiveException('zip: crc32 mismatch'));
+            });
+
+            test('exits naming the fix, without creating the patch', () async {
+              await expectLater(
+                () => runWithOverrides(() => command.createPatch(patcher)),
+                exitsWithError(
+                  message:
+                      'The release artifact downloaded from Shorebird is '
+                      'damaged: zip: crc32 mismatch',
+                  hint: damagedReleaseArtifactHint(ReleaseType.android),
+                  exitCode: ExitCode.software,
+                ),
+              );
+              verifyNever(
+                () => patcher.createPatchArtifacts(
+                  appId: any(named: 'appId'),
+                  releaseId: any(named: 'releaseId'),
+                  releaseArtifact: any(named: 'releaseArtifact'),
+                  supplementDirectory: any(named: 'supplementDirectory'),
+                ),
+              );
+            });
+          });
+
           group('when the artifact is not found', () {
             setUp(() {
               when(
@@ -1326,6 +2600,170 @@ A patch cannot change the Flutter version a release was built with. To fix this,
 
             test('gracefully continues to create patch', () async {
               await runWithOverrides(() => command.createPatch(patcher));
+              verify(
+                () => patcher.createPatchArtifacts(
+                  appId: appId,
+                  releaseId: release.id,
+                  releaseArtifact: any(named: 'releaseArtifact'),
+                  supplementDirectory: any(named: 'supplementDirectory'),
+                ),
+              ).called(1);
+            });
+          });
+
+          group('when the supplement records build flags', () {
+            String recorded(List<String> defines, {String? target}) =>
+                json.encode(
+                  BuildFlags(
+                    dartDefines: {
+                      for (final define in defines)
+                        define.split('=').first: sha256
+                            .convert(utf8.encode(define.split('=').last))
+                            .toString(),
+                    },
+                    target: target,
+                  ).toJson(),
+                );
+
+            void releaseBuiltWith(List<String> defines) {
+              when(
+                () => artifactManager.extractZip(
+                  zipFile: any(named: 'zipFile'),
+                  outputDirectory: any(named: 'outputDirectory'),
+                ),
+              ).thenAnswer((invocation) async {
+                final outputDirectory =
+                    invocation.namedArguments[#outputDirectory] as Directory;
+                File(
+                  p.join(outputDirectory.path, BuildFlags.fileName),
+                ).writeAsStringSync(recorded(defines));
+              });
+            }
+
+            void patchBuiltWith(List<String> defines) {
+              when(() => argResults['dart-define']).thenReturn(defines);
+              when(() => argResults['dart-define-from-file']).thenReturn(
+                <String>[],
+              );
+            }
+
+            setUp(() {
+              when(() => patcher.target).thenReturn(null);
+              releaseBuiltWith(['API_URL=https://a', 'SENTRY_DSN=x']);
+            });
+
+            test('builds the patch when they match', () async {
+              patchBuiltWith(['API_URL=https://a', 'SENTRY_DSN=x']);
+
+              await runWithOverrides(() => command.createPatch(patcher));
+
+              verify(
+                () => patcher.createPatchArtifacts(
+                  appId: appId,
+                  releaseId: release.id,
+                  releaseArtifact: any(named: 'releaseArtifact'),
+                  supplementDirectory: any(named: 'supplementDirectory'),
+                ),
+              ).called(1);
+            });
+
+            test('stops without a terminal when they differ', () async {
+              when(() => shorebirdEnv.canAcceptUserInput).thenReturn(false);
+              patchBuiltWith(['API_URL=https://b']);
+
+              await expectLater(
+                () => runWithOverrides(() => command.createPatch(patcher)),
+                throwsA(
+                  isA<CommandError>()
+                      .having(
+                        (e) => e.exitCode,
+                        'exitCode',
+                        ExitCode.usage.code,
+                      )
+                      .having(
+                        (e) => e.code,
+                        'code',
+                        JsonErrorCode.interactivePromptRequired,
+                      ),
+                ),
+              );
+              verifyNever(() => logger.confirm(any()));
+              verify(
+                () => logger.warn(
+                  any(
+                    that: allOf(
+                      contains('--dart-define missing: SENTRY_DSN'),
+                      contains(
+                        '--dart-define with a different value: API_URL',
+                      ),
+                      isNot(contains('https://')),
+                    ),
+                  ),
+                ),
+              ).called(1);
+              verifyNever(
+                () => patcher.createPatchArtifacts(
+                  appId: any(named: 'appId'),
+                  releaseId: any(named: 'releaseId'),
+                  releaseArtifact: any(named: 'releaseArtifact'),
+                  supplementDirectory: any(named: 'supplementDirectory'),
+                ),
+              );
+            });
+
+            test('goes on with --allow-build-flag-diffs', () async {
+              when(() => shorebirdEnv.canAcceptUserInput).thenReturn(false);
+              when(
+                () => argResults['allow-build-flag-diffs'],
+              ).thenReturn(true);
+              patchBuiltWith(['API_URL=https://b', 'SENTRY_DSN=x']);
+
+              await runWithOverrides(() => command.createPatch(patcher));
+
+              verifyNever(() => logger.confirm(any()));
+              verify(
+                () => patcher.createPatchArtifacts(
+                  appId: appId,
+                  releaseId: release.id,
+                  releaseArtifact: any(named: 'releaseArtifact'),
+                  supplementDirectory: any(named: 'supplementDirectory'),
+                ),
+              ).called(1);
+            });
+
+            test('stops when the user declines', () async {
+              when(() => shorebirdEnv.canAcceptUserInput).thenReturn(true);
+              when(() => logger.confirm('Continue anyway?')).thenReturn(false);
+              patchBuiltWith(['API_URL=https://b', 'SENTRY_DSN=x']);
+
+              await expectLater(
+                () => runWithOverrides(() => command.createPatch(patcher)),
+                throwsA(
+                  isA<PromptDeclinedExit>().having(
+                    (e) => e.exitCode,
+                    'exitCode',
+                    declinedExitCode,
+                  ),
+                ),
+              );
+              verify(() => logger.err('Aborting.')).called(1);
+              verifyNever(
+                () => patcher.createPatchArtifacts(
+                  appId: any(named: 'appId'),
+                  releaseId: any(named: 'releaseId'),
+                  releaseArtifact: any(named: 'releaseArtifact'),
+                  supplementDirectory: any(named: 'supplementDirectory'),
+                ),
+              );
+            });
+
+            test('goes on when the user confirms', () async {
+              when(() => shorebirdEnv.canAcceptUserInput).thenReturn(true);
+              when(() => logger.confirm('Continue anyway?')).thenReturn(true);
+              patchBuiltWith(['API_URL=https://b', 'SENTRY_DSN=x']);
+
+              await runWithOverrides(() => command.createPatch(patcher));
+
               verify(
                 () => patcher.createPatchArtifacts(
                   appId: appId,
@@ -1440,6 +2878,31 @@ A patch cannot change the Flutter version a release was built with. To fix this,
               });
             });
 
+            group('when the release Flutter is a side version', () {
+              setUp(() {
+                when(
+                  () => shorebirdFlutter.shouldPreStripLibappInGenSnapshot(
+                    platform: any(named: 'platform'),
+                    flutterRevision: any(named: 'flutterRevision'),
+                  ),
+                ).thenAnswer((_) async => false);
+                stubReleaseFlutterVersion('3.41.2-sb.1');
+              });
+
+              test('loads the release obfuscation map', () async {
+                expect(
+                  Version.parse('3.41.2-sb.1'),
+                  lessThan(minimumObfuscationFlutterVersion),
+                );
+
+                await runWithOverrides(() => command.createPatch(patcher));
+
+                verify(
+                  () => patcher.obfuscationMapPath = any(that: isNotNull),
+                ).called(1);
+              });
+            });
+
             group('when the release Flutter cannot load obfuscation maps', () {
               setUp(() {
                 when(
@@ -1542,6 +3005,385 @@ A patch cannot change the Flutter version a release was built with. To fix this,
           },
         );
       });
+    });
+
+    group('build history', () {
+      CreateBuildRunRequest sentRun() =>
+          verify(
+                () => codePushClient.createBuildRun(
+                  appId: appId,
+                  request: captureAny(named: 'request'),
+                ),
+              ).captured.single
+              as CreateBuildRunRequest;
+
+      void stubDiffs(Exception error) {
+        when(
+          () => patcher.assertUnpatchableDiffs(
+            releaseArtifact: any(named: 'releaseArtifact'),
+            releaseArchive: any(named: 'releaseArchive'),
+            patchArchive: any(named: 'patchArchive'),
+          ),
+        ).thenThrow(error);
+      }
+
+      setUp(() {
+        when(() => argResults['release-version']).thenReturn(releaseVersion);
+      });
+
+      test('records a published patch as succeeded', () async {
+        await runWithOverrides(command.run);
+
+        final run = sentRun();
+        expect(run.runId, equals('run-id'));
+        expect(run.command, equals(BuildRunCommand.patch));
+        expect(run.platform, equals(releasePlatform));
+        expect(run.outcome, equals(BuildRunOutcome.succeeded));
+        expect(run.reason, isNull);
+        expect(run.releaseId, equals(release.id));
+        expect(run.patchId, equals(3));
+        expect(run.dryRun, isFalse);
+        expect(run.metadata, equals(patchMetadata.toJson()));
+      });
+
+      test('writes the build trace summary again after the upload', () async {
+        await runWithOverrides(command.run);
+
+        verifyInOrder([
+          artifactBuilder.writeBuildTraceSummary,
+          () => patcher.uploadPatchArtifacts(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            metadata: any(named: 'metadata'),
+            track: any(named: 'track'),
+            artifacts: any(named: 'artifacts'),
+            rolloutPercentage: any(named: 'rolloutPercentage'),
+            rolloutSchedule: any(named: 'rolloutSchedule'),
+          ),
+          artifactBuilder.writeBuildTraceSummary,
+          () => codePushClient.createBuildRun(
+            appId: any(named: 'appId'),
+            request: any(named: 'request'),
+          ),
+        ]);
+      });
+
+      test('records the summary that counts the upload', () async {
+        final summaries = ['before upload', 'after upload'];
+        when(artifactBuilder.writeBuildTraceSummary).thenAnswer((_) {
+          buildTraceSession.summary = BuildTraceSummary.fromEvents(
+            const [],
+            platform: summaries.removeAt(0),
+          );
+        });
+        when(
+          () => patcher.updatedCreatePatchMetadata(any()),
+        ).thenAnswer(
+          (invocation) async =>
+              invocation.positionalArguments.single as CreatePatchMetadata,
+        );
+
+        await runWithOverrides(command.run);
+
+        final sentMetadata =
+            verify(
+                  () => patcher.uploadPatchArtifacts(
+                    appId: any(named: 'appId'),
+                    releaseId: any(named: 'releaseId'),
+                    metadata: captureAny(named: 'metadata'),
+                    track: any(named: 'track'),
+                    artifacts: any(named: 'artifacts'),
+                    rolloutPercentage: any(named: 'rolloutPercentage'),
+                    rolloutSchedule: any(named: 'rolloutSchedule'),
+                  ),
+                ).captured.single
+                as Json;
+        expect(
+          (sentMetadata['build_trace_summary'] as Json)['platform'],
+          equals('before upload'),
+        );
+        final runSummary = sentRun().metadata!['build_trace_summary'] as Json;
+        expect(runSummary['platform'], equals('after upload'));
+      });
+
+      test('records a link percentage below the minimum', () async {
+        when(() => argResults['dry-run']).thenReturn(true);
+        when(() => patcher.linkPercentage).thenReturn(12.3);
+        when(
+          () => shorebirdEnv.buildDirectory,
+        ).thenReturn(Directory.systemTemp.createTempSync());
+
+        await expectLater(
+          runWithOverrides(command.run),
+          exitsWithCode(ExitCode.software),
+        );
+
+        final run = sentRun();
+        expect(run.outcome, equals(BuildRunOutcome.failed));
+        expect(run.reason, equals(BuildRunFailureReason.linkPercentage));
+        expect(run.dryRun, isTrue);
+        expect(run.patchId, isNull);
+        expect(run.metadata, equals(patchMetadata.toJson()));
+      });
+
+      test('records native diffs over asset diffs when both stop it', () async {
+        stubDiffs(
+          const UnpatchableChangeException({
+            UnpatchableChange.native,
+            UnpatchableChange.asset,
+          }),
+        );
+
+        await expectLater(
+          runWithOverrides(command.run),
+          exitsWithCode(ExitCode.software),
+        );
+
+        expect(sentRun().reason, equals(BuildRunFailureReason.nativeDiffs));
+        final metadata =
+            verify(
+                  () => patcher.updatedCreatePatchMetadata(captureAny()),
+                ).captured.single
+                as CreatePatchMetadata;
+        expect(metadata.hasNativeChanges, isTrue);
+        expect(metadata.hasAssetChanges, isTrue);
+      });
+
+      test('records asset diffs the user declined', () async {
+        stubDiffs(const UserCancelledException(UnpatchableChange.asset));
+
+        await expectLater(runWithOverrides(command.run), exitsDeclined);
+
+        expect(sentRun().reason, equals(BuildRunFailureReason.assetDiffs));
+      });
+
+      test('records a failed build', () async {
+        when(
+          () => patcher.buildPatchArtifact(
+            releaseVersion: any(named: 'releaseVersion'),
+          ),
+        ).thenThrow(Exception('gradle'));
+
+        await expectLater(
+          runWithOverrides(command.run),
+          exitsWithCode(ExitCode.software),
+        );
+
+        expect(sentRun().reason, equals(BuildRunFailureReason.buildFailed));
+      });
+
+      test('records a failed upload', () async {
+        when(
+          () => patcher.uploadPatchArtifacts(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            track: any(named: 'track'),
+            artifacts: any(named: 'artifacts'),
+            metadata: any(named: 'metadata'),
+            rolloutPercentage: any(named: 'rolloutPercentage'),
+            linkKey: any(named: 'linkKey'),
+            gitSha: any(named: 'gitSha'),
+            gitDirty: any(named: 'gitDirty'),
+          ),
+        ).thenThrow(ProcessExit(ExitCode.software.code));
+
+        await expectLater(
+          runWithOverrides(command.run),
+          exitsWithCode(ExitCode.software),
+        );
+
+        expect(sentRun().reason, equals(BuildRunFailureReason.uploadFailed));
+      });
+
+      test('records a request the server refused', () async {
+        when(
+          () => patcher.uploadPatchArtifacts(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            track: any(named: 'track'),
+            artifacts: any(named: 'artifacts'),
+            metadata: any(named: 'metadata'),
+            rolloutPercentage: any(named: 'rolloutPercentage'),
+            linkKey: any(named: 'linkKey'),
+            gitSha: any(named: 'gitSha'),
+            gitDirty: any(named: 'gitDirty'),
+          ),
+        ).thenThrow(
+          ApiErrorExit(
+            const CodePushException(message: 'quota'),
+            ExitCode.software.code,
+          ),
+        );
+
+        await expectLater(
+          runWithOverrides(command.run),
+          exitsWithCode(ExitCode.software),
+        );
+
+        expect(
+          sentRun().reason,
+          equals(BuildRunFailureReason.serverRejected),
+        );
+      });
+
+      test('records a release that cannot be patched', () async {
+        when(
+          () => codePushClientWrapper.getRelease(
+            appId: any(named: 'appId'),
+            releaseVersion: any(named: 'releaseVersion'),
+          ),
+        ).thenAnswer(
+          (_) async => Release(
+            id: 0,
+            appId: appId,
+            version: releaseVersion,
+            flutterRevision: flutterRevision,
+            flutterVersion: flutterVersion,
+            displayName: '1.2.3+1',
+            platforms: const {
+              releasePlatform: ReleasePlatformDetails(
+                status: ReleaseStatus.draft,
+              ),
+            },
+            createdAt: DateTime(2023),
+            updatedAt: DateTime(2023),
+          ),
+        );
+
+        await expectLater(
+          runWithOverrides(command.run),
+          exitsWithCode(ExitCode.software),
+        );
+
+        expect(
+          sentRun().reason,
+          equals(BuildRunFailureReason.releaseIncompatible),
+        );
+      });
+
+      test("starts each platform with none of the last one's "
+          'state', () async {
+        when(() => argResults['platforms']).thenReturn(['android', 'ios']);
+        command = PatchCommand(resolvePatcher: (_) => patcher)
+          ..testArgResults = argResults
+          ..testRunner = usageRunner();
+        when(
+          () => patcher.assertUnpatchableDiffs(
+            releaseArtifact: any(named: 'releaseArtifact'),
+            releaseArchive: any(named: 'releaseArchive'),
+            patchArchive: any(named: 'patchArchive'),
+          ),
+        ).thenAnswer(
+          (_) async =>
+              const DiffStatus(hasAssetChanges: true, hasNativeChanges: false),
+        );
+        var builds = 0;
+        late List<Object?> tracedBeforeSecondBuild;
+        when(
+          () => patcher.buildPatchArtifact(
+            releaseVersion: any(named: 'releaseVersion'),
+          ),
+        ).thenAnswer((_) async {
+          if (++builds == 2) {
+            tracedBeforeSecondBuild = [
+              for (final event in shorebirdTracer.events) event['name'],
+            ];
+            throw Exception('gradle');
+          }
+          await shorebirdTracer.span(
+            name: 'first platform build',
+            category: 'shorebird',
+            body: () async {},
+          );
+          return File('');
+        });
+
+        await expectLater(
+          runWithOverrides(command.run),
+          exitsWithCode(ExitCode.software),
+        );
+
+        final runs = verify(
+          () => codePushClient.createBuildRun(
+            appId: appId,
+            request: captureAny(named: 'request'),
+          ),
+        ).captured.cast<CreateBuildRunRequest>();
+        expect(runs, hasLength(2));
+        expect(runs.first.outcome, equals(BuildRunOutcome.succeeded));
+        expect(runs.first.runId, equals(runs.last.runId));
+        expect(runs.last.outcome, equals(BuildRunOutcome.failed));
+        expect(runs.last.reason, equals(BuildRunFailureReason.buildFailed));
+        expect(runs.last.patchId, isNull);
+        final described = verify(
+          () => patcher.updatedCreatePatchMetadata(captureAny()),
+        ).captured.cast<CreatePatchMetadata>();
+        expect(described.first.hasAssetChanges, isTrue);
+        // The failed platform never reached the diff check.
+        expect(described.last.hasAssetChanges, isFalse);
+        // The second platform's trace doesn't carry the first one's spans.
+        expect(
+          tracedBeforeSecondBuild,
+          isNot(contains('first platform build')),
+        );
+      });
+
+      test('records every change the diff check found', () async {
+        stubDiffs(
+          const UserCancelledException(
+            UnpatchableChange.asset,
+            status: DiffStatus(hasAssetChanges: true, hasNativeChanges: true),
+          ),
+        );
+
+        await expectLater(runWithOverrides(command.run), exitsDeclined);
+
+        expect(sentRun().reason, equals(BuildRunFailureReason.assetDiffs));
+        final metadata =
+            verify(
+                  () => patcher.updatedCreatePatchMetadata(captureAny()),
+                ).captured.single
+                as CreatePatchMetadata;
+        expect(metadata.hasNativeChanges, isTrue);
+        expect(metadata.hasAssetChanges, isTrue);
+      });
+
+      test('records nothing when the release is not found', () async {
+        when(
+          () => codePushClientWrapper.getRelease(
+            appId: any(named: 'appId'),
+            releaseVersion: any(named: 'releaseVersion'),
+          ),
+        ).thenThrow(ProcessExit(ExitCode.software.code));
+
+        await expectLater(
+          runWithOverrides(command.run),
+          exitsWithCode(ExitCode.software),
+        );
+
+        verifyNever(
+          () => codePushClient.createBuildRun(
+            appId: any(named: 'appId'),
+            request: any(named: 'request'),
+          ),
+        );
+      });
+    });
+
+    test('passes --share-debug-info to the run record', () async {
+      when(() => argResults['share-debug-info']).thenReturn(true);
+
+      await runWithOverrides(command.run);
+
+      final request =
+          verify(
+                () => codePushClient.createBuildRun(
+                  appId: appId,
+                  request: captureAny(named: 'request'),
+                ),
+              ).captured.single
+              as CreateBuildRunRequest;
+      expect(request.shareDebugInfo, isTrue);
     });
 
     group('getPatcher', () {
@@ -1683,7 +3525,7 @@ A patch cannot change the Flutter version a release was built with. To fix this,
       });
 
       group('when has link percentage', () {
-        const linkPercentage = 42.1337;
+        const linkPercentage = 62.1337;
         late Directory buildDirectory;
 
         setUp(() {
@@ -1719,6 +3561,49 @@ A patch cannot change the Flutter version a release was built with. To fix this,
           ).called(1);
         });
 
+        test('shows the link percentage to one decimal place', () async {
+          when(() => patcher.linkPercentage).thenReturn(12.345678901234567);
+          await expectLater(
+            runWithOverrides(
+              () => command.assertMinLinkPercentage(patcher),
+            ),
+            exitsWithError(
+              message: contains('this patch (12.3%) is below'),
+              exitCode: ExitCode.software,
+            ),
+          );
+        });
+
+        test('shows a value just under the threshold below it', () async {
+          when(() => patcher.linkPercentage).thenReturn(19.97);
+          await expectLater(
+            runWithOverrides(
+              () => command.assertMinLinkPercentage(patcher),
+            ),
+            exitsWithError(
+              message: contains('this patch (19.9%) is below'),
+              exitCode: ExitCode.software,
+            ),
+          );
+        });
+
+        group('when min-link-percentage is not specified', () {
+          test('exits with an error below the default of 20%', () async {
+            when(() => patcher.linkPercentage).thenReturn(12.3);
+            await expectLater(
+              runWithOverrides(
+                () => command.assertMinLinkPercentage(patcher),
+              ),
+              exitsWithError(
+                message:
+                    'The link percentage of this patch (12.3%) '
+                    'is below the minimum threshold (20%).',
+                exitCode: ExitCode.software,
+              ),
+            );
+          });
+        });
+
         group('when min-link-percentage is specified', () {
           group('when link percentage is higher than min', () {
             const minLinkPercentageArg = '40';
@@ -1732,12 +3617,7 @@ A patch cannot change the Flutter version a release was built with. To fix this,
             test('completes, does not print error message', () async {
               await expectLater(
                 runWithOverrides(
-                  () => command.logPatchSummary(
-                    app: appMetadata,
-                    releaseVersion: releaseVersion,
-                    patcher: patcher,
-                    patchArtifactBundles: patchArtifactBundles,
-                  ),
+                  () => command.assertMinLinkPercentage(patcher),
                 ),
                 completes,
               );
@@ -1745,7 +3625,7 @@ A patch cannot change the Flutter version a release was built with. To fix this,
           });
 
           group('when link percentage is lower than min', () {
-            const minLinkPercentageArg = '50';
+            const minLinkPercentageArg = '70';
 
             setUp(() {
               when(
@@ -1759,17 +3639,12 @@ A patch cannot change the Flutter version a release was built with. To fix this,
               );
               await expectLater(
                 runWithOverrides(
-                  () => command.logPatchSummary(
-                    app: appMetadata,
-                    releaseVersion: releaseVersion,
-                    patcher: patcher,
-                    patchArtifactBundles: patchArtifactBundles,
-                  ),
+                  () => command.assertMinLinkPercentage(patcher),
                 ),
                 exitsWithError(
                   message:
-                      'The link percentage of this patch ($linkPercentage%) '
-                      'is below the minimum threshold (50%).',
+                      'The link percentage of this patch (62.1%) '
+                      'is below the minimum threshold (70%).',
                   hint:
                       'Not publishing. Lower --min-link-percentage to accept '
                       'this patch, or see $debugInfoPath for what could not '
@@ -1791,12 +3666,7 @@ A patch cannot change the Flutter version a release was built with. To fix this,
               setMinLinkPercentage(value);
               await expectLater(
                 runWithOverrides(
-                  () => command.logPatchSummary(
-                    app: appMetadata,
-                    releaseVersion: releaseVersion,
-                    patcher: patcher,
-                    patchArtifactBundles: patchArtifactBundles,
-                  ),
+                  () => command.assertMinLinkPercentage(patcher),
                 ),
                 throwsA(
                   isA<UsageException>().having(
@@ -1827,14 +3697,10 @@ A patch cannot change the Flutter version a release was built with. To fix this,
               when(
                 () => argResults[CommonArguments.minLinkPercentage.name],
               ).thenReturn('0');
+              when(() => patcher.linkPercentage).thenReturn(12.3);
               await expectLater(
                 runWithOverrides(
-                  () => command.logPatchSummary(
-                    app: appMetadata,
-                    releaseVersion: releaseVersion,
-                    patcher: patcher,
-                    patchArtifactBundles: patchArtifactBundles,
-                  ),
+                  () => command.assertMinLinkPercentage(patcher),
                 ),
                 completes,
               );
@@ -1847,12 +3713,7 @@ A patch cannot change the Flutter version a release was built with. To fix this,
               when(() => patcher.linkPercentage).thenReturn(100);
               await expectLater(
                 runWithOverrides(
-                  () => command.logPatchSummary(
-                    app: appMetadata,
-                    releaseVersion: releaseVersion,
-                    patcher: patcher,
-                    patchArtifactBundles: patchArtifactBundles,
-                  ),
+                  () => command.assertMinLinkPercentage(patcher),
                 ),
                 completes,
               );
@@ -1943,7 +3804,7 @@ A patch cannot change the Flutter version a release was built with. To fix this,
 
           expect(exitCode, equals(ExitCode.success.code));
           // The release comes from the release picker, not from guessing the
-          // version out of a speculative build.
+          // version out of a build.
           verify(
             () => codePushClientWrapper.getReleases(appId: appId),
           ).called(1);
@@ -2006,7 +3867,6 @@ A patch cannot change the Flutter version a release was built with. To fix this,
             flavorArg: null,
             releasePlatform: ReleasePlatform.android,
           ),
-          () => cache.updateAll(),
           () => codePushClientWrapper.getApp(appId: appId),
           () => codePushClientWrapper.getRelease(
             appId: appId,
@@ -2261,7 +4121,6 @@ A patch cannot change the Flutter version a release was built with. To fix this,
               flavorArg: null,
               releasePlatform: ReleasePlatform.android,
             ),
-            () => cache.updateAll(),
             () => codePushClientWrapper.getApp(appId: appId),
             () => codePushClientWrapper.getReleases(appId: appId),
             () => logger.chooseOne<Release>(
@@ -2427,6 +4286,128 @@ A patch cannot change the Flutter version a release was built with. To fix this,
           when(() => shorebirdEnv.canAcceptUserInput).thenReturn(false);
         });
 
+        test('warns, then builds the patch again with the release settings '
+            'even on the same Flutter', () async {
+          await runWithOverrides(() => command.createPatch(patcher));
+
+          verifyInOrder([
+            () => logger.warn(
+              any(
+                that: allOf(
+                  contains('removed in a release after 2027-01-01'),
+                  contains('slower and less accurate'),
+                  contains('shorebirdtech/shorebird/issues/4354'),
+                  contains('--release-version=latest'),
+                ),
+              ),
+            ),
+            () => patcher.buildPatchArtifact(),
+            () => patcher.extractReleaseVersionFromArtifact(any()),
+            () => patcher.extraBuildArgs = any(),
+            () => patcher.buildPatchArtifact(releaseVersion: releaseVersion),
+          ]);
+        });
+
+        group('when the pinned Flutter is not installed', () {
+          setUp(() {
+            when(
+              () => shorebirdFlutter.isInstalled(revision: flutterRevision),
+            ).thenReturn(false);
+          });
+
+          test('installs it before the guessing build', () async {
+            await runWithOverrides(() => command.createPatch(patcher));
+
+            verifyInOrder([
+              () => shorebirdFlutter.installRevision(revision: flutterRevision),
+              () => shorebirdFlutter.getVersionAndRevision(),
+              () => patcher.buildPatchArtifact(),
+            ]);
+          });
+
+          test('exits with a software error when the install fails', () async {
+            when(
+              () => shorebirdFlutter.installRevision(revision: flutterRevision),
+            ).thenThrow(Exception('offline'));
+
+            await expectLater(
+              () => runWithOverrides(() => command.createPatch(patcher)),
+              throwsA(
+                isA<ProcessExit>().having(
+                  (e) => e.exitCode,
+                  'exitCode',
+                  ExitCode.software.code,
+                ),
+              ),
+            );
+            verifyNever(() => patcher.buildPatchArtifact());
+          });
+        });
+
+        test(
+          "builds an obfuscated release's patch with its obfuscation map",
+          () async {
+            when(
+              () => codePushClientWrapper.getRelease(
+                appId: any(named: 'appId'),
+                releaseVersion: any(named: 'releaseVersion'),
+              ),
+            ).thenAnswer(
+              (_) async => Release(
+                id: 0,
+                appId: appId,
+                version: releaseVersion,
+                flutterRevision: flutterRevision,
+                flutterVersion: '3.41.2',
+                displayName: releaseVersion,
+                platforms: const {
+                  releasePlatform: ReleasePlatformDetails(
+                    status: ReleaseStatus.active,
+                  ),
+                },
+                createdAt: DateTime(2023),
+                updatedAt: DateTime(2023),
+              ),
+            );
+            when(
+              () => patcher.supplementaryReleaseArtifactArch,
+            ).thenReturn('supplement');
+            when(
+              () => artifactManager.extractZip(
+                zipFile: any(named: 'zipFile'),
+                outputDirectory: any(named: 'outputDirectory'),
+              ),
+            ).thenAnswer((invocation) async {
+              final outputDirectory =
+                  invocation.namedArguments[#outputDirectory] as Directory;
+              File(
+                p.join(outputDirectory.path, 'obfuscation_map.json'),
+              ).writeAsStringSync('{}');
+            });
+            when(
+              () => shorebirdFlutter.shouldPreStripLibappInGenSnapshot(
+                platform: any(named: 'platform'),
+                flutterRevision: any(named: 'flutterRevision'),
+              ),
+            ).thenAnswer((_) async => false);
+
+            await runWithOverrides(() => command.createPatch(patcher));
+
+            verifyInOrder([
+              () => patcher.buildPatchArtifact(),
+              () => patcher.obfuscationMapPath = any(that: isNotNull),
+              () => patcher.extraBuildArgs = any(
+                that: contains(
+                  startsWith(
+                    '--extra-gen-snapshot-options=--load-obfuscation-map=',
+                  ),
+                ),
+              ),
+              () => patcher.buildPatchArtifact(releaseVersion: releaseVersion),
+            ]);
+          },
+        );
+
         test(
           'builds again with the key when the release embeds a managed key',
           () async {
@@ -2495,7 +4476,7 @@ A patch cannot change the Flutter version a release was built with. To fix this,
           });
 
           test(
-            'builds app twice if release flutter version is not default',
+            'builds the patch with the release flutter version',
             () async {
               final exitCode = await runWithOverrides(command.run);
               expect(exitCode, equals(ExitCode.success.code));
@@ -2504,17 +4485,17 @@ A patch cannot change the Flutter version a release was built with. To fix this,
                 () => logger.warn(
                   any(
                     that: startsWith(
-                      'The release version to patch was not specified.',
+                      'Guessing the release version is deprecated',
                     ),
                   ),
                 ),
                 () => patcher.buildPatchArtifact(),
                 () => patcher.extractReleaseVersionFromArtifact(any()),
-                () => shorebirdFlutter.installRevision(
-                  revision: releaseFlutterRevision,
-                ),
                 () => shorebirdEnv.copyWith(
                   flutterRevisionOverride: releaseFlutterRevision,
+                ),
+                () => shorebirdFlutter.installRevision(
+                  revision: releaseFlutterRevision,
                 ),
                 () =>
                     patcher.buildPatchArtifact(releaseVersion: releaseVersion),
@@ -2545,31 +4526,34 @@ A patch cannot change the Flutter version a release was built with. To fix this,
               );
             });
 
-            test('exits with an error after the speculative build', () async {
-              await expectLater(
-                () => runWithOverrides(() => command.createPatch(patcher)),
-                exitsWithError(
-                  message: contains('patching with `android` needs at least'),
-                  hint: contains('Run: shorebird release android'),
-                  exitCode: ExitCode.software,
-                ),
-              );
+            test(
+              'exits with an error after the build that guesses the version',
+              () async {
+                await expectLater(
+                  () => runWithOverrides(() => command.createPatch(patcher)),
+                  exitsWithError(
+                    message: contains('patching with `android` needs at least'),
+                    hint: contains('Run: shorebird release android'),
+                    exitCode: ExitCode.software,
+                  ),
+                );
 
-              verify(() => patcher.buildPatchArtifact()).called(1);
-              verifyNever(
-                () =>
-                    patcher.buildPatchArtifact(releaseVersion: releaseVersion),
-              );
-            });
+                verify(() => patcher.buildPatchArtifact()).called(1);
+                verifyNever(
+                  () => patcher.buildPatchArtifact(
+                    releaseVersion: releaseVersion,
+                  ),
+                );
+              },
+            );
           });
 
           test(
-            'updates cache with both default and release Flutter revisions',
+            'updates the cache only for the release Flutter revision',
             () async {
               await runWithOverrides(command.run);
 
               verifyInOrder([
-                cache.updateAll,
                 () => shorebirdEnv.copyWith(
                   flutterRevisionOverride: releaseFlutterRevision,
                 ),
@@ -2603,6 +4587,8 @@ A patch cannot change the Flutter version a release was built with. To fix this,
           equals({
             'app_id': appId,
             'track': 'stable',
+            'rollout_percentage': 100,
+            'link_key': null,
             'patches': [
               {
                 'platform': 'android',
@@ -2611,10 +4597,53 @@ A patch cannot change the Flutter version a release was built with. To fix this,
                 'patch_id': 3,
                 'patch_number': 2,
                 'link_percentage': 97.5,
+                'already_published': false,
+                'link_result': null,
               },
             ],
           }),
         );
+      });
+
+      test('emits the rollout percentage given', () async {
+        when(() => argResults['rollout']).thenReturn('12.5');
+
+        final (:exitCode, :json) = await captureJson(
+          () => runJson(() => runWithOverrides(command.run)),
+        );
+
+        expect(exitCode, equals(ExitCode.success.code));
+        final data = json['data'] as Map<String, dynamic>;
+        expect(data['rollout_percentage'], equals(12.5));
+        verifyNever(() => logger.info(rolloutOlderDevicesNote));
+      });
+
+      test('emits the rollout schedule given', () async {
+        when(
+          () => argResults[rolloutStepsArgName],
+        ).thenReturn('1:4h,10:12h,100');
+        when(() => argResults[pauseWeekendsArgName]).thenReturn(true);
+        when(
+          () => argResults[timezoneArgName],
+        ).thenReturn('America/New_York');
+
+        final (:exitCode, :json) = await captureJson(
+          () => runJson(() => runWithOverrides(command.run)),
+        );
+
+        expect(exitCode, equals(ExitCode.success.code));
+        final data = json['data'] as Map<String, dynamic>;
+        expect(data['rollout_percentage'], equals(1));
+        expect(
+          data['rollout_steps'],
+          equals([
+            {'percentage': 1, 'duration_minutes': 240},
+            {'percentage': 10, 'duration_minutes': 720},
+            {'percentage': 100},
+          ]),
+        );
+        expect(data['rollout_pause_weekends'], isTrue);
+        expect(data['rollout_timezone'], equals('America/New_York'));
       });
 
       group('with --dry-run', () {
@@ -2650,9 +4679,427 @@ A patch cannot change the Flutter version a release was built with. To fix this,
       });
     });
 
+    group('--add-to-patch', () {
+      const patchToAddTo = CreatePatchResponse(id: 7, number: 3);
+      final windowsRelease = Release(
+        id: 0,
+        appId: appId,
+        version: releaseVersion,
+        flutterRevision: flutterRevision,
+        flutterVersion: flutterVersion,
+        displayName: '1.2.3+1',
+        platforms: const {
+          ReleasePlatform.windows: ReleasePlatformDetails(
+            status: ReleaseStatus.active,
+          ),
+        },
+        createdAt: DateTime(2023),
+        updatedAt: DateTime(2023),
+      );
+
+      ReleasePatch existingPatch({
+        int number = 3,
+        String? channel = 'beta',
+        bool isRolledBack = false,
+        List<(ReleasePlatform, String)> artifacts = const [
+          (ReleasePlatform.windows, 'x86_64'),
+        ],
+        double? rolloutPercentage,
+      }) => ReleasePatch(
+        id: 7,
+        number: number,
+        channel: channel,
+        isRolledBack: isRolledBack,
+        rolloutPercentage: rolloutPercentage,
+        artifacts: [
+          for (final (platform, arch) in artifacts)
+            PatchArtifact(
+              id: 1,
+              patchId: 7,
+              arch: arch,
+              platform: platform,
+              hash: '#',
+              size: 42,
+              createdAt: DateTime(2023),
+            ),
+        ],
+      );
+
+      void stubPatches(List<ReleasePatch> patches) {
+        when(
+          () => codePushClientWrapper.getReleasePatches(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+          ),
+        ).thenAnswer((_) async => patches);
+      }
+
+      setUpAll(() {
+        registerFallbackValue(patchToAddTo);
+        registerFallbackValue(ReleasePlatform.windows);
+      });
+
+      setUp(() {
+        when(() => argResults['add-to-patch']).thenReturn('3');
+        when(() => argResults['platforms']).thenReturn(['windows']);
+        when(() => argResults['track']).thenReturn(null);
+        for (final arg in [
+          'track',
+          rolloutArgName,
+          rolloutStepsArgName,
+          pauseWeekendsArgName,
+          timezoneArgName,
+          PatchCommand.patchKeyArgName,
+          PatchCommand.noLinkArgName,
+        ]) {
+          when(() => argResults.wasParsed(arg)).thenReturn(false);
+        }
+        when(() => patcher.releaseType).thenReturn(ReleaseType.windows);
+        when(() => patcher.patchArch).thenReturn(Arch.arm64);
+        when(
+          () => patcher.primaryReleaseArtifactArch,
+        ).thenReturn('win_archive_arm64');
+        when(
+          () => codePushClientWrapper.getReleaseArtifact(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            arch: 'win_archive_arm64',
+            platform: ReleasePlatform.windows,
+          ),
+        ).thenAnswer((_) async => releaseArtifact);
+        when(
+          () => codePushClientWrapper.getRelease(
+            appId: any(named: 'appId'),
+            releaseVersion: any(named: 'releaseVersion'),
+          ),
+        ).thenAnswer((_) async => windowsRelease);
+        stubPatches([existingPatch()]);
+        when(
+          () => codePushClientWrapper.addPatchArtifacts(
+            appId: any(named: 'appId'),
+            patch: any(named: 'patch'),
+            platform: any(named: 'platform'),
+            patchArtifactBundles: any(named: 'patchArtifactBundles'),
+          ),
+        ).thenAnswer((_) async => patchToAddTo);
+      });
+
+      test('adds the build to the patch instead of a new one', () async {
+        final exitCode = await runWithOverrides(command.run);
+        expect(exitCode, equals(ExitCode.success.code));
+
+        verify(
+          () => codePushClientWrapper.addPatchArtifacts(
+            appId: appId,
+            patch: any(
+              named: 'patch',
+              that: isA<CreatePatchResponse>()
+                  .having((p) => p.id, 'id', 7)
+                  .having((p) => p.number, 'number', 3),
+            ),
+            platform: ReleasePlatform.windows,
+            patchArtifactBundles: patchArtifactBundles,
+          ),
+        ).called(1);
+        verifyNever(
+          () => patcher.uploadPatchArtifacts(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            metadata: any(named: 'metadata'),
+            artifacts: any(named: 'artifacts'),
+            track: any(named: 'track'),
+            rolloutPercentage: any(named: 'rolloutPercentage'),
+            rolloutSchedule: any(named: 'rolloutSchedule'),
+            linkKey: any(named: 'linkKey'),
+            gitSha: any(named: 'gitSha'),
+            gitDirty: any(named: 'gitDirty'),
+          ),
+        );
+        verifyNever(
+          () => logger.chooseOne<DeploymentTrack>(
+            any(),
+            choices: any(named: 'choices'),
+            defaultValue: any(named: 'defaultValue'),
+            display: any(named: 'display'),
+          ),
+        );
+        // Its track is the patch's: no prompt, no stable default.
+        verify(
+          () => logger.info(
+            any(
+              that: allOf(
+                contains('Ready to add to patch 3!'),
+                contains("Track: ${lightCyan.wrap('Beta')}"),
+              ),
+            ),
+          ),
+        ).called(1);
+      });
+
+      test('reports the patch, its track and rollout in --json', () async {
+        when(() => patcher.linkPercentage).thenReturn(null);
+        stubPatches([existingPatch(rolloutPercentage: 25)]);
+        final (:exitCode, :json) = await captureJson(
+          () => runScoped(
+            () => runWithOverrides(command.run),
+            values: {isJsonModeRef.overrideWith(() => true)},
+          ),
+        );
+        expect(exitCode, equals(ExitCode.success.code));
+        expect(json['data'], containsPair('track', 'beta'));
+        expect(json['data'], containsPair('rollout_percentage', 25));
+        expect(
+          (json['data'] as Map)['patches'],
+          equals([
+            {
+              'platform': 'windows',
+              'release_id': windowsRelease.id,
+              'release_version': releaseVersion,
+              'patch_id': 7,
+              'patch_number': 3,
+              'link_percentage': null,
+              'already_published': false,
+              'link_result': null,
+            },
+          ]),
+        );
+      });
+
+      test('rejects a value that is not a patch number', () async {
+        when(() => argResults['add-to-patch']).thenReturn('latest');
+        await expectLater(
+          runWithOverrides(command.run),
+          throwsA(
+            isA<UsageException>().having(
+              (e) => e.message,
+              'message',
+              '--add-to-patch must be a patch number (got "latest").',
+            ),
+          ),
+        );
+      });
+
+      test('rejects platforms other than windows', () async {
+        when(() => argResults['platforms']).thenReturn(['android']);
+        await expectLater(
+          runWithOverrides(command.run),
+          throwsA(
+            isA<UsageException>().having(
+              (e) => e.message,
+              'message',
+              contains('only works with `shorebird patch windows`'),
+            ),
+          ),
+        );
+      });
+
+      for (final arg in [
+        'track',
+        rolloutArgName,
+        rolloutStepsArgName,
+        pauseWeekendsArgName,
+        timezoneArgName,
+        PatchCommand.patchKeyArgName,
+      ]) {
+        test('rejects --$arg', () async {
+          when(() => argResults.wasParsed(arg)).thenReturn(true);
+          await expectLater(
+            runWithOverrides(command.run),
+            throwsA(
+              isA<UsageException>().having(
+                (e) => e.message,
+                'message',
+                'Patch 3 keeps its own track, rollout and link. Remove --$arg.',
+              ),
+            ),
+          );
+        });
+      }
+
+      test("shows the patch's partial rollout and how to raise it", () async {
+        stubPatches([existingPatch(rolloutPercentage: 25)]);
+        final exitCode = await runWithOverrides(command.run);
+        expect(exitCode, equals(ExitCode.success.code));
+        verify(
+          () => logger.info(
+            any(that: contains("Track: ${lightCyan.wrap('Beta')}")),
+          ),
+        ).called(1);
+        verify(
+          () => logger.info(
+            any(
+              that: contains(
+                'Patch 3 on release $releaseVersion is rolling out to 25%',
+              ),
+            ),
+          ),
+        );
+      });
+
+      test("reports the patch's rollout schedule in --json", () async {
+        when(() => patcher.linkPercentage).thenReturn(null);
+        stubPatches([
+          ReleasePatch(
+            id: 7,
+            number: 3,
+            channel: 'beta',
+            isRolledBack: false,
+            rolloutPercentage: 10,
+            rolloutSteps: const [
+              RolloutStep(percentage: 1, durationMinutes: 60),
+              RolloutStep(percentage: 10, durationMinutes: 60),
+              RolloutStep(percentage: 100),
+            ],
+            rolloutPauseWeekends: true,
+            rolloutTimezone: 'Europe/Berlin',
+            artifacts: existingPatch().artifacts,
+          ),
+        ]);
+        final (:exitCode, :json) = await captureJson(
+          () => runScoped(
+            () => runWithOverrides(command.run),
+            values: {isJsonModeRef.overrideWith(() => true)},
+          ),
+        );
+        expect(exitCode, equals(ExitCode.success.code));
+        final data = json['data'] as Map;
+        expect(data['rollout_percentage'], equals(10));
+        expect(data['rollout_steps'], hasLength(3));
+        expect(data['rollout_pause_weekends'], isTrue);
+        expect(data['rollout_timezone'], equals('Europe/Berlin'));
+      });
+
+      test('names the patch in a --json dry run', () async {
+        when(() => argResults['dry-run']).thenReturn(true);
+        when(() => patcher.linkPercentage).thenReturn(null);
+        final captured = <String>[];
+        await expectLater(
+          captureStdout(
+            () => runScoped(
+              () => runWithOverrides(command.run),
+              values: {isJsonModeRef.overrideWith(() => true)},
+            ),
+            captured: captured,
+          ),
+          exitsWithCode(ExitCode.success),
+        );
+        final envelope = jsonDecode(captured.single) as Map<String, dynamic>;
+        expect(envelope['data'], containsPair('add_to_patch', 3));
+        verifyNever(
+          () => codePushClientWrapper.addPatchArtifacts(
+            appId: any(named: 'appId'),
+            patch: any(named: 'patch'),
+            platform: any(named: 'platform'),
+            patchArtifactBundles: any(named: 'patchArtifactBundles'),
+          ),
+        );
+      });
+
+      group('fails before building when the patch', () {
+        Future<void> expectFails(String message) async {
+          await expectLater(
+            runWithOverrides(command.run),
+            exitsWithError(message: message),
+          );
+          verifyNever(
+            () => patcher.buildPatchArtifact(
+              releaseVersion: any(named: 'releaseVersion'),
+            ),
+          );
+        }
+
+        test('does not exist', () async {
+          stubPatches([existingPatch(number: 1), existingPatch(number: 2)]);
+          await expectFails('Release $releaseVersion has no patch 3.');
+        });
+
+        test('is rolled back', () async {
+          stubPatches([existingPatch(isRolledBack: true)]);
+          await expectFails(
+            'Patch 3 of release $releaseVersion is rolled back.',
+          );
+        });
+
+        test('is on no track', () async {
+          stubPatches([existingPatch(channel: null)]);
+          await expectFails(
+            'Patch 3 of release $releaseVersion is not on a track.',
+          );
+        });
+
+        test('has no build for this platform', () async {
+          stubPatches([
+            existingPatch(artifacts: [(ReleasePlatform.android, 'aarch64')]),
+          ]);
+          await expectFails(
+            'Patch 3 of release $releaseVersion has no Windows build to add '
+            'to.',
+          );
+        });
+
+        test('is older than a live patch with this build', () async {
+          stubPatches([
+            existingPatch(),
+            existingPatch(
+              number: 4,
+              artifacts: [(ReleasePlatform.windows, 'aarch64')],
+            ),
+          ]);
+          await expectFails(
+            'Windows arm64 devices on beta take patch 4 of release '
+            '$releaseVersion, which is newer than patch 3, so they would '
+            'never get this build.',
+          );
+        });
+
+        test('is older than a patch with this build elsewhere', () async {
+          stubPatches([
+            existingPatch(),
+            existingPatch(
+              number: 4,
+              channel: 'staging',
+              artifacts: [(ReleasePlatform.windows, 'aarch64')],
+            ),
+            existingPatch(
+              number: 5,
+              isRolledBack: true,
+              artifacts: [(ReleasePlatform.windows, 'aarch64')],
+            ),
+          ]);
+          final exitCode = await runWithOverrides(command.run);
+          expect(exitCode, equals(ExitCode.success.code));
+        });
+
+        test('already has a build for this architecture', () async {
+          stubPatches([
+            existingPatch(artifacts: [(ReleasePlatform.windows, 'aarch64')]),
+          ]);
+          await expectFails(
+            'Patch 3 of release $releaseVersion already has a Windows arm64 '
+            'build.',
+          );
+        });
+      });
+    });
+
     group('when dry-run is specified', () {
       setUp(() {
         when(() => argResults['dry-run']).thenReturn(true);
+      });
+
+      test('fails when the link percentage is below the minimum', () async {
+        when(() => patcher.linkPercentage).thenReturn(12.3);
+        when(
+          () => shorebirdEnv.buildDirectory,
+        ).thenReturn(Directory.systemTemp.createTempSync());
+        await expectLater(
+          runWithOverrides(command.run),
+          exitsWithError(
+            message: contains('below the minimum threshold (20%)'),
+            exitCode: ExitCode.software,
+          ),
+        );
+        verifyNever(() => logger.info('No issues detected.'));
       });
 
       test('does not publish patch', () async {
@@ -2823,10 +5270,14 @@ A patch cannot change the Flutter version a release was built with. To fix this,
         ).thenThrow(error);
       });
 
-      test('logs error and exits with code 70', () async {
+      test('exits naming the failed download', () async {
         await expectLater(
           () => runWithOverrides(command.run),
-          exitsWithCode(ExitCode.software),
+          exitsWithError(
+            message: startsWith('Could not download the release artifact: '),
+            hint: 'Run the command again once that is fixed.',
+            exitCode: ExitCode.software,
+          ),
         );
       });
     });
@@ -2840,7 +5291,7 @@ A patch cannot change the Flutter version a release was built with. To fix this,
               releaseArchive: any(named: 'releaseArchive'),
               patchArchive: any(named: 'patchArchive'),
             ),
-          ).thenThrow(UserCancelledException());
+          ).thenThrow(const UserCancelledException(UnpatchableChange.native));
         });
 
         test('exits 1 and prints Aborting. to stderr', () async {
@@ -2852,7 +5303,7 @@ A patch cannot change the Flutter version a release was built with. To fix this,
         });
       });
 
-      group('when UnpatchableChangeException is thrown', () {
+      group('when an archive cannot be read', () {
         setUp(() {
           when(
             () => patcher.assertUnpatchableDiffs(
@@ -2860,19 +5311,86 @@ A patch cannot change the Flutter version a release was built with. To fix this,
               releaseArchive: any(named: 'releaseArchive'),
               patchArchive: any(named: 'patchArchive'),
             ),
-          ).thenThrow(UnpatchableChangeException());
+          ).thenThrow(
+            ArchiveException('zip: end of central directory not found'),
+          );
         });
 
-        test('exits with an error saying it is not publishing', () async {
+        test('exits naming the fix', () async {
           await expectLater(
             () => runWithOverrides(command.run),
             exitsWithError(
               message:
-                  'Not publishing: the patch changes native code or assets, '
-                  'which a patch may not update safely.',
+                  'Could not compare the patch with the release: '
+                  'zip: end of central directory not found',
+              hint: damagedReleaseArtifactHint(ReleaseType.android),
+              exitCode: ExitCode.software,
+            ),
+          );
+        });
+      });
+
+      group('when UnpatchableChangeException is thrown', () {
+        void throwsChanges(Set<UnpatchableChange> changes) {
+          when(
+            () => patcher.assertUnpatchableDiffs(
+              releaseArtifact: any(named: 'releaseArtifact'),
+              releaseArchive: any(named: 'releaseArchive'),
+              patchArchive: any(named: 'patchArchive'),
+            ),
+          ).thenThrow(UnpatchableChangeException(changes));
+        }
+
+        test('for assets, exits naming the release and the flag', () async {
+          throwsChanges({UnpatchableChange.asset});
+          await expectLater(
+            () => runWithOverrides(command.run),
+            exitsWithError(
+              message:
+                  'Not publishing: assets changed since the release, and a '
+                  "patch can't include those changes.",
               hint:
-                  'To publish anyway, pass --allow-native-diffs (native '
-                  'changes) or --allow-asset-diffs (asset changes).',
+                  'To ship these changes, create a new release. '
+                  'Run: shorebird release android\n'
+                  'To publish the patch without them, pass '
+                  '--allow-asset-diffs.',
+              exitCode: ExitCode.software,
+            ),
+          );
+        });
+
+        test('for native code and assets, names both flags and warns of '
+            'crashes', () async {
+          throwsChanges({UnpatchableChange.native, UnpatchableChange.asset});
+          await expectLater(
+            () => runWithOverrides(command.run),
+            exitsWithError(
+              message:
+                  'Not publishing: native code and assets changed since the '
+                  "release, and a patch can't include those changes.",
+              hint:
+                  'To ship these changes, create a new release. '
+                  'Run: shorebird release android\n'
+                  'To publish the patch without them, pass '
+                  '--allow-native-diffs --allow-asset-diffs.\n'
+                  "Only do this if your Dart code doesn't depend on the "
+                  'native changes: a mismatch between your Dart code and the '
+                  "release's native code can crash your app.",
+              exitCode: ExitCode.software,
+            ),
+          );
+        });
+
+        test('for an add-to-app release, asks for a new version', () async {
+          when(() => patcher.releaseType).thenReturn(ReleaseType.aar);
+          throwsChanges({UnpatchableChange.asset});
+          await expectLater(
+            () => runWithOverrides(command.run),
+            exitsWithError(
+              message: anything,
+              hint: contains(
+                'Run: shorebird release aar --release-version=<new version>',
+              ),
               exitCode: ExitCode.software,
             ),
           );
@@ -3049,6 +5567,246 @@ A patch cannot change the Flutter version a release was built with. To fix this,
       });
     });
 
+    group('--rollout', () {
+      void setRollout(String value) {
+        when(() => argResults['rollout']).thenReturn(value);
+      }
+
+      for (final value in ['0', '100.01', '101', '-5', 'ten', '10.555', '']) {
+        test('rejects "$value" before building', () async {
+          setRollout(value);
+
+          await expectLater(
+            runWithOverrides(command.run),
+            throwsA(
+              isA<UsageException>().having(
+                (e) => e.message,
+                'message',
+                '--rollout must be a percentage greater than 0 and at most '
+                    '100, with at most two decimal places, such as 10 or 0.5 '
+                    '(got "$value").',
+              ),
+            ),
+          );
+          verifyNever(
+            () => patcher.buildPatchArtifact(
+              releaseVersion: any(named: 'releaseVersion'),
+            ),
+          );
+        });
+      }
+
+      group('below 100', () {
+        setUp(() => setRollout('10'));
+
+        test('publishes the patch at that percentage', () async {
+          final exitCode = await runWithOverrides(command.run);
+          expect(exitCode, equals(ExitCode.success.code));
+
+          verify(
+            () => patcher.uploadPatchArtifacts(
+              appId: appId,
+              releaseId: release.id,
+              metadata: any(named: 'metadata'),
+              artifacts: any(named: 'artifacts'),
+              track: DeploymentTrack.stable,
+              rolloutPercentage: 10,
+            ),
+          ).called(1);
+        });
+
+        test('shows the percentage in the summary', () async {
+          await runWithOverrides(command.run);
+
+          verify(
+            () => logger.info(
+              any(
+                that: contains(
+                  '🟢 Track: ${lightCyan.wrap('Stable')} '
+                  '${lightCyan.wrap('(10%)')}',
+                ),
+              ),
+            ),
+          ).called(1);
+        });
+
+        test('says how to raise it and which devices count', () async {
+          await runWithOverrides(command.run);
+
+          final raiseCommand =
+              'shorebird patches rollout --release-version ${release.version} '
+              '--patch-number 2 --percentage <percentage>';
+          verifyInOrder([
+            () => logger.info(
+              'Patch 2 on release ${release.version} is rolling out to 10% '
+              'of devices on stable. To raise it, run:\n'
+              '  ${lightCyan.wrap(raiseCommand)}',
+            ),
+            () => logger.info(rolloutOlderDevicesNote),
+          ]);
+        });
+
+        test('passes --flavor through to the raise command', () async {
+          when(() => argResults['flavor']).thenReturn('development');
+
+          await runWithOverrides(command.run);
+
+          verify(
+            () => logger.info(
+              any(
+                that: contains(
+                  '--patch-number 2 --flavor development --percentage',
+                ),
+              ),
+            ),
+          ).called(1);
+        });
+      });
+
+      group('at 100', () {
+        setUp(() => setRollout('100'));
+
+        test('publishes at 100 and says nothing more', () async {
+          final exitCode = await runWithOverrides(command.run);
+          expect(exitCode, equals(ExitCode.success.code));
+
+          verify(
+            () => patcher.uploadPatchArtifacts(
+              appId: appId,
+              releaseId: release.id,
+              metadata: any(named: 'metadata'),
+              artifacts: any(named: 'artifacts'),
+              track: DeploymentTrack.stable,
+              rolloutPercentage: 100,
+            ),
+          ).called(1);
+          verifyNever(() => logger.info(rolloutOlderDevicesNote));
+        });
+      });
+    });
+
+    group('--$rolloutStepsArgName', () {
+      const schedule = RolloutSchedule(
+        steps: [
+          RolloutStep(percentage: 1, durationMinutes: 240),
+          RolloutStep(percentage: 10, durationMinutes: 720),
+          RolloutStep(percentage: 100),
+        ],
+      );
+
+      setUp(() {
+        when(
+          () => argResults[rolloutStepsArgName],
+        ).thenReturn('1:4h,10:12h,100');
+      });
+
+      test('rejects a schedule that does not parse before building', () async {
+        when(() => argResults[rolloutStepsArgName]).thenReturn('1:4h,10,100');
+
+        await expectLater(
+          runWithOverrides(command.run),
+          throwsA(
+            isA<UsageException>().having(
+              (e) => e.message,
+              'message',
+              '--$rolloutStepsArgName needs a duration on every step but the '
+                  'last, such as "$rolloutStepsExample" (got "10").',
+            ),
+          ),
+        );
+        verifyNever(
+          () => patcher.buildPatchArtifact(
+            releaseVersion: any(named: 'releaseVersion'),
+          ),
+        );
+      });
+
+      test('rejects --$rolloutArgName alongside it', () async {
+        when(() => argResults['rollout']).thenReturn('10');
+
+        await expectLater(
+          runWithOverrides(command.run),
+          throwsA(
+            isA<UsageException>().having(
+              (e) => e.message,
+              'message',
+              '--$rolloutArgName and --$rolloutStepsArgName are mutually '
+                  'exclusive: a rollout is either a fixed percentage or a '
+                  'schedule.',
+            ),
+          ),
+        );
+      });
+
+      test('rejects --$timezoneArgName without it', () async {
+        when(() => argResults[rolloutStepsArgName]).thenReturn(null);
+        when(
+          () => argResults[timezoneArgName],
+        ).thenReturn('America/New_York');
+
+        await expectLater(
+          runWithOverrides(command.run),
+          throwsA(
+            isA<UsageException>().having(
+              (e) => e.message,
+              'message',
+              '--$timezoneArgName only applies to a timed rollout schedule, '
+                  'which --$rolloutStepsArgName sets (e.g. '
+                  '--$rolloutStepsArgName=$rolloutStepsExample).',
+            ),
+          ),
+        );
+      });
+
+      test('publishes the patch on the schedule', () async {
+        final exitCode = await runWithOverrides(command.run);
+        expect(exitCode, equals(ExitCode.success.code));
+
+        verify(
+          () => patcher.uploadPatchArtifacts(
+            appId: appId,
+            releaseId: release.id,
+            metadata: any(named: 'metadata'),
+            artifacts: any(named: 'artifacts'),
+            track: DeploymentTrack.stable,
+            rolloutSchedule: schedule,
+          ),
+        ).called(1);
+      });
+
+      test('shows the schedule in the summary', () async {
+        await runWithOverrides(command.run);
+
+        verify(
+          () => logger.info(
+            any(
+              that: contains(
+                '🟢 Track: ${lightCyan.wrap('Stable')} '
+                '${lightCyan.wrap('(1% for 4h, then 10% for 12h, then 100%)')}',
+              ),
+            ),
+          ),
+        ).called(1);
+      });
+
+      test('says what the schedule does and how to raise it', () async {
+        await runWithOverrides(command.run);
+
+        final raiseCommand =
+            'shorebird patches rollout --release-version ${release.version} '
+            '--patch-number 2 --percentage <percentage>';
+        verifyInOrder([
+          () => logger.info(
+            'Patch 2 on release ${release.version} is rolling out to stable '
+            'on a schedule: 1% for 4h, then 10% for 12h, then 100%. '
+            'To raise it sooner, run:\n'
+            '  ${lightCyan.wrap(raiseCommand)}',
+          ),
+          () => logger.info(rolloutOlderDevicesNote),
+        ]);
+      });
+    });
+
     group('when no platform argument is provided', () {
       setUp(() {
         when(() => argResults['platforms']).thenReturn(const <String>[]);
@@ -3175,6 +5933,497 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
         });
       });
     });
+
+    group('asset patching', () {
+      Release releaseWithAssets({
+        required ReleasePlatform platform,
+        bool supportsAssets = true,
+      }) => Release(
+        id: release.id,
+        appId: appId,
+        version: releaseVersion,
+        flutterRevision: flutterRevision,
+        flutterVersion: flutterVersion,
+        displayName: release.displayName,
+        platforms: {
+          platform: const ReleasePlatformDetails(status: ReleaseStatus.active),
+        },
+        createdAt: release.createdAt,
+        updatedAt: release.updatedAt,
+        supportsAssets: supportsAssets,
+      );
+
+      void stubRelease(Release r) {
+        when(
+          () => codePushClientWrapper.getRelease(
+            appId: any(named: 'appId'),
+            releaseVersion: any(named: 'releaseVersion'),
+          ),
+        ).thenAnswer((_) async => r);
+        when(
+          () => codePushClientWrapper.getReleases(appId: any(named: 'appId')),
+        ).thenAnswer((_) async => [r]);
+        when(
+          () => codePushClientWrapper.getReleaseArtifact(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            arch: any(named: 'arch'),
+            platform: any(named: 'platform'),
+          ),
+        ).thenAnswer((_) async => aabArtifact);
+      }
+
+      void stubAssets({
+        required Map<String, Uint8List> releaseAssets,
+        required Map<String, Uint8List> patchAssets,
+      }) {
+        var call = 0;
+        when(
+          () => assetExtractor.extractFlutterAssets(
+            archive: any(named: 'archive'),
+            releaseType: any(named: 'releaseType'),
+          ),
+        ).thenAnswer((_) async => call++ == 0 ? releaseAssets : patchAssets);
+      }
+
+      for (final type in [
+        ReleaseType.android,
+        ReleaseType.ios,
+        ReleaseType.macos,
+      ]) {
+        test(
+          'bundles changed flutter_assets and uploads dlc.vmcode on '
+          '${type.cliName} when release.supportsAssets is true',
+          () async {
+            stubRelease(releaseWithAssets(platform: type.releasePlatform));
+            when(() => argResults['platforms']).thenReturn([type.cliName]);
+            when(() => patcher.releaseType).thenReturn(type);
+            when(
+              () => patcher.assertUnpatchableDiffs(
+                releaseArtifact: any(named: 'releaseArtifact'),
+                releaseArchive: any(named: 'releaseArchive'),
+                patchArchive: any(named: 'patchArchive'),
+              ),
+            ).thenAnswer(
+              (_) async => const DiffStatus(
+                hasAssetChanges: true,
+                hasNativeChanges: false,
+              ),
+            );
+            stubAssets(
+              releaseAssets: {
+                'assets/logo.png': Uint8List.fromList([1, 2]),
+                'AssetManifest.json': Uint8List.fromList([1]),
+              },
+              patchAssets: {
+                'assets/logo.png': Uint8List.fromList([1, 2, 3, 4]),
+                'AssetManifest.json': Uint8List.fromList([2]),
+              },
+            );
+
+            await runWithOverrides(command.run);
+
+            verify(() => patcher.bundleAssets = true).called(1);
+            verify(
+              () => logger.warn(
+                any(that: contains('AssetManifest.json')),
+              ),
+            ).called(1);
+            verify(
+              () => logger.info(any(that: contains('1 changed (4 B)'))),
+            ).called(1);
+            verify(
+              () => patcher.updatedCreatePatchMetadata(
+                any(
+                  that: isA<CreatePatchMetadata>().having(
+                    (m) => m.attemptedAssetBytes,
+                    'attemptedAssetBytes',
+                    4,
+                  ),
+                ),
+              ),
+            ).called(1);
+            final capturedPlan =
+                verify(
+                      () => patcher.uploadPatchArtifacts(
+                        appId: appId,
+                        releaseId: release.id,
+                        track: any(named: 'track'),
+                        artifacts: patchArtifactBundles,
+                        assetPlan: captureAny(named: 'assetPlan'),
+                        metadata: any(named: 'metadata'),
+                        rolloutPercentage: any(named: 'rolloutPercentage'),
+                        rolloutSchedule: any(named: 'rolloutSchedule'),
+                        linkKey: any(named: 'linkKey'),
+                        gitSha: any(named: 'gitSha'),
+                        gitDirty: any(named: 'gitDirty'),
+                      ),
+                    ).captured.single
+                    as AssetPatchPlan;
+            expect(capturedPlan.entries.keys, ['assets/logo.png']);
+            expect(capturedPlan.totalBytes, 4);
+          },
+        );
+      }
+
+      for (final type in [
+        ReleaseType.aar,
+        ReleaseType.iosFramework,
+        ReleaseType.linux,
+        ReleaseType.windows,
+      ]) {
+        test(
+          'keeps ${type.cliName} code-only even when release.supportsAssets '
+          'is true',
+          () async {
+            stubRelease(releaseWithAssets(platform: type.releasePlatform));
+            when(() => argResults['platforms']).thenReturn([type.cliName]);
+            when(() => patcher.releaseType).thenReturn(type);
+
+            await runWithOverrides(command.run);
+
+            verify(() => patcher.bundleAssets = false).called(1);
+            verifyNever(
+              () => assetExtractor.extractFlutterAssets(
+                archive: any(named: 'archive'),
+                releaseType: any(named: 'releaseType'),
+              ),
+            );
+            verify(
+              () => patcher.uploadPatchArtifacts(
+                appId: appId,
+                releaseId: release.id,
+                track: any(named: 'track'),
+                artifacts: patchArtifactBundles,
+                metadata: any(named: 'metadata'),
+                rolloutPercentage: any(named: 'rolloutPercentage'),
+                rolloutSchedule: any(named: 'rolloutSchedule'),
+                linkKey: any(named: 'linkKey'),
+                gitSha: any(named: 'gitSha'),
+                gitDirty: any(named: 'gitDirty'),
+              ),
+            ).called(1);
+          },
+        );
+      }
+
+      test('skips asset bundling when --no-assets is passed', () async {
+        stubRelease(releaseWithAssets(platform: ReleasePlatform.android));
+        when(() => argResults['assets']).thenReturn(false);
+
+        await runWithOverrides(command.run);
+
+        verify(() => patcher.bundleAssets = false).called(1);
+        verifyNever(
+          () => assetExtractor.extractFlutterAssets(
+            archive: any(named: 'archive'),
+            releaseType: any(named: 'releaseType'),
+          ),
+        );
+      });
+
+      test('returns null plan when no assets changed', () async {
+        stubRelease(releaseWithAssets(platform: ReleasePlatform.android));
+        stubAssets(
+          releaseAssets: {
+            'assets/a.txt': Uint8List.fromList([1]),
+          },
+          patchAssets: {
+            'assets/a.txt': Uint8List.fromList([1]),
+          },
+        );
+
+        await runWithOverrides(command.run);
+
+        verify(
+          () => patcher.updatedCreatePatchMetadata(
+            any(
+              that: isA<CreatePatchMetadata>().having(
+                (m) => m.attemptedAssetBytes,
+                'attemptedAssetBytes',
+                isNull,
+              ),
+            ),
+          ),
+        ).called(1);
+      });
+
+      test(
+        'hides --assets from help usage while still parsing --no-assets',
+        () {
+          final parser = PatchCommand().argParser;
+          expect(parser.options['assets']?.hide, isTrue);
+          expect(parser.usage, isNot(contains('--[no-]assets')));
+          expect(parser.parse(['--no-assets'])['assets'], isFalse);
+        },
+      );
+
+      test('rejects --add-to-patch when asset diffs are detected', () async {
+        stubRelease(releaseWithAssets(platform: ReleasePlatform.windows));
+        when(() => argResults['platforms']).thenReturn(['windows']);
+        when(() => argResults[PatchCommand.addToPatchArgName]).thenReturn('1');
+        when(() => argResults.wasParsed(any())).thenReturn(false);
+        when(() => argResults.wasParsed('platforms')).thenReturn(true);
+        when(() => argResults.wasParsed('release-version')).thenReturn(true);
+        when(() => patcher.releaseType).thenReturn(ReleaseType.windows);
+        when(() => patcher.patchArch).thenReturn(Arch.arm64);
+        when(
+          () => codePushClientWrapper.getReleasePatches(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+          ),
+        ).thenAnswer(
+          (_) async => [
+            ReleasePatch(
+              id: 10,
+              number: 1,
+              channel: 'stable',
+              isRolledBack: false,
+              artifacts: [
+                PatchArtifact(
+                  id: 1,
+                  patchId: 10,
+                  arch: 'x86_64',
+                  platform: ReleasePlatform.windows,
+                  hash: 'h',
+                  size: 1,
+                  createdAt: DateTime(2023),
+                ),
+              ],
+            ),
+          ],
+        );
+        when(
+          () => patcher.assertUnpatchableDiffs(
+            releaseArtifact: any(named: 'releaseArtifact'),
+            releaseArchive: any(named: 'releaseArchive'),
+            patchArchive: any(named: 'patchArchive'),
+          ),
+        ).thenAnswer(
+          (_) async => const DiffStatus(
+            hasAssetChanges: true,
+            hasNativeChanges: false,
+          ),
+        );
+
+        await expectLater(
+          () => runWithOverrides(command.run),
+          throwsA(
+            isA<CommandError>().having(
+              (e) => e.message,
+              'message',
+              contains('Cannot add to patch 1 with asset changes'),
+            ),
+          ),
+        );
+      });
+
+      test(
+        'allows --add-to-patch with asset diffs when release.supportsAssets '
+        'is false',
+        () async {
+          stubRelease(
+            releaseWithAssets(
+              platform: ReleasePlatform.windows,
+              supportsAssets: false,
+            ),
+          );
+          when(() => argResults['platforms']).thenReturn(['windows']);
+          when(() => argResults['allow-asset-diffs']).thenReturn(true);
+          when(
+            () => argResults[PatchCommand.addToPatchArgName],
+          ).thenReturn('1');
+          when(() => argResults.wasParsed(any())).thenReturn(false);
+          when(() => argResults.wasParsed('platforms')).thenReturn(true);
+          when(() => argResults.wasParsed('release-version')).thenReturn(true);
+          when(() => patcher.releaseType).thenReturn(ReleaseType.windows);
+          when(() => patcher.patchArch).thenReturn(Arch.arm64);
+          when(
+            () => codePushClientWrapper.getReleasePatches(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+            ),
+          ).thenAnswer(
+            (_) async => [
+              ReleasePatch(
+                id: 10,
+                number: 1,
+                channel: 'stable',
+                isRolledBack: false,
+                artifacts: [
+                  PatchArtifact(
+                    id: 1,
+                    patchId: 10,
+                    arch: 'x86_64',
+                    platform: ReleasePlatform.windows,
+                    hash: 'h',
+                    size: 1,
+                    createdAt: DateTime(2023),
+                  ),
+                ],
+              ),
+            ],
+          );
+          when(
+            () => codePushClientWrapper.addPatchArtifacts(
+              appId: any(named: 'appId'),
+              patch: any(named: 'patch'),
+              platform: any(named: 'platform'),
+              patchArtifactBundles: any(named: 'patchArtifactBundles'),
+            ),
+          ).thenAnswer(
+            (_) async => const CreatePatchResponse(id: 10, number: 1),
+          );
+          when(
+            () => patcher.assertUnpatchableDiffs(
+              releaseArtifact: any(named: 'releaseArtifact'),
+              releaseArchive: any(named: 'releaseArchive'),
+              patchArchive: any(named: 'patchArchive'),
+            ),
+          ).thenAnswer(
+            (_) async => const DiffStatus(
+              hasAssetChanges: true,
+              hasNativeChanges: false,
+            ),
+          );
+
+          final exitCode = await runWithOverrides(command.run);
+          expect(exitCode, equals(ExitCode.success.code));
+          verify(
+            () => codePushClientWrapper.addPatchArtifacts(
+              appId: appId,
+              patch: const CreatePatchResponse(id: 10, number: 1),
+              platform: ReleasePlatform.windows,
+              patchArtifactBundles: patchArtifactBundles,
+            ),
+          ).called(1);
+        },
+      );
+
+      test(
+        'dry-run prints asset summary without reading _track (text and json)',
+        () async {
+          stubRelease(releaseWithAssets(platform: ReleasePlatform.android));
+          when(() => argResults['dry-run']).thenReturn(true);
+          when(() => argResults['track']).thenReturn(null);
+          when(() => shorebirdEnv.canAcceptUserInput).thenReturn(true);
+          stubAssets(
+            releaseAssets: const {},
+            patchAssets: {'assets/a.png': Uint8List(1024)},
+          );
+
+          await expectLater(
+            () => runWithOverrides(command.run),
+            exitsWithCode(ExitCode.success),
+          );
+
+          verifyNever(
+            () => logger.chooseOne<DeploymentTrack>(
+              any(),
+              choices: any(named: 'choices'),
+              defaultValue: any(named: 'defaultValue'),
+              display: any(named: 'display'),
+            ),
+          );
+          verify(
+            () => logger.info(any(that: contains('Assets: 1 changed'))),
+          ).called(1);
+
+          // JSON mode dry-run includes asset_count and asset_bytes.
+          stubAssets(
+            releaseAssets: const {},
+            patchAssets: {'assets/a.png': Uint8List(1024)},
+          );
+          final captured = <String>[];
+          await expectLater(
+            captureStdout(
+              () => runScoped(
+                () => runWithOverrides(command.run),
+                values: {isJsonModeRef.overrideWith(() => true)},
+              ),
+              captured: captured,
+            ),
+            exitsWithCode(ExitCode.success),
+          );
+          final decoded = jsonDecode(captured.single) as Map<String, dynamic>;
+          final data = decoded['data'] as Map<String, dynamic>;
+          expect(data['asset_count'], equals(1));
+          expect(data['asset_bytes'], equals(1024));
+        },
+      );
+
+      test(
+        'dry-run cap hit prints exact bytes vs cap, --no-assets, and '
+        'contact@shorebird.dev and records build_history telemetry without '
+        'reading _track',
+        () async {
+          const overCapBytes = defaultMaxAssetBytes + 1;
+          stubRelease(releaseWithAssets(platform: ReleasePlatform.android));
+          when(() => argResults['dry-run']).thenReturn(true);
+          when(() => argResults['track']).thenReturn(null);
+          when(() => shorebirdEnv.canAcceptUserInput).thenReturn(true);
+          when(
+            () => patcher.updatedCreatePatchMetadata(any()),
+          ).thenAnswer(
+            (invocation) async =>
+                invocation.positionalArguments.single as CreatePatchMetadata,
+          );
+          stubAssets(
+            releaseAssets: const {},
+            patchAssets: {'assets/huge.bin': Uint8List(overCapBytes)},
+          );
+
+          await expectLater(
+            () => runWithOverrides(command.run),
+            throwsA(
+              isA<CommandError>()
+                  .having(
+                    (e) => e.message,
+                    'message',
+                    allOf(
+                      contains('$overCapBytes bytes'),
+                      contains('$defaultMaxAssetBytes bytes'),
+                    ),
+                  )
+                  .having(
+                    (e) => e.hint,
+                    'hint',
+                    allOf(
+                      contains('--no-assets'),
+                      contains('contact@shorebird.dev'),
+                    ),
+                  ),
+            ),
+          );
+
+          verifyNever(
+            () => logger.chooseOne<DeploymentTrack>(
+              any(),
+              choices: any(named: 'choices'),
+              defaultValue: any(named: 'defaultValue'),
+              display: any(named: 'display'),
+            ),
+          );
+          final request =
+              verify(
+                    () => codePushClient.createBuildRun(
+                      appId: appId,
+                      request: captureAny(named: 'request'),
+                    ),
+                  ).captured.single
+                  as CreateBuildRunRequest;
+          expect(request.outcome, equals(BuildRunOutcome.failed));
+          expect(
+            request.reason,
+            equals(BuildRunFailureReason.assetLimitExceeded),
+          );
+          expect(
+            request.metadata?['attempted_asset_bytes'],
+            equals(overCapBytes),
+          );
+        },
+      );
+    });
   });
 
   group('sortByUpdatedAt', () {
@@ -3194,5 +6443,21 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
         ]),
       );
     });
+  });
+
+  test('PatchCommand accepts flutter build options without --', () {
+    final results = PatchCommand().argParser.parse([
+      'android',
+      '--no-tree-shake-icons',
+      '-D',
+      'FOO=a,b',
+      '-P',
+      'key=value',
+    ]);
+    expect(results.forwardedArgs, [
+      '--dart-define=FOO=a,b',
+      '--android-project-arg=key=value',
+      '--no-tree-shake-icons',
+    ]);
   });
 }

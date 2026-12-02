@@ -8,10 +8,10 @@
 //
 // It makes two releases of a fresh app:
 //
-//   1.0.0+1  with the customer's key A, then three patches:
+//   1.0.0+1  with the customer's key A, then three patch attempts:
 //            signed with key B   -> wrong_key
-//            unsigned            -> unsigned
 //            signed with key A   -> valid
+//            unsigned            -> the CLI refuses to make it (#4298)
 //   1.0.0+2  with the default, a Shorebird-managed key, then one patch
 //            signed by Shorebird -> managed
 //
@@ -147,7 +147,6 @@ Future<void> run(Target target, Directory work, String? flutter) async {
       '--public-key-path=${key('key_b.pub.pem')}',
       '--private-key-path=${key('key_b.pem')}',
     ],
-    'unsigned': <String>[],
     'valid': [
       '--public-key-path=${key('key_a.pub.pem')}',
       '--private-key-path=${key('key_a.pem')}',
@@ -168,6 +167,12 @@ Future<void> run(Target target, Directory work, String? flutter) async {
     );
     for (final install in customer) {
       await check(patch, install, flutter);
+    }
+  }
+  if (await checkUnsignedRefused(app, target.name, patchArgs)) {
+    // The CLI published it anyway: check that the updater refuses it.
+    for (final install in customer) {
+      await check('unsigned', install, flutter);
     }
   }
 
@@ -202,6 +207,40 @@ Future<void> run(Target target, Directory work, String? flutter) async {
   for (final install in managed) {
     await check('managed', install, flutter);
   }
+}
+
+/// Checks that `shorebird patch` refuses to make an unsigned patch for a
+/// release signed with the customer's key (#4298): devices running the
+/// release would reject it. Returns whether the CLI published it anyway.
+Future<bool> checkUnsignedRefused(
+  Directory app,
+  String platform,
+  List<String> patchArgs,
+) async {
+  setLabel(app, 'unsigned');
+  final stopwatch = Stopwatch()..start();
+  final result = await Process.run(
+    'shorebird',
+    ['patch', platform, '--release-version=1.0.0+1', ...patchArgs],
+    workingDirectory: app.path,
+    runInShell: Platform.isWindows,
+  );
+  timings.add('patch_unsigned ${stopwatch.elapsed.inSeconds}s');
+  final output = '${result.stdout}${result.stderr}';
+  final refused =
+      result.exitCode == 64 && output.contains('was signed with your own key');
+  final verdict = refused ? 'PASS' : 'FAIL';
+  if (!refused) failed = true;
+  results.add(
+    '| unsigned | refused by the CLI | exit ${result.exitCode} | $verdict '
+    '| ${stopwatch.elapsed.inSeconds}s |',
+  );
+  print(
+    'unsigned: expected the CLI to refuse, exit ${result.exitCode}: '
+    '$verdict',
+  );
+  if (!refused) print(output);
+  return result.exitCode == 0;
 }
 
 /// A platform this test runs on: how to build, install and launch the app.
@@ -428,8 +467,13 @@ class WindowsTarget extends Target {
   @override
   String get title => 'Windows';
 
-  Directory runner(Directory app) =>
-      Directory('${app.path}/build/windows/x64/runner/Release');
+  /// Flutter builds for the machine's own architecture (arm64 on Windows on
+  /// Arm, else x64), and the app is fresh each run, so only one exists.
+  Directory runner(Directory app) {
+    final arm64 = Directory('${app.path}/build/windows/arm64/runner/Release');
+    if (arm64.existsSync()) return arm64;
+    return Directory('${app.path}/build/windows/x64/runner/Release');
+  }
 
   @override
   Future<String> builtShorebirdYaml(Directory app) async => File(

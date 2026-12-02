@@ -2,6 +2,22 @@ import 'package:pub_semver/pub_semver.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
 
+/// Floor comparison for Flutter versions.
+extension FlutterVersionFloor on Version {
+  /// Whether this version meets the [floor].
+  ///
+  /// Shorebird cuts a side version of an upstream Flutter version by tagging
+  /// it with an `sb` pre-release, so `3.32.6-sb.1` carries everything `3.32.6`
+  /// carries. Semver sorts any pre-release below its release, which would
+  /// refuse a side version at a floor its own upstream version clears.
+  /// Upstream's own pre-releases (`3.32.6-0.1.pre`) really are earlier, so
+  /// they keep falling below the floor.
+  bool satisfiesFloor(Version floor) =>
+      (_isSideVersion ? Version(major, minor, patch) : this) >= floor;
+
+  bool get _isSideVersion => preRelease.isNotEmpty && preRelease.first == 'sb';
+}
+
 /// The minimum allowed Flutter version for Android releases.
 ///
 /// Patches are not checked, so existing releases on older versions can still
@@ -35,6 +51,21 @@ final minimumSupportedLinuxFlutterVersion = Version(3, 27, 4);
 /// Windows code push support requires Flutter engine changes that were first
 /// available in this version.
 final minimumSupportedWindowsFlutterVersion = Version(3, 32, 6);
+
+/// The minimum Flutter version to release or patch a Windows app built for
+/// arm64.
+///
+/// 3.47.9 is the first Shorebird Flutter whose windows-arm64 engine is built
+/// by Shorebird (shorebirdtech/flutter#279), so it has the updater. Earlier
+/// versions serve upstream Flutter's windows-arm64 engine, which builds and
+/// runs but never checks for patches.
+final minimumSupportedWindowsArm64FlutterVersion = Version(3, 47, 9);
+
+/// The first Flutter version that builds an add-to-app module's
+/// `--release-version` into its generated (bundled) shorebird.yaml
+/// (shorebirdtech/flutter#333). With an earlier Flutter, a module release's
+/// version must equal the version of the app that embeds it.
+final minimumModuleReleaseVersionFlutterVersion = Version(3, 47, 9);
 
 /// The minimum allowed Flutter version for a new release of [releaseType].
 Version minimumReleaseFlutterVersion(ReleaseType releaseType) =>
@@ -96,8 +127,23 @@ class FlutterSupportConstraint {
 
   /// Whether the given [version]/[revision] pair satisfies this constraint.
   bool isSatisfiedBy({required Version version, required String revision}) =>
-      version >= minVersion || allowedRevisions.contains(revision);
+      version.satisfiesFloor(minVersion) || allowedRevisions.contains(revision);
 }
+
+/// Flutter versions that include the fix for a bug where Android apps that
+/// start secondary Flutter engines (such as via
+/// `package:flutter_foreground_task`) could erroneously uninstall patches. See
+/// https://docs.shorebird.dev/getting-started/flutter-version/#flutter-version-notes
+///
+/// The fix shipped in Shorebird's second Flutter 3.24.1 engine revision
+/// (`a25b7cdfb9ef79f7d6dae48a6334a415f024a0a8`, Shorebird 1.3.1) and in
+/// Flutter 3.24.2 onward.
+final updaterPatchErrorFixConstraint = FlutterSupportConstraint(
+  minVersion: Version(3, 24, 2),
+  allowedRevisions: {
+    'a25b7cdfb9ef79f7d6dae48a6334a415f024a0a8',
+  },
+);
 
 /// Flutter support for downloading the `patch-darwin-arm64.zip` artifact
 /// on Apple Silicon. The arm64 upload was added in shorebirdtech/flutter#129
@@ -134,4 +180,39 @@ final buildTraceSupportConstraint = FlutterSupportConstraint(
 /// `.sym` companion is missing.
 final libappStrippedByAgpConstraint = FlutterSupportConstraint(
   minVersion: Version(3, 44, 0),
+);
+
+/// Flutter versions whose macOS arm64 engine runs patches through the
+/// interpreter, as iOS does, rather than loading the patch's machine code
+/// (shorebirdtech/flutter#395). An Apple Silicon-only app on these versions
+/// doesn't need the `allow-unsigned-executable-memory` entitlement; an app
+/// that includes x86_64 still does, since x86_64 loads the patch directly.
+final macosArm64InterpreterConstraint = FlutterSupportConstraint(
+  minVersion: Version(3, 50, 2),
+);
+
+/// Flutter versions that build iOS snapshots with `aot_tools gen-snapshot`
+/// (shorebirdtech/flutter#245, shorebirdtech/dart-sdk#899), which runs the
+/// Dynamic Dispatch (DD) table pass by default with Dart's own cap. On these
+/// versions DD needs nothing from the CLI: an Xcode or fastlane rebuild gets
+/// the same table as `shorebird release`.
+///
+/// Older versions (the DD pass shipped in 3.44.0) run the DD pass only when
+/// `SHOREBIRD_DD_MAX_BYTES` is set, and hand `--extra-gen-snapshot-options`
+/// to gen_snapshot as is, which rejects `--dd_max_bytes` as an unrecognized
+/// flag.
+///
+/// Every 3.50 release carries it (9fe1f8220 on flutter_release/3.50.0). So do
+/// the re-cuts of 3.47.9 from d8f20aeb3 on, but not its first cut (e2c965f)
+/// or 3.47.9-sb.1, and all of them resolve to 3.47.9, so those re-cuts are
+/// named by revision.
+final aotToolsGenSnapshotConstraint = FlutterSupportConstraint(
+  minVersion: Version(3, 50, 0),
+  allowedRevisions: {
+    // flutter_release/3.47.9 heads, in order; b628c8a is the current one.
+    '3e11c8746f3066d504142b266b883b73cdb3eb8d',
+    '6f0092351b8eac9446132ebcafb82fde73f305f7',
+    'f64038e45154038c38c3d8f22242cc80278f3c1f',
+    'b628c8acb78d46883cbbb94fe8af68909064f5a1',
+  },
 );

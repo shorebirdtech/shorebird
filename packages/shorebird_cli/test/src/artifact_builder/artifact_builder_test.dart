@@ -11,11 +11,9 @@ import 'package:shorebird_cli/src/artifact_builder/build_trace_session.dart';
 import 'package:shorebird_cli/src/artifact_builder/shorebird_tracer.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
-import 'package:shorebird_cli/src/os/operating_system_interface.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/shorebird_android_artifacts.dart';
 import 'package:shorebird_cli/src/shorebird_artifacts.dart';
-import 'package:shorebird_cli/src/shorebird_documentation.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
 import 'package:shorebird_cli/src/shorebird_process.dart';
@@ -32,13 +30,11 @@ void main() {
     late Apple apple;
     late ArtifactManager artifactManager;
     late ShorebirdLogger logger;
-    late OperatingSystemInterface operatingSystemInterface;
     late ShorebirdAndroidArtifacts shorebirdAndroidArtifacts;
     late ShorebirdArtifacts shorebirdArtifacts;
     late ShorebirdEnv shorebirdEnv;
     late ShorebirdFlutter shorebirdFlutter;
     late ShorebirdProcess shorebirdProcess;
-    late ShorebirdProcessResult pubGetProcessResult;
     late ArtifactBuilder builder;
 
     R runWithOverrides<R>(R Function() body) {
@@ -51,7 +47,6 @@ void main() {
             () => BuildTraceSession(commandStartedAt: DateTime.now()),
           ),
           loggerRef.overrideWith(() => logger),
-          osInterfaceRef.overrideWith(() => operatingSystemInterface),
           processRef.overrideWith(() => shorebirdProcess),
           shorebirdArtifactsRef.overrideWith(() => shorebirdArtifacts),
           shorebirdEnvRef.overrideWith(() => shorebirdEnv),
@@ -74,8 +69,6 @@ void main() {
       apple = MockApple();
       artifactManager = MockArtifactManager();
       logger = MockShorebirdLogger();
-      operatingSystemInterface = MockOperatingSystemInterface();
-      pubGetProcessResult = MockProcessResult();
       shorebirdAndroidArtifacts = MockShorebirdAndroidArtifacts();
       shorebirdArtifacts = MockShorebirdArtifacts();
       shorebirdEnv = MockShorebirdEnv();
@@ -89,17 +82,6 @@ void main() {
         () => shorebirdFlutter.resolveFlutterVersion(any()),
       ).thenAnswer((_) async => Version(3, 0, 0));
 
-      when(
-        () => shorebirdProcess.run('flutter', [
-          '--no-version-check',
-          'pub',
-          'get',
-          '--offline',
-        ], useVendedFlutter: false),
-      ).thenAnswer((_) async => pubGetProcessResult);
-      when(
-        () => pubGetProcessResult.exitCode,
-      ).thenReturn(ExitCode.success.code);
       // Default stub for the `flutter build <command> -h` probe used by
       // `_supportsTraceFlag`. Returns help text that includes
       // `--shorebird-trace` so that trace tests pass when tracing is enabled.
@@ -131,9 +113,6 @@ void main() {
 
       when(() => logger.progress(any())).thenReturn(MockProgress());
       when(() => logger.info(any())).thenReturn(null);
-      when(
-        () => operatingSystemInterface.which('flutter'),
-      ).thenReturn('/path/to/flutter');
       when(() => shorebirdEnv.flutterRevision).thenReturn('1234');
       when(
         () => shorebirdEnv.buildDirectory,
@@ -144,62 +123,69 @@ void main() {
       builder = ArtifactBuilder();
     });
 
-    void verifyCorrectFlutterPubGet(Future<void> Function() testCall) {
-      group('when flutter is installed', () {
-        setUp(() {
-          when(
-            () => operatingSystemInterface.which('flutter'),
-          ).thenReturn('/path/to/flutter');
-        });
+    void verifyNoSystemFlutterPubGet(Future<void> Function() testCall) {
+      test('does not run pub get with the system Flutter', () async {
+        await testCall();
 
-        test('runs flutter pub get with system flutter', () async {
-          await testCall();
-
-          verify(
-            () => shorebirdProcess.run('flutter', [
-              '--no-version-check',
-              'pub',
-              'get',
-              '--offline',
-            ], useVendedFlutter: false),
-          ).called(1);
-        });
-
-        test('prints error message if system flutter pub get fails', () async {
-          when(() => pubGetProcessResult.exitCode).thenReturn(1);
-
-          await testCall();
-
-          verify(
-            () => logger.warn('''
-After the build, `flutter pub get` with the Flutter on your PATH failed. You may see unexpected behavior in VS Code.
-
-Either run `flutter pub get` manually, or follow the steps in ${cannotRunInVSCodeUrl.toLink()}.
-'''),
-          ).called(1);
-        });
+        verifyNever(
+          () => shorebirdProcess.run(
+            'flutter',
+            any(that: containsAllInOrder(['pub', 'get'])),
+            useVendedFlutter: any(named: 'useVendedFlutter'),
+            runInShell: any(named: 'runInShell'),
+            environment: any(named: 'environment'),
+            workingDirectory: any(named: 'workingDirectory'),
+          ),
+        );
       });
+    }
 
-      group('when flutter is not installed', () {
-        setUp(() {
-          when(
-            () => operatingSystemInterface.which('flutter'),
-          ).thenReturn(null);
-        });
+    /// Writes what an Apple build leaves in `.dart_tool/flutter_build/[hash]`
+    /// when [aotTargetName] compiles its kernel to machine code: an app.dill
+    /// and the target's stamp, modified [after] now. Returns the app.dill.
+    File writeAppleKernel({
+      required String hash,
+      required String aotTargetName,
+      Duration after = const Duration(seconds: 10),
+    }) {
+      final hashDir = p.join(
+        projectRoot.path,
+        '.dart_tool',
+        'flutter_build',
+        hash,
+      );
+      final modified = DateTime.now().add(after);
+      File(p.join(hashDir, '$aotTargetName.stamp'))
+        ..createSync(recursive: true)
+        ..setLastModifiedSync(modified);
+      return File(p.join(hashDir, 'app.dill'))
+        ..createSync(recursive: true)
+        ..setLastModifiedSync(modified);
+    }
 
-        test('does not attempt to run flutter pub get', () async {
-          await testCall();
-
-          verifyNever(
-            () => shorebirdProcess.run(
-              'flutter',
-              ['--no-version-check', 'pub', 'get', '--offline'],
-              useVendedFlutter: false,
-              runInShell: any(named: 'runInShell'),
-            ),
-          );
-        });
-      });
+    /// Writes an app.dill to `.dart_tool/flutter_build/[hash]` as a build
+    /// that doesn't AOT compile it for an Apple platform would (another
+    /// platform's build, or a debug build), modified [after] now.
+    File writeOtherKernel({
+      required String hash,
+      required List<String> stampNames,
+      Duration after = const Duration(seconds: 5),
+    }) {
+      final hashDir = p.join(
+        projectRoot.path,
+        '.dart_tool',
+        'flutter_build',
+        hash,
+      );
+      final modified = DateTime.now().add(after);
+      for (final name in stampNames) {
+        File(p.join(hashDir, '$name.stamp'))
+          ..createSync(recursive: true)
+          ..setLastModifiedSync(modified);
+      }
+      return File(p.join(hashDir, 'app.dill'))
+        ..createSync(recursive: true)
+        ..setLastModifiedSync(modified);
     }
 
     group('buildAppBundle', () {
@@ -210,6 +196,27 @@ Either run `flutter pub get` manually, or follow the steps in ${cannotRunInVSCod
             flavor: any(named: 'flavor'),
           ),
         ).thenReturn(File('app-release.aab'));
+      });
+
+      test('passes the release supplement via '
+          'SHOREBIRD_RELEASE_SUPPLEMENT_DIR', () async {
+        await runWithOverrides(
+          () => builder.buildAppBundle(
+            releaseSupplementDir: 'release_supplement',
+          ),
+        );
+
+        verify(
+          () => shorebirdProcess.stream(
+            'flutter',
+            any(),
+            environment: {
+              'SHOREBIRD_RELEASE_SUPPLEMENT_DIR': 'release_supplement',
+            },
+            runInShell: false,
+            onStart: any(named: 'onStart'),
+          ),
+        ).called(1);
       });
 
       test('invokes the correct flutter build command', () async {
@@ -576,7 +583,7 @@ Either run `flutter pub get` manually, or follow the steps in ${cannotRunInVSCod
             ).thenAnswer((_) async => ExitCode.success.code);
           });
 
-          verifyCorrectFlutterPubGet(
+          verifyNoSystemFlutterPubGet(
             () => runWithOverrides(() => builder.buildAppBundle()),
           );
 
@@ -592,7 +599,7 @@ Either run `flutter pub get` manually, or follow the steps in ${cannotRunInVSCod
               ).thenAnswer((_) async => ExitCode.software.code);
             });
 
-            verifyCorrectFlutterPubGet(
+            verifyNoSystemFlutterPubGet(
               () => expectLater(
                 () => runWithOverrides(() => builder.buildAppBundle()),
                 throwsA(
@@ -803,7 +810,7 @@ Either run `flutter pub get` manually, or follow the steps in ${cannotRunInVSCod
                     'ph': 'X',
                     'name': 'android_aot',
                     'cat': 'assemble',
-                    'ts': 500000,
+                    'ts': 502000,
                     'dur': 200_000,
                     'pid': 1,
                     'tid': 3,
@@ -822,10 +829,11 @@ Either run `flutter pub get` manually, or follow the steps in ${cannotRunInVSCod
               return ExitCode.success.code;
             });
 
-            await runWithOverrides(() async {
+            final tracerEvents = await runWithOverrides(() async {
               await builder.prepareBuildTrace(platform: 'android');
               await builder.buildApk();
               builder.writeBuildTraceSummary();
+              return shorebirdTracer.events;
             });
 
             final summaryFile = File(
@@ -839,10 +847,20 @@ Either run `flutter pub get` manually, or follow the steps in ${cannotRunInVSCod
                 jsonDecode(summaryFile.readAsStringSync())
                     as Map<String, Object?>;
             expect(summary['platform'], 'android');
-            expect(summary['version'], 9);
+            expect(summary['version'], 12);
             // 500ms kernel + 200ms aot
             expect((summary['dart']! as Map)['totalMs'], 700);
-            expect(summary['flutterBuildMs'], 3000);
+            // The flutter process span, not the 3s umbrella the fake
+            // flutter wrote: the process is the Flutter build.
+            final processSpan = tracerEvents.singleWhere(
+              (e) => e['name'] == 'flutter process',
+            );
+            expect(processSpan['cat'], 'subprocess');
+            expect(processSpan['args'], {'command': 'apk'});
+            expect(
+              summary['flutterBuildMs'],
+              (processSpan['dur']! as int) ~/ 1000,
+            );
             expect(summary['shorebirdOverheadMs'], isNonNegative);
             final dart = summary['dart']! as Map<String, Object?>;
             expect(dart['kernelSnapshotMs'], 500);
@@ -978,7 +996,7 @@ Either run `flutter pub get` manually, or follow the steps in ${cannotRunInVSCod
             ).thenAnswer((_) async => ExitCode.success.code);
           });
 
-          verifyCorrectFlutterPubGet(
+          verifyNoSystemFlutterPubGet(
             () => runWithOverrides(() => builder.buildApk()),
           );
 
@@ -994,7 +1012,7 @@ Either run `flutter pub get` manually, or follow the steps in ${cannotRunInVSCod
               ).thenAnswer((_) async => ExitCode.software.code);
             });
 
-            verifyCorrectFlutterPubGet(
+            verifyNoSystemFlutterPubGet(
               () => expectLater(
                 () => runWithOverrides(() => builder.buildApk()),
                 throwsA(
@@ -1111,6 +1129,66 @@ Either run `flutter pub get` manually, or follow the steps in ${cannotRunInVSCod
         ).called(1);
       });
 
+      test('passes the release supplement via '
+          'SHOREBIRD_RELEASE_SUPPLEMENT_DIR', () async {
+        await runWithOverrides(
+          () => builder.buildAar(
+            buildNumber: buildNumber,
+            releaseSupplementDir: 'release_supplement',
+          ),
+        );
+
+        verify(
+          () => shorebirdProcess.stream(
+            'flutter',
+            any(),
+            environment: {
+              'SHOREBIRD_RELEASE_SUPPLEMENT_DIR': 'release_supplement',
+            },
+            runInShell: false,
+            onStart: any(named: 'onStart'),
+          ),
+        ).called(1);
+      });
+
+      test('bakes releaseVersion via SHOREBIRD_RELEASE_VERSION', () async {
+        await runWithOverrides(
+          () => builder.buildAar(
+            buildNumber: buildNumber,
+            releaseVersion: 'module-2',
+          ),
+        );
+
+        verify(
+          () => shorebirdProcess.stream(
+            'flutter',
+            any(),
+            environment: {'SHOREBIRD_RELEASE_VERSION': 'module-2'},
+            runInShell: false,
+            onStart: any(named: 'onStart'),
+          ),
+        ).called(1);
+      });
+
+      test('bakes appId via SHOREBIRD_APP_ID', () async {
+        await runWithOverrides(
+          () => builder.buildAar(
+            buildNumber: buildNumber,
+            appId: 'internal-app-id',
+          ),
+        );
+
+        verify(
+          () => shorebirdProcess.stream(
+            'flutter',
+            any(),
+            environment: {'SHOREBIRD_APP_ID': 'internal-app-id'},
+            runInShell: false,
+            onStart: any(named: 'onStart'),
+          ),
+        ).called(1);
+      });
+
       group('when base64PublicKey is not null', () {
         const base64PublicKey = 'base64PublicKey';
 
@@ -1153,7 +1231,7 @@ Either run `flutter pub get` manually, or follow the steps in ${cannotRunInVSCod
             ).thenAnswer((_) async => ExitCode.success.code);
           });
 
-          verifyCorrectFlutterPubGet(
+          verifyNoSystemFlutterPubGet(
             () async => runWithOverrides(
               () => builder.buildAar(buildNumber: buildNumber),
             ),
@@ -1171,7 +1249,7 @@ Either run `flutter pub get` manually, or follow the steps in ${cannotRunInVSCod
               ).thenAnswer((_) async => ExitCode.software.code);
             });
 
-            verifyCorrectFlutterPubGet(
+            verifyNoSystemFlutterPubGet(
               () async => expectLater(
                 () async => runWithOverrides(
                   () => builder.buildAar(buildNumber: buildNumber),
@@ -1387,20 +1465,10 @@ Reason: Exited with code 70.'''),
             onStart: any(named: 'onStart'),
           ),
         ).thenAnswer((_) async {
-          appDill =
-              File(
-                  p.join(
-                    projectRoot.path,
-                    '.dart_tool',
-                    'flutter_build',
-                    'h',
-                    'app.dill',
-                  ),
-                )
-                ..createSync(recursive: true)
-                ..setLastModifiedSync(
-                  DateTime.now().add(const Duration(seconds: 10)),
-                );
+          appDill = writeAppleKernel(
+            hash: 'h',
+            aotTargetName: 'compile_macos_framework',
+          );
 
           return ExitCode.success.code;
         });
@@ -1451,7 +1519,9 @@ Reason: Exited with code 70.'''),
         late File packageConfig;
         late File buildRunnerCache;
         late File versionFile;
-        late File buildCache;
+        late List<File> platformStamps;
+        late File platformKernel;
+        late List<File> otherBuildFiles;
         setUp(() {
           File dartToolFile(List<String> parts) => File(
             p.joinAll([projectRoot.path, '.dart_tool', ...parts]),
@@ -1463,12 +1533,49 @@ Reason: Exited with code 70.'''),
             'build.dart',
           ]);
           versionFile = dartToolFile(['version']);
-          buildCache = dartToolFile(['flutter_build', 'a.stamp']);
+          platformStamps = [
+            dartToolFile([
+              'flutter_build',
+              'old',
+              'release_unpack_macos.stamp',
+            ]),
+            dartToolFile([
+              'flutter_build',
+              'old',
+              'kernel_snapshot_program.stamp',
+            ]),
+          ];
+          platformKernel = dartToolFile(['flutter_build', 'old', 'app.dill']);
+          otherBuildFiles = [
+            dartToolFile([
+              'flutter_build',
+              'android',
+              'android_aot_release_android-arm64.stamp',
+            ]),
+            dartToolFile([
+              'flutter_build',
+              'android',
+              'kernel_snapshot_program.stamp',
+            ]),
+            dartToolFile(['flutter_build', 'android', 'app.dill']),
+            dartToolFile(['flutter_build', 'ios', 'release_unpack_ios.stamp']),
+            dartToolFile(['flutter_build', 'ios', 'app.dill']),
+          ];
         });
 
-        test('deletes the flutter_build cache before building', () async {
+        test("deletes the stamps of this platform's builds", () async {
           await runWithOverrides(builder.buildMacos);
-          expect(buildCache.existsSync(), isFalse);
+          for (final stamp in platformStamps) {
+            expect(stamp.existsSync(), isFalse, reason: stamp.path);
+          }
+          expect(platformKernel.existsSync(), isTrue);
+        });
+
+        test("keeps other platforms' builds", () async {
+          await runWithOverrides(builder.buildMacos);
+          for (final file in otherBuildFiles) {
+            expect(file.existsSync(), isTrue, reason: file.path);
+          }
         });
 
         test('deletes .dart_tool/version so pub get re-runs', () async {
@@ -1480,6 +1587,59 @@ Reason: Exited with code 70.'''),
           await runWithOverrides(builder.buildMacos);
           expect(packageConfig.existsSync(), isTrue);
           expect(buildRunnerCache.existsSync(), isTrue);
+        });
+      });
+
+      group('when Flutter copies the kernel it compiled', () {
+        File kernelCopy() => File(
+          p.join(
+            projectRoot.path,
+            'build',
+            'macos',
+            'shorebird_kernel',
+            'app.dill',
+          ),
+        );
+
+        test('uses the copy, not a flutter_build app.dill', () async {
+          when(
+            () => shorebirdProcess.stream(
+              any(),
+              any(),
+              environment: any(named: 'environment'),
+              runInShell: any(named: 'runInShell'),
+              onStart: any(named: 'onStart'),
+            ),
+          ).thenAnswer((_) async {
+            writeAppleKernel(
+              hash: 'h',
+              aotTargetName: 'compile_macos_framework',
+            );
+            kernelCopy().createSync(recursive: true);
+            return ExitCode.success.code;
+          });
+
+          final result = await runWithOverrides(builder.buildMacos);
+
+          expect(result.kernelFile.path, equals(kernelCopy().path));
+        });
+
+        test('ignores a copy left by a previous build', () async {
+          kernelCopy().createSync(recursive: true);
+
+          final result = await runWithOverrides(builder.buildMacos);
+
+          expect(kernelCopy().existsSync(), isFalse);
+          expect(
+            result.kernelFile.path,
+            p.join(
+              projectRoot.path,
+              '.dart_tool',
+              'flutter_build',
+              'h',
+              'app.dill',
+            ),
+          );
         });
       });
 
@@ -1498,6 +1658,25 @@ Reason: Exited with code 70.'''),
           ).called(1);
           expect(result.kernelFile.path, equals(appDill.path));
         });
+      });
+
+      test('passes the release supplement via '
+          'SHOREBIRD_RELEASE_SUPPLEMENT_DIR', () async {
+        await runWithOverrides(
+          () => builder.buildMacos(releaseSupplementDir: 'release_supplement'),
+        );
+
+        verify(
+          () => shorebirdProcess.stream(
+            'flutter',
+            ['build', 'macos', '--release'],
+            environment: {
+              'SHOREBIRD_RELEASE_SUPPLEMENT_DIR': 'release_supplement',
+            },
+            runInShell: false,
+            onStart: any(named: 'onStart'),
+          ),
+        ).called(1);
       });
 
       group('when base64PublicKey is not null', () {
@@ -1523,7 +1702,6 @@ Reason: Exited with code 70.'''),
       test('forwards extra arguments to flutter build', () async {
         await runWithOverrides(
           () => builder.buildMacos(
-            codesign: false,
             flavor: 'flavor',
             target: 'target.dart',
             args: ['--foo', 'bar'],
@@ -1539,7 +1717,6 @@ Reason: Exited with code 70.'''),
               '--release',
               '--flavor=flavor',
               '--target=target.dart',
-              '--no-codesign',
               '--foo',
               'bar',
             ],
@@ -1564,7 +1741,7 @@ Reason: Exited with code 70.'''),
 
           test('throws ArtifactBuildException', () {
             expect(
-              () => runWithOverrides(() => builder.buildMacos(codesign: false)),
+              () => runWithOverrides(() => builder.buildMacos()),
               throwsA(
                 isA<ArtifactBuildException>().having(
                   (e) => e.fixRecommendation,
@@ -1595,7 +1772,7 @@ Reason: Exited with code 70.'''),
 
         test('throws ArtifactBuildException', () {
           expect(
-            () => runWithOverrides(() => builder.buildMacos(codesign: false)),
+            () => runWithOverrides(() => builder.buildMacos()),
             throwsA(
               isA<ArtifactBuildException>()
                   .having(
@@ -1615,9 +1792,8 @@ Reason: Exited with code 70.'''),
 
       group('after a build', () {
         group('when the build is successful', () {
-          verifyCorrectFlutterPubGet(
-            () async =>
-                runWithOverrides(() => builder.buildMacos(codesign: false)),
+          verifyNoSystemFlutterPubGet(
+            () async => runWithOverrides(() => builder.buildMacos()),
           );
 
           group('when the build fails', () {
@@ -1632,10 +1808,9 @@ Reason: Exited with code 70.'''),
               ).thenAnswer((_) async => ExitCode.software.code);
             });
 
-            verifyCorrectFlutterPubGet(
+            verifyNoSystemFlutterPubGet(
               () async => expectLater(
-                () async =>
-                    runWithOverrides(() => builder.buildMacos(codesign: false)),
+                () async => runWithOverrides(() => builder.buildMacos()),
                 throwsA(isA<ArtifactBuildException>()),
               ),
             );
@@ -1647,6 +1822,11 @@ Reason: Exited with code 70.'''),
     group('buildIpa', () {
       late File appDill;
       setUp(() {
+        // A Flutter that builds with aot_tools gen-snapshot, where the CLI
+        // adds no DD setting. 'iOS DD settings' covers older versions.
+        when(
+          () => shorebirdFlutter.resolveFlutterVersion(any()),
+        ).thenAnswer((_) async => aotToolsGenSnapshotConstraint.minVersion);
         when(
           () => shorebirdProcess.stream(
             any(),
@@ -1656,20 +1836,10 @@ Reason: Exited with code 70.'''),
             onStart: any(named: 'onStart'),
           ),
         ).thenAnswer((_) async {
-          appDill =
-              File(
-                  p.join(
-                    projectRoot.path,
-                    '.dart_tool',
-                    'flutter_build',
-                    'h',
-                    'app.dill',
-                  ),
-                )
-                ..createSync(recursive: true)
-                ..setLastModifiedSync(
-                  DateTime.now().add(const Duration(seconds: 10)),
-                );
+          appDill = writeAppleKernel(
+            hash: 'h',
+            aotTargetName: 'aot_assembly_release',
+          );
 
           return ExitCode.success.code;
         });
@@ -1679,7 +1849,9 @@ Reason: Exited with code 70.'''),
         late File packageConfig;
         late File buildRunnerCache;
         late File versionFile;
-        late File buildCache;
+        late List<File> platformStamps;
+        late File platformKernel;
+        late List<File> otherBuildFiles;
         setUp(() {
           File dartToolFile(List<String> parts) => File(
             p.joinAll([projectRoot.path, '.dart_tool', ...parts]),
@@ -1691,12 +1863,49 @@ Reason: Exited with code 70.'''),
             'build.dart',
           ]);
           versionFile = dartToolFile(['version']);
-          buildCache = dartToolFile(['flutter_build', 'a.stamp']);
+          platformStamps = [
+            dartToolFile(['flutter_build', 'old', 'release_unpack_ios.stamp']),
+            dartToolFile([
+              'flutter_build',
+              'old',
+              'kernel_snapshot_program.stamp',
+            ]),
+          ];
+          platformKernel = dartToolFile(['flutter_build', 'old', 'app.dill']);
+          otherBuildFiles = [
+            dartToolFile([
+              'flutter_build',
+              'android',
+              'android_aot_release_android-arm64.stamp',
+            ]),
+            dartToolFile([
+              'flutter_build',
+              'android',
+              'kernel_snapshot_program.stamp',
+            ]),
+            dartToolFile(['flutter_build', 'android', 'app.dill']),
+            dartToolFile([
+              'flutter_build',
+              'macos',
+              'release_unpack_macos.stamp',
+            ]),
+            dartToolFile(['flutter_build', 'macos', 'app.dill']),
+          ];
         });
 
-        test('deletes the flutter_build cache before building', () async {
+        test("deletes the stamps of this platform's builds", () async {
           await runWithOverrides(builder.buildIpa);
-          expect(buildCache.existsSync(), isFalse);
+          for (final stamp in platformStamps) {
+            expect(stamp.existsSync(), isFalse, reason: stamp.path);
+          }
+          expect(platformKernel.existsSync(), isTrue);
+        });
+
+        test("keeps other platforms' builds", () async {
+          await runWithOverrides(builder.buildIpa);
+          for (final file in otherBuildFiles) {
+            expect(file.existsSync(), isTrue, reason: file.path);
+          }
         });
 
         test('deletes .dart_tool/version so pub get re-runs', () async {
@@ -1741,6 +1950,190 @@ Reason: Exited with code 70.'''),
         });
       });
 
+      group('when Flutter copies the kernel it compiled', () {
+        File kernelCopy() => File(
+          p.join(
+            projectRoot.path,
+            'build',
+            'ios',
+            'shorebird_kernel',
+            'app.dill',
+          ),
+        );
+
+        test('uses the copy, not a flutter_build app.dill', () async {
+          when(
+            () => shorebirdProcess.stream(
+              any(),
+              any(),
+              environment: any(named: 'environment'),
+              runInShell: any(named: 'runInShell'),
+              onStart: any(named: 'onStart'),
+            ),
+          ).thenAnswer((_) async {
+            writeAppleKernel(hash: 'h', aotTargetName: 'aot_assembly_release');
+            kernelCopy().createSync(recursive: true);
+            return ExitCode.success.code;
+          });
+
+          final result = await runWithOverrides(builder.buildIpa);
+
+          expect(result.kernelFile.path, equals(kernelCopy().path));
+        });
+
+        test('ignores a copy left by a previous build', () async {
+          kernelCopy().createSync(recursive: true);
+
+          final result = await runWithOverrides(builder.buildIpa);
+
+          expect(kernelCopy().existsSync(), isFalse);
+          expect(
+            result.kernelFile.path,
+            p.join(
+              projectRoot.path,
+              '.dart_tool',
+              'flutter_build',
+              'h',
+              'app.dill',
+            ),
+          );
+        });
+      });
+
+      group('when another build runs at the same time', () {
+        test(
+          "ignores the kernel another platform's build wrote first",
+          () async {
+            late File iosKernel;
+            when(
+              () => shorebirdProcess.stream(
+                any(),
+                any(),
+                environment: any(named: 'environment'),
+                runInShell: any(named: 'runInShell'),
+                onStart: any(named: 'onStart'),
+              ),
+            ).thenAnswer((_) async {
+              writeOtherKernel(
+                hash: 'android',
+                stampNames: [
+                  'kernel_snapshot_program',
+                  'android_aot_release_android-arm64',
+                ],
+              );
+              iosKernel = writeAppleKernel(
+                hash: 'ios',
+                aotTargetName: 'aot_assembly_release',
+              );
+              return ExitCode.success.code;
+            });
+
+            final result = await runWithOverrides(builder.buildIpa);
+
+            expect(result.kernelFile.path, equals(iosKernel.path));
+          },
+        );
+
+        test('throws when another iOS build compiled a kernel', () async {
+          when(
+            () => shorebirdProcess.stream(
+              any(),
+              any(),
+              environment: any(named: 'environment'),
+              runInShell: any(named: 'runInShell'),
+              onStart: any(named: 'onStart'),
+            ),
+          ).thenAnswer((_) async {
+            writeAppleKernel(hash: 'a', aotTargetName: 'aot_assembly_release');
+            writeAppleKernel(hash: 'b', aotTargetName: 'aot_assembly_release');
+            return ExitCode.success.code;
+          });
+
+          await expectLater(
+            () => runWithOverrides(builder.buildIpa),
+            throwsA(
+              isA<ArtifactBuildException>()
+                  .having(
+                    (e) => e.message,
+                    'message',
+                    allOf(
+                      startsWith(
+                        'Found kernels from more than one IPA build in ',
+                      ),
+                      contains('a, b'),
+                    ),
+                  )
+                  .having(
+                    (e) => e.fixRecommendation,
+                    'fixRecommendation',
+                    'Another build for this platform ran in this project at '
+                        'the same time. Wait for it to finish, then run this '
+                        'command again.',
+                  ),
+            ),
+          );
+        });
+      });
+
+      group('when no AOT target ran during the build', () {
+        test('ignores a kernel from an earlier build', () async {
+          writeAppleKernel(
+            hash: 'h',
+            aotTargetName: 'aot_assembly_release',
+            after: const Duration(seconds: -10),
+          );
+          when(
+            () => shorebirdProcess.stream(
+              any(),
+              any(),
+              environment: any(named: 'environment'),
+              runInShell: any(named: 'runInShell'),
+              onStart: any(named: 'onStart'),
+            ),
+          ).thenAnswer((_) async => ExitCode.success.code);
+
+          await expectLater(
+            () => runWithOverrides(builder.buildIpa),
+            throwsA(
+              isA<ArtifactBuildException>().having(
+                (e) => e.message,
+                'message',
+                'Unable to find app.dill file.',
+              ),
+            ),
+          );
+        });
+      });
+
+      test('throws when the AOT target left no app.dill', () async {
+        when(
+          () => shorebirdProcess.stream(
+            any(),
+            any(),
+            environment: any(named: 'environment'),
+            runInShell: any(named: 'runInShell'),
+            onStart: any(named: 'onStart'),
+          ),
+        ).thenAnswer((_) async {
+          writeAppleKernel(
+            hash: 'h',
+            aotTargetName: 'aot_assembly_release',
+          ).deleteSync();
+          return ExitCode.success.code;
+        });
+
+        await expectLater(
+          () => runWithOverrides(builder.buildIpa),
+          throwsA(
+            isA<ArtifactBuildException>().having(
+              (e) => e.message,
+              'message',
+              'Unable to find app.dill file.',
+            ),
+          ),
+        );
+      });
+
       group('with default arguments', () {
         test('invokes flutter build with an export options plist', () async {
           final result = await runWithOverrides(builder.buildIpa);
@@ -1756,6 +2149,25 @@ Reason: Exited with code 70.'''),
           ).called(1);
           expect(result.kernelFile.path, equals(appDill.path));
         });
+      });
+
+      test('passes the release supplement via '
+          'SHOREBIRD_RELEASE_SUPPLEMENT_DIR', () async {
+        await runWithOverrides(
+          () => builder.buildIpa(releaseSupplementDir: 'release_supplement'),
+        );
+
+        verify(
+          () => shorebirdProcess.stream(
+            'flutter',
+            ['build', 'ipa', '--release'],
+            environment: {
+              'SHOREBIRD_RELEASE_SUPPLEMENT_DIR': 'release_supplement',
+            },
+            runInShell: false,
+            onStart: any(named: 'onStart'),
+          ),
+        ).called(1);
       });
 
       group('when base64PublicKey is not null', () {
@@ -1917,7 +2329,7 @@ Reason: Exited with code 70.'''),
 
       group('after a build', () {
         group('when the build is successful', () {
-          verifyCorrectFlutterPubGet(
+          verifyNoSystemFlutterPubGet(
             () async =>
                 runWithOverrides(() => builder.buildIpa(codesign: false)),
           );
@@ -1934,7 +2346,7 @@ Reason: Exited with code 70.'''),
               ).thenAnswer((_) async => ExitCode.software.code);
             });
 
-            verifyCorrectFlutterPubGet(
+            verifyNoSystemFlutterPubGet(
               () async => expectLater(
                 () async =>
                     runWithOverrides(() => builder.buildIpa(codesign: false)),
@@ -1956,8 +2368,9 @@ Reason: Exited with code 70.'''),
       });
     });
 
-    group('buildIosFramework', () {
-      late File appDill;
+    group('iOS DD settings', () {
+      late List<String> buildArgs;
+      late Map<String, String>? buildEnv;
       setUp(() {
         when(
           () => shorebirdProcess.stream(
@@ -1967,21 +2380,138 @@ Reason: Exited with code 70.'''),
             runInShell: any(named: 'runInShell'),
             onStart: any(named: 'onStart'),
           ),
+        ).thenAnswer((invocation) async {
+          buildArgs = invocation.positionalArguments[1] as List<String>;
+          buildEnv =
+              invocation.namedArguments[#environment] as Map<String, String>?;
+          writeAppleKernel(hash: 'h', aotTargetName: 'aot_assembly_release');
+          return ExitCode.success.code;
+        });
+      });
+
+      void useFlutterVersion(Version? version) => when(
+        () => shorebirdFlutter.resolveFlutterVersion(any()),
+      ).thenAnswer((_) async => version);
+
+      final newFlutter = aotToolsGenSnapshotConstraint.minVersion;
+      final oldFlutter = Version(3, 47, 9);
+      const ddOption = '--extra-gen-snapshot-options=--dd_max_bytes';
+
+      group('on Flutter with aot_tools gen-snapshot', () {
+        setUp(() => useFlutterVersion(newFlutter));
+
+        test('passes no DD setting by default', () async {
+          await runWithOverrides(
+            () => builder.buildIpa(applyLegacyDdDefault: true),
+          );
+          expect(buildArgs.where((a) => a.contains('dd_max_bytes')), isEmpty);
+          expect(buildEnv?['SHOREBIRD_DD_MAX_BYTES'], isNull);
+        });
+
+        test('passes --dd-max-bytes as a gen_snapshot option', () async {
+          await runWithOverrides(() => builder.buildIpa(ddMaxBytes: 2048));
+          expect(buildArgs, contains('$ddOption=2048'));
+          expect(buildEnv?['SHOREBIRD_DD_MAX_BYTES'], isNull);
+        });
+
+        test('passes --dd-max-bytes=0 through to turn DD off', () async {
+          await runWithOverrides(() => builder.buildIpa(ddMaxBytes: 0));
+          expect(buildArgs, contains('$ddOption=0'));
+        });
+
+        test('passes --dd-max-bytes to ios-framework builds', () async {
+          await runWithOverrides(
+            () => builder.buildIosFramework(ddMaxBytes: 2048),
+          );
+          expect(buildArgs, contains('$ddOption=2048'));
+        });
+      });
+
+      group('on Flutter before aot_tools gen-snapshot', () {
+        setUp(() => useFlutterVersion(oldFlutter));
+
+        test('turns DD on with the default cap for releases', () async {
+          await runWithOverrides(
+            () => builder.buildIpa(applyLegacyDdDefault: true),
+          );
+          expect(buildEnv?['SHOREBIRD_DD_MAX_BYTES'], equals('10000'));
+          expect(buildArgs.where((a) => a.contains('dd_max_bytes')), isEmpty);
+        });
+
+        test('sets nothing for patch builds by default', () async {
+          await runWithOverrides(builder.buildIpa);
+          expect(buildEnv?['SHOREBIRD_DD_MAX_BYTES'], isNull);
+          expect(buildArgs.where((a) => a.contains('dd_max_bytes')), isEmpty);
+        });
+
+        test('sets --dd-max-bytes in the environment only', () async {
+          await runWithOverrides(() => builder.buildIpa(ddMaxBytes: 2048));
+          expect(buildEnv?['SHOREBIRD_DD_MAX_BYTES'], equals('2048'));
+          // gen_snapshot there rejects --dd_max_bytes as an unknown flag.
+          expect(buildArgs.where((a) => a.contains('dd_max_bytes')), isEmpty);
+        });
+
+        test('leaves DD off for --dd-max-bytes=0', () async {
+          await runWithOverrides(
+            () => builder.buildIpa(ddMaxBytes: 0, applyLegacyDdDefault: true),
+          );
+          expect(buildEnv?['SHOREBIRD_DD_MAX_BYTES'], isNull);
+          expect(buildArgs.where((a) => a.contains('dd_max_bytes')), isEmpty);
+        });
+
+        test('turns DD on for ios-framework releases', () async {
+          await runWithOverrides(
+            () => builder.buildIosFramework(applyLegacyDdDefault: true),
+          );
+          expect(buildEnv?['SHOREBIRD_DD_MAX_BYTES'], equals('10000'));
+        });
+      });
+
+      test(
+        'treats a 3.47.9 re-cut carrying aot_tools gen-snapshot as new',
+        () async {
+          useFlutterVersion(Version(3, 47, 9));
+          when(() => shorebirdEnv.flutterRevision).thenReturn(
+            aotToolsGenSnapshotConstraint.allowedRevisions.last,
+          );
+          await runWithOverrides(
+            () => builder.buildIpa(ddMaxBytes: 0, applyLegacyDdDefault: true),
+          );
+          expect(buildArgs, contains('$ddOption=0'));
+          expect(buildEnv?['SHOREBIRD_DD_MAX_BYTES'], isNull);
+        },
+      );
+
+      test('treats an unknown Flutter version as one before '
+          'aot_tools gen-snapshot', () async {
+        useFlutterVersion(null);
+        await runWithOverrides(() => builder.buildIpa(ddMaxBytes: 2048));
+        expect(buildEnv?['SHOREBIRD_DD_MAX_BYTES'], equals('2048'));
+        expect(buildArgs.where((a) => a.contains('dd_max_bytes')), isEmpty);
+      });
+    });
+
+    group('buildIosFramework', () {
+      late File appDill;
+      setUp(() {
+        // A Flutter that builds with aot_tools gen-snapshot, where the CLI
+        // adds no DD setting. 'iOS DD settings' covers older versions.
+        when(
+          () => shorebirdFlutter.resolveFlutterVersion(any()),
+        ).thenAnswer((_) async => aotToolsGenSnapshotConstraint.minVersion);
+        when(
+          () => shorebirdProcess.stream(
+            any(),
+            any(),
+            environment: any(named: 'environment'),
+            runInShell: any(named: 'runInShell'),
+            onStart: any(named: 'onStart'),
+          ),
         ).thenAnswer((_) async {
-          appDill =
-              File(
-                  p.join(
-                    projectRoot.path,
-                    '.dart_tool',
-                    'flutter_build',
-                    'h',
-                    'app.dill',
-                  ),
-                )
-                ..createSync(recursive: true)
-                ..setLastModifiedSync(
-                  DateTime.now().add(const Duration(seconds: 10)),
-                );
+          appDill = writeAppleKernel(
+            hash: 'h',
+            aotTargetName: 'aot_assembly_release',
+          );
 
           return ExitCode.success.code;
         });
@@ -2033,7 +2563,9 @@ Reason: Exited with code 70.'''),
         late File packageConfig;
         late File buildRunnerCache;
         late File versionFile;
-        late File buildCache;
+        late List<File> platformStamps;
+        late File platformKernel;
+        late List<File> otherBuildFiles;
         setUp(() {
           File dartToolFile(List<String> parts) => File(
             p.joinAll([projectRoot.path, '.dart_tool', ...parts]),
@@ -2045,12 +2577,49 @@ Reason: Exited with code 70.'''),
             'build.dart',
           ]);
           versionFile = dartToolFile(['version']);
-          buildCache = dartToolFile(['flutter_build', 'a.stamp']);
+          platformStamps = [
+            dartToolFile(['flutter_build', 'old', 'release_unpack_ios.stamp']),
+            dartToolFile([
+              'flutter_build',
+              'old',
+              'kernel_snapshot_program.stamp',
+            ]),
+          ];
+          platformKernel = dartToolFile(['flutter_build', 'old', 'app.dill']);
+          otherBuildFiles = [
+            dartToolFile([
+              'flutter_build',
+              'android',
+              'android_aot_release_android-arm64.stamp',
+            ]),
+            dartToolFile([
+              'flutter_build',
+              'android',
+              'kernel_snapshot_program.stamp',
+            ]),
+            dartToolFile(['flutter_build', 'android', 'app.dill']),
+            dartToolFile([
+              'flutter_build',
+              'macos',
+              'release_unpack_macos.stamp',
+            ]),
+            dartToolFile(['flutter_build', 'macos', 'app.dill']),
+          ];
         });
 
-        test('deletes the flutter_build cache before building', () async {
+        test("deletes the stamps of this platform's builds", () async {
           await runWithOverrides(builder.buildIosFramework);
-          expect(buildCache.existsSync(), isFalse);
+          for (final stamp in platformStamps) {
+            expect(stamp.existsSync(), isFalse, reason: stamp.path);
+          }
+          expect(platformKernel.existsSync(), isTrue);
+        });
+
+        test("keeps other platforms' builds", () async {
+          await runWithOverrides(builder.buildIosFramework);
+          for (final file in otherBuildFiles) {
+            expect(file.existsSync(), isTrue, reason: file.path);
+          }
         });
 
         test('deletes .dart_tool/version so pub get re-runs', () async {
@@ -2134,53 +2703,86 @@ FLUTTER_APPLICATION_PATH=${projectRoot.path}
         expect(result.kernelFile.path, equals(appDill.path));
       });
 
-      test('uses the first app.dill the build produced', () async {
-        late File firstAppDill;
-        late File secondAppDill;
-        when(
-          () => shorebirdProcess.stream(
-            any(),
-            any(),
-            environment: any(named: 'environment'),
-            runInShell: any(named: 'runInShell'),
-            onStart: any(named: 'onStart'),
+      group('when Flutter copies the kernel it compiled', () {
+        File kernelCopy() => File(
+          p.join(
+            projectRoot.path,
+            'build',
+            'ios',
+            'shorebird_kernel',
+            'app.dill',
           ),
-        ).thenAnswer((_) async {
-          final now = DateTime.now();
-          // The earlier file sorts second by name, so the test can't pass on
-          // directory listing order alone.
-          secondAppDill =
-              File(
-                  p.join(
-                    projectRoot.path,
-                    '.dart_tool',
-                    'flutter_build',
-                    'a',
-                    'app.dill',
-                  ),
-                )
-                ..createSync(recursive: true)
-                ..setLastModifiedSync(now.add(const Duration(seconds: 20)));
-          firstAppDill =
-              File(
-                  p.join(
-                    projectRoot.path,
-                    '.dart_tool',
-                    'flutter_build',
-                    'b',
-                    'app.dill',
-                  ),
-                )
-                ..createSync(recursive: true)
-                ..setLastModifiedSync(now.add(const Duration(seconds: 10)));
-          return ExitCode.success.code;
+        );
+
+        test('uses the copy, not a flutter_build app.dill', () async {
+          when(
+            () => shorebirdProcess.stream(
+              any(),
+              any(),
+              environment: any(named: 'environment'),
+              runInShell: any(named: 'runInShell'),
+              onStart: any(named: 'onStart'),
+            ),
+          ).thenAnswer((_) async {
+            writeAppleKernel(hash: 'h', aotTargetName: 'aot_assembly_release');
+            kernelCopy().createSync(recursive: true);
+            return ExitCode.success.code;
+          });
+
+          final result = await runWithOverrides(builder.buildIosFramework);
+
+          expect(result.kernelFile.path, equals(kernelCopy().path));
         });
 
-        final result = await runWithOverrides(builder.buildIosFramework);
+        test('ignores a copy left by a previous build', () async {
+          kernelCopy().createSync(recursive: true);
 
-        expect(result.kernelFile.path, equals(firstAppDill.path));
-        expect(result.kernelFile.path, isNot(equals(secondAppDill.path)));
+          final result = await runWithOverrides(builder.buildIosFramework);
+
+          expect(kernelCopy().existsSync(), isFalse);
+          expect(
+            result.kernelFile.path,
+            p.join(
+              projectRoot.path,
+              '.dart_tool',
+              'flutter_build',
+              'h',
+              'app.dill',
+            ),
+          );
+        });
       });
+
+      test(
+        'uses the release kernel, not the debug simulator kernel',
+        () async {
+          late File releaseKernel;
+          when(
+            () => shorebirdProcess.stream(
+              any(),
+              any(),
+              environment: any(named: 'environment'),
+              runInShell: any(named: 'runInShell'),
+              onStart: any(named: 'onStart'),
+            ),
+          ).thenAnswer((_) async {
+            releaseKernel = writeAppleKernel(
+              hash: 'release',
+              aotTargetName: 'aot_assembly_release',
+              after: const Duration(seconds: 20),
+            );
+            writeOtherKernel(
+              hash: 'debug',
+              stampNames: ['debug_unpack_ios', 'debug_universal_framework'],
+            );
+            return ExitCode.success.code;
+          });
+
+          final result = await runWithOverrides(builder.buildIosFramework);
+
+          expect(result.kernelFile.path, equals(releaseKernel.path));
+        },
+      );
 
       test('forward arguments to flutter build', () async {
         await runWithOverrides(
@@ -2225,6 +2827,43 @@ FLUTTER_APPLICATION_PATH=${projectRoot.path}
         ).called(1);
       });
 
+      test('bakes appId via SHOREBIRD_APP_ID', () async {
+        await runWithOverrides(
+          () => builder.buildIosFramework(appId: 'internal-app-id'),
+        );
+
+        verify(
+          () => shorebirdProcess.stream(
+            'flutter',
+            ['build', 'ios-framework', '--no-debug', '--no-profile'],
+            environment: {'SHOREBIRD_APP_ID': 'internal-app-id'},
+            runInShell: false,
+            onStart: any(named: 'onStart'),
+          ),
+        ).called(1);
+      });
+
+      test('passes the release supplement via '
+          'SHOREBIRD_RELEASE_SUPPLEMENT_DIR', () async {
+        await runWithOverrides(
+          () => builder.buildIosFramework(
+            releaseSupplementDir: 'release_supplement',
+          ),
+        );
+
+        verify(
+          () => shorebirdProcess.stream(
+            'flutter',
+            ['build', 'ios-framework', '--no-debug', '--no-profile'],
+            environment: {
+              'SHOREBIRD_RELEASE_SUPPLEMENT_DIR': 'release_supplement',
+            },
+            runInShell: false,
+            onStart: any(named: 'onStart'),
+          ),
+        ).called(1);
+      });
+
       group('when base64PublicKey is not null', () {
         const base64PublicKey = 'base64PublicKey';
 
@@ -2247,7 +2886,7 @@ FLUTTER_APPLICATION_PATH=${projectRoot.path}
 
       group('after a build', () {
         group('when the build is successful', () {
-          verifyCorrectFlutterPubGet(
+          verifyNoSystemFlutterPubGet(
             () => runWithOverrides(builder.buildIosFramework),
           );
 
@@ -2295,7 +2934,7 @@ FLUTTER_APPLICATION_PATH=${projectRoot.path}
               ).thenAnswer((_) async => ExitCode.software.code);
             });
 
-            verifyCorrectFlutterPubGet(
+            verifyNoSystemFlutterPubGet(
               () => expectLater(
                 () => runWithOverrides(builder.buildIosFramework),
                 throwsA(
@@ -2316,12 +2955,29 @@ FLUTTER_APPLICATION_PATH=${projectRoot.path}
       });
 
       group('buildElfAotSnapshot', () {
+        ShorebirdProcessResult genSnapshotResult({
+          int exitCode = 0,
+          String stdout = '',
+          String stderr = '',
+        }) => ShorebirdProcessResult(
+          exitCode: exitCode,
+          stdout: stdout,
+          stderr: stderr,
+        );
+
         setUp(() {
           when(
             () => shorebirdArtifacts.getArtifactPath(
               artifact: ShorebirdArtifact.genSnapshotIos,
             ),
           ).thenReturn('gen_snapshot');
+          when(
+            () => shorebirdProcess.run(
+              'gen_snapshot',
+              any(),
+              runInShell: false,
+            ),
+          ).thenAnswer((_) async => genSnapshotResult());
         });
 
         test('passes additional args to gen_snapshot', () async {
@@ -2335,7 +2991,7 @@ FLUTTER_APPLICATION_PATH=${projectRoot.path}
           );
 
           verify(
-            () => shorebirdProcess.stream(
+            () => shorebirdProcess.run(
               'gen_snapshot',
               [
                 '--deterministic',
@@ -2346,25 +3002,65 @@ FLUTTER_APPLICATION_PATH=${projectRoot.path}
                 '/app/dill/path',
               ],
               runInShell: false,
-              onStart: any(named: 'onStart'),
             ),
           ).called(1);
+        });
+
+        test('shows gen_snapshot output except the warnings Flutter '
+            'hides', () async {
+          when(
+            () => shorebirdProcess.run(
+              'gen_snapshot',
+              any(),
+              runInShell: false,
+            ),
+          ).thenAnswer(
+            (_) async => genSnapshotResult(
+              stdout: 'some output\n',
+              stderr:
+                  'Warning: Generating ELF library without DWARF debugging '
+                  'information.\n'
+                  'Warning: This VM has been configured to obfuscate symbol '
+                  'information which violates the Dart standard.\n'
+                  '         See dartbug.com/30524 for more information.\n'
+                  'something else\n',
+            ),
+          );
+
+          await runWithOverrides(
+            () => builder.buildElfAotSnapshot(
+              appDillPath: '/app/dill/path',
+              outFilePath: '/path/to/out',
+              genSnapshotArtifact: ShorebirdArtifact.genSnapshotIos,
+            ),
+          );
+
+          verify(() => logger.info('some output')).called(1);
+          verify(() => logger.err('something else')).called(1);
+          verifyNever(
+            () => logger.err(any(that: contains('Warning:'))),
+          );
+          verifyNever(() => logger.err(any(that: contains('dartbug'))));
         });
 
         group('when build fails', () {
           setUp(() {
             when(
-              () => shorebirdProcess.stream(
+              () => shorebirdProcess.run(
+                'gen_snapshot',
                 any(),
-                any(),
-                runInShell: any(named: 'runInShell'),
-                onStart: any(named: 'onStart'),
+                runInShell: false,
               ),
-            ).thenAnswer((_) async => ExitCode.software.code);
+            ).thenAnswer(
+              (_) async => genSnapshotResult(
+                exitCode: ExitCode.software.code,
+                stderr: 'gen_snapshot failed\n',
+              ),
+            );
           });
 
-          test('throws ArtifactBuildException', () {
-            expect(
+          test('shows the error and throws ArtifactBuildException', () async {
+            await expectLater(
               () => runWithOverrides(
                 () => builder.buildElfAotSnapshot(
                   appDillPath: 'asdf',
@@ -2374,6 +3070,7 @@ FLUTTER_APPLICATION_PATH=${projectRoot.path}
               ),
               throwsA(isA<ArtifactBuildException>()),
             );
+            verify(() => logger.err('gen_snapshot failed')).called(1);
           });
         });
 
@@ -2606,6 +3303,58 @@ Reason: Exited with code 70.'''),
           await builder.prepareBuildTrace(platform: 'android');
           expect(buildTraceSession.traceFile, isNotNull);
         });
+      });
+
+      test('deletes traces a previous run left behind', () async {
+        when(
+          () => shorebirdFlutter.resolveFlutterVersion(any()),
+        ).thenAnswer((_) async => buildTraceSupportConstraint.minVersion);
+        final buildDir = p.join(projectRoot.path, 'build');
+        File createFile(List<String> parts) =>
+            File(p.join(buildDir, p.joinAll(parts)))
+              ..createSync(recursive: true)
+              ..writeAsStringSync('[]');
+        final stale = [
+          createFile(['shorebird', 'debug', 'build-trace-android.json']),
+          createFile([
+            'shorebird',
+            'debug',
+            'build-trace-android-summary.json',
+          ]),
+          createFile([
+            'intermediates',
+            'shorebird',
+            'shorebird_assemble_trace_bundleRelease.json',
+          ]),
+          createFile([
+            'intermediates',
+            'shorebird',
+            'shorebird_assemble_trace_bundleFooRelease.json',
+          ]),
+          createFile(['ios', 'shorebird_assemble_trace.json']),
+          createFile(['macos', 'shorebird_assemble_trace.json']),
+        ];
+        final kept = [
+          createFile(['shorebird', 'debug', 'build-trace-ios.json']),
+          createFile([
+            'intermediates',
+            'shorebird',
+            'shorebird_gradle_task_trace_bundleRelease.json',
+          ]),
+          createFile(['app', 'outputs', 'app-release.aab']),
+        ];
+
+        await runWithOverrides(() async {
+          await builder.prepareBuildTrace(platform: 'android');
+          expect(buildTraceSession.traceFile!.parent.existsSync(), isTrue);
+        });
+
+        for (final file in stale) {
+          expect(file.existsSync(), isFalse, reason: file.path);
+        }
+        for (final file in kept) {
+          expect(file.existsSync(), isTrue, reason: file.path);
+        }
       });
 
       test(

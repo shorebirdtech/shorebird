@@ -12,18 +12,21 @@ const flutterVersionUrl = '$docsUrl/getting-started/flutter-version';
 const supportedFlutterVersionsUrl =
     '$flutterVersionUrl#supported-flutter-versions';
 
+/// Link to the service accounts page, where CI gets its credentials.
+const serviceAccountsUrl = '$docsUrl/account/service-accounts/';
+
 /// Link to the troubleshooting page on the Shorebird documentation.
 const troubleshootingUrl = '$docsUrl/code-push/troubleshooting';
+
+/// Link to the performance page section which explains what the link
+/// percentage is and why a low one makes a patch run slower.
+const linkPercentageUrl =
+    '$docsUrl/code-push/performance/#link-percentage-and-slow-patches';
 
 /// Link to the troubleshooting section which covers the
 /// Unsupported class file major version
 const unsupportedClassFileVersionUrl =
     '$troubleshootingUrl#unsupported-class-file-major-version-65';
-
-/// Link to the troubleshooting section which covers the
-/// not being able to run the app in VS Code after installing Shorebird.
-const cannotRunInVSCodeUrl =
-    '''$troubleshootingUrl#cant-run-my-app-in-vs-code''';
 
 /// Link to the troubleshooting section which provides more information about
 /// what causes the asset changes warning and what to do about it.

@@ -84,6 +84,14 @@ void main() {
         () => shorebirdFlutter.getVersionString(),
       ).thenAnswer((_) async => flutterVersion);
       when(() => shorebirdFlutter.pruneUnusedRevisions()).thenReturn([]);
+      when(
+        () => shorebirdFlutter.isInstalled(revision: any(named: 'revision')),
+      ).thenReturn(true);
+      when(
+        () => shorebirdFlutter.installRevision(
+          revision: any(named: 'revision'),
+        ),
+      ).thenAnswer((_) async {});
       when(() => cache.pruneUnusedArtifacts()).thenReturn([]);
       when(() => cache.pruneUnusedPreviews()).thenReturn([]);
       when(() => cache.pruneUnusedReleaseArtifacts()).thenReturn([]);
@@ -182,20 +190,22 @@ void main() {
         final stdoutLines = <String>[];
         final stderrLines = <String>[];
         final realStderr = stderr;
-        // A real logger, so a notice printed outside runWithStdoutOnStderr
-        // would show up on the captured stdout and fail the test.
-        logger = ShorebirdLogger();
-
         await helpers.captureStdout(
-          () => IOOverrides.runZoned(
-            () => runWithOverrides(
-              () => commandRunner.run(['reserves-stdout']),
-            ),
-            stderr: () => helpers.CapturingStdout(
-              baseStdOut: realStderr,
-              captured: stderrLines,
-            ),
-          ),
+          () {
+            // A real logger, made where stdout is captured (it keeps the
+            // stdout it was made with), so a notice printed outside
+            // runWithStdoutOnStderr shows up there and fails the test.
+            logger = ShorebirdLogger();
+            return IOOverrides.runZoned(
+              () => runWithOverrides(
+                () => commandRunner.run(['reserves-stdout']),
+              ),
+              stderr: () => helpers.CapturingStdout(
+                baseStdOut: realStderr,
+                captured: stderrLines,
+              ),
+            );
+          },
           captured: stdoutLines,
         );
 
@@ -203,6 +213,127 @@ void main() {
         expect(
           stderrLines,
           contains('::warning title=Shorebird::Patches are paused.'),
+        );
+      });
+    });
+
+    group('installing the pinned Flutter', () {
+      group('when it is not installed', () {
+        setUp(() {
+          when(
+            () => shorebirdFlutter.isInstalled(revision: flutterRevision),
+          ).thenReturn(false);
+        });
+
+        test('installs it before a command that uses it', () async {
+          commandRunner.addCommand(_TestCommand(ExitCode.success));
+
+          await runWithOverrides(() => commandRunner.run(['test']));
+
+          verify(
+            () => shorebirdFlutter.installRevision(revision: flutterRevision),
+          ).called(1);
+        });
+
+        test('does not install it when only asked for help', () async {
+          commandRunner.addCommand(_TestCommand(ExitCode.success));
+
+          await runWithOverrides(() => commandRunner.run(['test', '--help']));
+
+          verifyNever(
+            () => shorebirdFlutter.installRevision(
+              revision: any(named: 'revision'),
+            ),
+          );
+        });
+
+        test(
+          'does not install it for a command group without a default',
+          () async {
+            commandRunner.addCommand(
+              _GroupCommand(),
+            );
+
+            await runWithOverrides(() => commandRunner.run(['group']));
+
+            verifyNever(
+              () => shorebirdFlutter.installRevision(
+                revision: any(named: 'revision'),
+              ),
+            );
+          },
+        );
+
+        test('does not install it for a command that uses none', () async {
+          commandRunner.addCommand(_NoPinnedFlutterCommand());
+
+          final result = await runWithOverrides(
+            () => commandRunner.run(['no-pinned-flutter']),
+          );
+
+          expect(result, equals(ExitCode.success.code));
+          verifyNever(
+            () => shorebirdFlutter.installRevision(
+              revision: any(named: 'revision'),
+            ),
+          );
+        });
+
+        test('writes what the install prints to stderr when the command '
+            'reserves stdout', () async {
+          when(
+            () => shorebirdFlutter.installRevision(revision: flutterRevision),
+          ).thenAnswer((_) async => read(loggerRef).info('Reinstalling it.'));
+          commandRunner.addCommand(_ReservesStdoutCommand(exitCode: 0));
+          final stdoutLines = <String>[];
+          final stderrLines = <String>[];
+          final realStderr = stderr;
+          await helpers.captureStdout(
+            () {
+              // A real logger, made where stdout is captured (it keeps the
+              // stdout it was made with), so a line printed outside
+              // runWithStdoutOnStderr shows up there and fails the test.
+              logger = ShorebirdLogger();
+              return IOOverrides.runZoned(
+                () => runWithOverrides(
+                  () => commandRunner.run(['reserves-stdout']),
+                ),
+                stderr: () => helpers.CapturingStdout(
+                  baseStdOut: realStderr,
+                  captured: stderrLines,
+                ),
+              );
+            },
+            captured: stdoutLines,
+          );
+
+          expect(stdoutLines, isEmpty);
+          expect(stderrLines, contains('Reinstalling it.'));
+        });
+
+        test('exits with a software error when the install fails', () async {
+          when(
+            () => shorebirdFlutter.installRevision(revision: flutterRevision),
+          ).thenThrow(Exception('offline'));
+          commandRunner.addCommand(_TestCommand(ExitCode.success));
+
+          final result = await runWithOverrides(
+            () => commandRunner.run(['test']),
+          );
+
+          expect(result, equals(ExitCode.software.code));
+        });
+      });
+
+      test('does not reinstall it when it is installed', () async {
+        commandRunner.addCommand(_TestCommand(ExitCode.success));
+
+        await runWithOverrides(() => commandRunner.run(['test']));
+
+        verifyNever(
+          () => shorebirdFlutter.installRevision(
+            revision: any(named: 'revision'),
+          ),
         );
       });
     });
@@ -304,67 +435,50 @@ void main() {
     });
 
     test('handles missing option error', () async {
-      final exception = UsageException(
-        'Could not find an option named "foo".',
-        'exception usage',
-      );
-      var isFirstInvocation = true;
-      when(() => logger.info(any())).thenAnswer((_) {
-        if (isFirstInvocation) {
-          isFirstInvocation = false;
-          throw exception;
-        }
-      });
       final result = await runWithOverrides(
-        () => commandRunner.run(['--version']),
+        () => commandRunner.run(['release', 'android', '--foo']),
       );
       expect(result, equals(ExitCode.usage.code));
-      verify(() => logger.err(exception.message)).called(1);
+      verify(
+        () => logger.err('Could not find an option named "--foo".'),
+      ).called(1);
       verify(
         () => logger.err('''
-To proxy an option to the flutter command, use the -- --<option> syntax.
+To pass --foo to flutter build, put it after --:
 
-Example:
-
-${lightCyan.wrap('shorebird release android -- --no-pub lib/main.dart')}'''),
+  ${lightCyan.wrap('shorebird release android -- --foo')}'''),
       ).called(1);
-      verify(() => logger.info('exception usage')).called(1);
+      verify(
+        () => logger.info(any(that: startsWith('Usage: shorebird release'))),
+      ).called(1);
     });
 
     test('handles missing option error on Windows', () async {
       platform = TestNativePlatform(operatingSystem: NativePlatform.windows);
-      final exception = UsageException(
-        'Could not find an option named "foo".',
-        'exception usage',
-      );
-      var isFirstInvocation = true;
-      when(() => logger.info(any())).thenAnswer((_) {
-        if (isFirstInvocation) {
-          isFirstInvocation = false;
-          throw exception;
-        }
-      });
       final result = await runWithOverrides(
-        () => commandRunner.run(['--version']),
+        () => commandRunner.run(['release', 'android', '--foo']),
       );
       expect(result, equals(ExitCode.usage.code));
-      verify(() => logger.err(exception.message)).called(1);
+      verify(
+        () => logger.err('Could not find an option named "--foo".'),
+      ).called(1);
       verify(
         () => logger.err('''
-To proxy an option to the flutter command, use the '--' --<option> syntax.
+To pass --foo to flutter build, put it after '--':
 
-Example:
-
-${lightCyan.wrap("shorebird release android '--' --no-pub lib/main.dart")}'''),
+  ${lightCyan.wrap("shorebird release android '--' --foo")}'''),
       ).called(1);
-      verify(() => logger.info('exception usage')).called(1);
+      verify(
+        () => logger.info(any(that: startsWith('Usage: shorebird release'))),
+      ).called(1);
     });
 
     group('unknown option on patch', () {
       const overrideHint = '''
 shorebird patch has no --force flag. The patch safety checks are bypassed per check:
-  --allow-native-diffs  publish even though native code changed
-  --allow-asset-diffs   publish even though assets changed
+  --allow-native-diffs      publish even though native code changed
+  --allow-asset-diffs       publish even though assets changed
+  --allow-build-flag-diffs  build even though --dart-define or --target differ from the release
 The warning that fails the patch names the one that applies.''';
 
       test('names --allow-native-diffs / --allow-asset-diffs', () async {
@@ -377,7 +491,8 @@ The warning that fails the patch names the one that applies.''';
         ).called(1);
         verify(() => logger.err(overrideHint)).called(1);
         verifyNever(
-          () => logger.err(any(that: contains('To proxy an option'))),
+          () =>
+              logger.err(any(that: contains('to flutter build, put it after'))),
         );
       });
 
@@ -392,13 +507,44 @@ The warning that fails the patch names the one that applies.''';
         ).called(1);
       });
 
-      test('falls back to the proxy hint for other options', () async {
+      test('falls back to the pass-through hint for other options', () async {
         await runWithOverrides(
-          () => commandRunner.run(['patch', 'android', '--no-pub']),
+          () => commandRunner.run(['patch', 'android', '--fast=true']),
         );
         verify(
-          () => logger.err(any(that: contains('To proxy an option'))),
+          () => logger.err('''
+To pass --fast to flutter build, put it after --:
+
+  ${lightCyan.wrap('shorebird patch android -- --fast=true')}'''),
         ).called(1);
+      });
+
+      test('puts the option right after an existing --', () async {
+        await runWithOverrides(
+          () => commandRunner.run([
+            'patch',
+            'android',
+            '--fast',
+            '--',
+            '--no-pub',
+          ]),
+        );
+        verify(
+          () => logger.err('''
+To pass --fast to flutter build, put it after --:
+
+  ${lightCyan.wrap('shorebird patch android -- --fast --no-pub')}'''),
+        ).called(1);
+      });
+
+      test('commands that do not build get no pass-through hint', () async {
+        await runWithOverrides(() => commandRunner.run(['doctor', '--fast']));
+        verify(
+          () => logger.err('Could not find an option named "--fast".'),
+        ).called(1);
+        verifyNever(
+          () => logger.err(any(that: contains('to flutter build'))),
+        );
       });
 
       test('does not apply to other commands', () async {
@@ -406,7 +552,8 @@ The warning that fails the patch names the one that applies.''';
           () => commandRunner.run(['release', 'android', '--force']),
         );
         verify(
-          () => logger.err(any(that: contains('To proxy an option'))),
+          () =>
+              logger.err(any(that: contains('to flutter build, put it after'))),
         ).called(1);
       });
 
@@ -422,6 +569,90 @@ The warning that fails the patch names the one that applies.''';
         final error = json['error'] as Map<String, dynamic>;
         expect(error['code'], equals('usage_error'));
         expect(error['hint'], equals(overrideHint));
+      });
+    });
+
+    group('--enterprise', () {
+      const general =
+          'Commands for your whole enterprise are under '
+          '`shorebird enterprise`. Run: shorebird enterprise --help';
+
+      Future<void> expectHint(List<String> args, String hint) async {
+        final result = await runWithOverrides(() => commandRunner.run(args));
+        expect(result, equals(ExitCode.usage.code));
+        verify(() => logger.err(hint)).called(1);
+        verifyNever(
+          () => logger.err(any(that: contains('To proxy an option'))),
+        );
+      }
+
+      String suggests(String command) => 'Run `$command`.';
+
+      test('points at the shorebird enterprise command', () async {
+        await expectHint(
+          ['members', 'list', '--enterprise'],
+          suggests('shorebird enterprise members list'),
+        );
+      });
+
+      test('names a group run with its default subcommand', () async {
+        await expectHint(
+          ['members', '--enterprise'],
+          suggests('shorebird enterprise members'),
+        );
+      });
+
+      test('never names a command the enterprise lacks', () async {
+        for (final args in [
+          ['apps', 'delete', '--enterprise'],
+          ['members', 'add', 'bob@acme.com', '--enterprise'],
+          ['service-accounts', 'create', 'ci', '--enterprise'],
+          ['orgs', 'create', '--enterprise'],
+        ]) {
+          reset(logger);
+          await expectHint(args, general);
+        }
+      });
+
+      test('drops positional arguments', () async {
+        await expectHint(
+          ['usage', '42', '--enterprise'],
+          suggests('shorebird enterprise usage'),
+        );
+      });
+
+      test('skips global flags before the command', () async {
+        await expectHint(
+          ['--verbose', 'members', 'list', '--enterprise'],
+          suggests('shorebird enterprise members list'),
+        );
+      });
+
+      test('points at --help under shorebird enterprise', () async {
+        await expectHint([
+          'enterprise',
+          'members',
+          'list',
+          '--enterprise',
+        ], general);
+      });
+
+      test('reads aliases as their command', () async {
+        await expectHint(
+          ['teams', 'list', '--enterprise'],
+          suggests('shorebird enterprise orgs list'),
+        );
+      });
+
+      test('treats --no-enterprise the same', () async {
+        await expectHint(
+          ['members', 'list', '--no-enterprise'],
+          suggests('shorebird enterprise members list'),
+        );
+      });
+
+      test('points at shorebird enterprise --help elsewhere', () async {
+        await expectHint(['releases', 'list', '--enterprise-id', '7'], general);
       });
     });
 
@@ -443,6 +674,26 @@ Engine • revision $shorebirdEngineRevision'''),
         // https://github.com/shorebirdtech/shorebird/issues/2260
         verifyNever(() => logger.info(any()));
       });
+
+      test('says when the pinned Flutter is not installed yet', () async {
+        when(
+          () => shorebirdEnv.shorebirdEngineRevision,
+        ).thenThrow(
+          const CacheCorruptedException('Could not read engine.version.'),
+        );
+
+        final result = await runWithOverrides(
+          () => commandRunner.run(['--version']),
+        );
+        expect(result, equals(ExitCode.success.code));
+
+        verify(
+          () => logger.info('''
+Shorebird $packageVersion • git@github.com:shorebirdtech/shorebird.git
+Flutter $flutterVersion • revision $flutterRevision
+Engine • revision unknown (Flutter not installed yet)'''),
+        ).called(1);
+      });
     });
 
     group('--verbose', () {
@@ -451,6 +702,15 @@ Engine • revision $shorebirdEngineRevision'''),
           () => commandRunner.run(['--verbose']),
         );
         expect(result, equals(ExitCode.success.code));
+        verify(() => logger.level = Level.verbose).called(1);
+      });
+
+      test('enables verbose logging under --json', () async {
+        final result = await runWithOverrides(
+          () => commandRunner.run(['--json', '--verbose']),
+        );
+        expect(result, equals(ExitCode.success.code));
+        verify(() => logger.level = Level.verbose).called(1);
       });
     });
 
@@ -576,6 +836,45 @@ Engine • revision $shorebirdEngineRevision'''),
         );
       });
 
+      test('reaches the default of each enterprise noun', () {
+        for (final (args, expanded) in [
+          (['enterprise'], ['enterprise', 'get']),
+          (['enterprise', 'members'], ['enterprise', 'members', 'list']),
+          (['enterprise', 'guests'], ['enterprise', 'guests', 'list']),
+          (['enterprise', 'orgs'], ['enterprise', 'orgs', 'list']),
+          (['enterprise', 'teams'], ['enterprise', 'teams', 'list']),
+          (['enterprise', 'apps'], ['enterprise', 'apps', 'list']),
+          (
+            ['enterprise', 'service-accounts'],
+            ['enterprise', 'service-accounts', 'list'],
+          ),
+          (['enterprise', 'audit-log'], ['enterprise', 'audit-log', 'list']),
+          (
+            ['enterprise', 'audit-log', '--start', '2026-10-21'],
+            ['enterprise', 'audit-log', 'list', '--start', '2026-10-21'],
+          ),
+          (
+            ['enterprises', 'audit', '--cursor', 'c'],
+            ['enterprises', 'audit', 'list', '--cursor', 'c'],
+          ),
+        ]) {
+          expect(
+            commandRunner.withDefaultSubcommand(args),
+            expanded,
+            reason: args.join(' '),
+          );
+        }
+      });
+
+      test('leaves a mistyped enterprise subcommand an error', () {
+        for (final args in [
+          ['enterprise', 'audit-log', 'lst'],
+          ['enterprise', 'members', 'lst'],
+        ]) {
+          expect(commandRunner.withDefaultSubcommand(args), args);
+        }
+      });
+
       test('leaves a named subcommand alone', () {
         final args = ['audit-log', 'export', '42'];
         expect(commandRunner.withDefaultSubcommand(args), args);
@@ -670,20 +969,22 @@ Engine • revision $shorebirdEngineRevision'''),
         final stdoutLines = <String>[];
         final stderrLines = <String>[];
         final realStderr = stderr;
-        // A real logger, so a notice logged outside runWithStdoutOnStderr
-        // would show up on the captured stdout and fail the test.
-        logger = ShorebirdLogger();
-
         await helpers.captureStdout(
-          () => IOOverrides.runZoned(
-            () => runWithOverrides(
-              () => commandRunner.run(['owns-stdout']),
-            ),
-            stderr: () => helpers.CapturingStdout(
-              baseStdOut: realStderr,
-              captured: stderrLines,
-            ),
-          ),
+          () {
+            // A real logger, made where stdout is captured (it keeps the
+            // stdout it was made with), so a notice logged outside
+            // runWithStdoutOnStderr shows up there and fails the test.
+            logger = ShorebirdLogger();
+            return IOOverrides.runZoned(
+              () => runWithOverrides(
+                () => commandRunner.run(['owns-stdout']),
+              ),
+              stderr: () => helpers.CapturingStdout(
+                baseStdOut: realStderr,
+                captured: stderrLines,
+              ),
+            );
+          },
           captured: stdoutLines,
         );
 
@@ -1039,6 +1340,34 @@ Engine • revision $shorebirdEngineRevision'''),
         expect(stderrOutput, contains('hello, human'));
       });
 
+      test('routes verbose lines to stderr under --verbose', () async {
+        // A real logger, created where the runner first reads it, so this
+        // fails if that happens outside the redirect.
+        commandRunner.addCommand(_VerboseCommand());
+        final stderrOutput = <String>[];
+        final realStderr = stderr;
+        final result = await captureStdout(
+          () => IOOverrides.runZoned(
+            () => runWithOverrides(
+              () => runScoped(
+                () => commandRunner.run(['--json', '--verbose', 'verbose']),
+                values: {loggerRef.overrideWith(ShorebirdLogger.new)},
+              ),
+            ),
+            stderr: () => helpers.CapturingStdout(
+              baseStdOut: realStderr,
+              captured: stderrOutput,
+            ),
+          ),
+        );
+
+        expect(result, equals(ExitCode.success.code));
+        expect(stdoutOutput, hasLength(1));
+        final json = jsonDecode(stdoutOutput.single) as Map<String, dynamic>;
+        expect(json['status'], equals('success'));
+        expect(stderrOutput, containsAll(['an info line', 'a detail line']));
+      });
+
       test('leaves stdout alone without --json', () async {
         commandRunner.addCommand(_ChattyCommand());
         final result = await captureStdout(
@@ -1104,9 +1433,47 @@ Engine • revision $shorebirdEngineRevision'''),
         expect(error['code'], equals('process_exit'));
         expect(error['message'], equals('Something is wrong.'));
         expect(error['hint'], equals('Run: shorebird fix'));
+        expect(json.containsKey('data'), isFalse);
         final meta = json['meta'] as Map<String, dynamic>;
         expect(meta['command'], equals('command-error'));
         verifyNever(() => logger.err(any()));
+      });
+
+      group('when a failing command recorded errorData', () {
+        Future<Map<String, dynamic>> runFailing(Exception error) async {
+          commandRunner.addCommand(_ErrorDataCommand(error));
+          await captureStdout(
+            () => runWithOverrides(
+              () => commandRunner.run(['--json', 'error-data']),
+            ),
+          );
+          expect(stdoutOutput, hasLength(1));
+          return jsonDecode(stdoutOutput.single) as Map<String, dynamic>;
+        }
+
+        test('carries it in the CommandError envelope', () async {
+          final json = await runFailing(
+            CommandError(message: 'Build failed.', exitCode: ExitCode.software),
+          );
+          expect(json['status'], equals('error'));
+          expect(json['data'], equals(_ErrorDataCommand.data));
+          final error = json['error'] as Map<String, dynamic>;
+          expect(error['message'], equals('Build failed.'));
+        });
+
+        test('carries it in the ProcessExit envelope', () async {
+          final json = await runFailing(ProcessExit(ExitCode.software.code));
+          expect(json['data'], equals(_ErrorDataCommand.data));
+          final error = json['error'] as Map<String, dynamic>;
+          expect(error['code'], equals('process_exit'));
+        });
+
+        test('carries it in the envelope for an unexpected error', () async {
+          final json = await runFailing(Exception('boom'));
+          expect(json['data'], equals(_ErrorDataCommand.data));
+          final error = json['error'] as Map<String, dynamic>;
+          expect(error['code'], equals('software_error'));
+        });
       });
 
       group('when a command fails without writing an envelope', () {
@@ -1808,6 +2175,21 @@ class _TestCommand extends ShorebirdCommand {
   }
 }
 
+/// Succeeds, and installs the Flutter it uses itself.
+class _NoPinnedFlutterCommand extends ShorebirdCommand {
+  @override
+  String get name => 'no-pinned-flutter';
+
+  @override
+  String get description => 'A command that uses no pinned Flutter';
+
+  @override
+  bool get usesPinnedFlutter => false;
+
+  @override
+  Future<int> run() async => ExitCode.success.code;
+}
+
 /// Throws a [CommandError], as a releaser or patcher does on a command's
 /// behalf.
 class _CommandErrorCommand extends ShorebirdCommand {
@@ -1824,6 +2206,31 @@ class _CommandErrorCommand extends ShorebirdCommand {
       hint: 'Run: shorebird fix',
       exitCode: ExitCode.unavailable,
     );
+  }
+}
+
+/// Records errorData, as `shorebird patch` does after publishing some
+/// platforms, then throws [error].
+class _ErrorDataCommand extends ShorebirdCommand {
+  _ErrorDataCommand(this.error);
+
+  static const data = {
+    'link_key': 'k',
+    'unfinished_platforms': ['ios'],
+  };
+
+  final Exception error;
+
+  @override
+  String get name => 'error-data';
+
+  @override
+  String get description => 'A command that records errorData and fails';
+
+  @override
+  Future<int> run() async {
+    read(jsonEnvelopeTrackerRef)?.errorData = data;
+    throw error;
   }
 }
 
@@ -1880,6 +2287,23 @@ class _ChattyCommand extends ShorebirdCommand {
   Future<int> run() async {
     stdout.writeln('hello, human');
     if (isJsonMode) emitJsonSuccess({'said': 'hello'});
+    return ExitCode.success.code;
+  }
+}
+
+class _VerboseCommand extends ShorebirdCommand {
+  @override
+  String get name => 'verbose';
+
+  @override
+  String get description => 'Logs an info and a detail line';
+
+  @override
+  Future<int> run() async {
+    read(loggerRef)
+      ..info('an info line')
+      ..detail('a detail line');
+    if (isJsonMode) emitJsonSuccess({});
     return ExitCode.success.code;
   }
 }

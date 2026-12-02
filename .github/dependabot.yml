@@ -4,7 +4,7 @@
 # https://docs.github.com/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
 
 version: 2
-# Each ecosystem waits 5 days after a release before Dependabot opens its PR,
+# Each ecosystem waits 7 days after a release before Dependabot opens its PR,
 # so a broken or compromised version has time to be flagged and yanked first.
 # Security updates skip the cooldown. Use `default-days` only: the
 # semver-*-days keys aren't accepted for every ecosystem (github-actions
@@ -15,7 +15,7 @@ updates:
     schedule:
       interval: "weekly"
     cooldown:
-      default-days: 5
+      default-days: 7
     groups:
       dart-deps:
         patterns:
@@ -27,7 +27,7 @@ updates:
     schedule:
       interval: "weekly"
     cooldown:
-      default-days: 5
+      default-days: 7
     groups:
       gh-deps:
         patterns:

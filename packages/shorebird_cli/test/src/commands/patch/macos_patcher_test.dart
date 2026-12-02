@@ -5,12 +5,14 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as p;
 import 'package:platform/platform.dart';
+import 'package:pub_semver/pub_semver.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/archive_analysis/archive_analysis.dart';
 import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/code_signer.dart';
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/commands/apple_build_helpers.dart';
 import 'package:shorebird_cli/src/commands/patch/patch.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
@@ -34,7 +36,6 @@ import 'package:shorebird_cli/src/version.dart';
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 import 'package:test/test.dart';
 
-import '../../fakes.dart';
 import '../../helpers.dart';
 import '../../matchers.dart';
 import '../../mocks.dart';
@@ -43,6 +44,7 @@ void main() {
   useTempWorkingDirectory();
   group(MacosPatcher, () {
     late AotTools aotTools;
+    late Apple apple;
     late ArgParser argParser;
     late ArgResults argResults;
     late ArtifactBuilder artifactBuilder;
@@ -72,6 +74,7 @@ void main() {
         body,
         values: {
           aotToolsRef.overrideWith(() => aotTools),
+          appleRef.overrideWith(() => apple),
           artifactBuilderRef.overrideWith(() => artifactBuilder),
           artifactManagerRef.overrideWith(() => artifactManager),
           codePushClientWrapperRef.overrideWith(() => codePushClientWrapper),
@@ -104,6 +107,7 @@ void main() {
 
     setUp(() {
       aotTools = MockAotTools();
+      apple = MockApple();
       argParser = MockArgParser();
       argResults = MockArgResults();
       artifactBuilder = MockArtifactBuilder();
@@ -201,6 +205,18 @@ void main() {
       });
     });
 
+    group('debugInfoFileNames', () {
+      test('names one file per architecture the patch build writes', () {
+        expect(
+          patcher.debugInfoFileNames,
+          equals({
+            Arch.arm64: 'app.darwin-arm64.symbols',
+            Arch.x86_64: 'app.darwin-x86_64.symbols',
+          }),
+        );
+      });
+    });
+
     group('releaseType', () {
       test('is ReleaseType.macos', () {
         expect(patcher.releaseType, ReleaseType.macos);
@@ -216,9 +232,64 @@ void main() {
       });
     });
 
+    group('assertArgsAreValid', () {
+      group('when --no-codesign is passed', () {
+        setUp(() {
+          when(() => argResults.wasParsed('codesign')).thenReturn(true);
+          when(() => argResults['codesign']).thenReturn(false);
+        });
+
+        test('exits with an error saying the flag is unsupported', () async {
+          await expectLater(
+            () => runWithOverrides(patcher.assertArgsAreValid),
+            exitsWithError(
+              message: '--no-codesign is not supported for macOS.',
+              hint:
+                  'Remove --no-codesign. A macOS app is signed by the signing '
+                  "settings in your Xcode project's Runner target.",
+            ),
+          );
+        });
+      });
+
+      group('when --codesign is passed', () {
+        setUp(() {
+          when(() => argResults.wasParsed('codesign')).thenReturn(true);
+          when(() => argResults['codesign']).thenReturn(true);
+        });
+
+        test('completes', () async {
+          await expectLater(
+            runWithOverrides(patcher.assertArgsAreValid),
+            completes,
+          );
+        });
+      });
+    });
+
     group('assertPreconditions', () {
       setUp(() {
         when(() => doctor.macosCommandValidators).thenReturn([flavorValidator]);
+      });
+
+      test('leaves the executable memory entitlement to the build', () {
+        when(() => doctor.macosCommandValidators).thenReturn([
+          MacosEntitlementsValidator(),
+          flavorValidator,
+        ]);
+        final validators = runWithOverrides(
+          () => patcher.applePlatformValidators,
+        );
+        expect(validators, hasLength(2));
+        expect(
+          validators.first,
+          isA<MacosEntitlementsValidator>().having(
+            (v) => v.checkExecutableMemory,
+            'checkExecutableMemory',
+            isFalse,
+          ),
+        );
+        expect(validators.last, flavorValidator);
       });
 
       group('when validation succeeds', () {
@@ -290,6 +361,14 @@ void main() {
     });
 
     group('assertUnpatchableDiffs', () {
+      const podfileLockHash = 'podfile-lock-hash';
+
+      setUp(() {
+        when(
+          () => shorebirdEnv.macosPodfileLockHash,
+        ).thenReturn(podfileLockHash);
+      });
+
       group('when no native changes are detected', () {
         const noChangeDiffStatus = DiffStatus(
           hasAssetChanges: false,
@@ -304,51 +383,14 @@ void main() {
               archiveDiffer: any(named: 'archiveDiffer'),
               allowAssetChanges: any(named: 'allowAssetChanges'),
               allowNativeChanges: any(named: 'allowNativeChanges'),
-              confirmNativeChanges: false,
+              warnOnlyOnLayoutNoise: any(named: 'warnOnlyOnLayoutNoise'),
             ),
           ).thenAnswer((_) async => noChangeDiffStatus);
         });
 
-        test('returns diff status from patchDiffChecker', () async {
-          final diffStatus = await runWithOverrides(
-            () => patcher.assertUnpatchableDiffs(
-              releaseArtifact: FakeReleaseArtifact(),
-              releaseArchive: File(''),
-              patchArchive: File(''),
-            ),
-          );
-          expect(diffStatus, equals(noChangeDiffStatus));
-          verifyNever(() => logger.warn(any()));
-        });
-      });
-
-      group('when native changes are detected', () {
-        const nativeChangeDiffStatus = DiffStatus(
-          hasAssetChanges: false,
-          hasNativeChanges: true,
-        );
-
-        const podfileLockHash = 'podfile-lock-hash';
-
-        setUp(() {
-          when(
-            () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
-              localArchive: any(named: 'localArchive'),
-              releaseArchive: any(named: 'releaseArchive'),
-              archiveDiffer: any(named: 'archiveDiffer'),
-              allowAssetChanges: any(named: 'allowAssetChanges'),
-              allowNativeChanges: any(named: 'allowNativeChanges'),
-              confirmNativeChanges: false,
-            ),
-          ).thenAnswer((_) async => nativeChangeDiffStatus);
-
-          when(
-            () => shorebirdEnv.macosPodfileLockHash,
-          ).thenReturn(podfileLockHash);
-        });
-
-        group('when release has podspec lock hash', () {
-          group('when release podspec lock hash matches patch', () {
+        test(
+          'returns diff status without warning when Podfile.lock matches',
+          () async {
             const releaseArtifact = ReleaseArtifact(
               id: 0,
               releaseId: 0,
@@ -361,27 +403,23 @@ void main() {
               canSideload: true,
             );
 
-            setUp(() {
-              when(() => shorebirdEnv.canAcceptUserInput).thenReturn(true);
-              when(
-                () => logger.confirm(any(), hint: any(named: 'hint')),
-              ).thenReturn(true);
-            });
+            final diffStatus = await runWithOverrides(
+              () => patcher.assertUnpatchableDiffs(
+                releaseArtifact: releaseArtifact,
+                releaseArchive: File(''),
+                patchArchive: File(''),
+              ),
+            );
+            expect(diffStatus, equals(noChangeDiffStatus));
+            verifyNever(() => logger.warn(any()));
+            verifyNever(() => logger.info(any()));
+          },
+        );
 
-            test('does not warn of native changes', () async {
-              final diffStatus = await runWithOverrides(
-                () => patcher.assertUnpatchableDiffs(
-                  releaseArtifact: releaseArtifact,
-                  releaseArchive: File(''),
-                  patchArchive: File(''),
-                ),
-              );
-              expect(diffStatus, equals(nativeChangeDiffStatus));
-              verifyNever(() => logger.warn(any()));
-            });
-          });
-
-          group('when release podspec lock hash does not match patch', () {
+        test(
+          'logs informational note and does not fail when Podfile.lock changed '
+          'but compiled native binaries are identical',
+          () async {
             const releaseArtifact = ReleaseArtifact(
               id: 0,
               releaseId: 0,
@@ -394,148 +432,130 @@ void main() {
               canSideload: true,
             );
 
-            group('when native diffs are allowed', () {
-              setUp(() {
-                when(() => argResults['allow-native-diffs']).thenReturn(true);
-              });
+            final diffStatus = await runWithOverrides(
+              () => patcher.assertUnpatchableDiffs(
+                releaseArtifact: releaseArtifact,
+                releaseArchive: File(''),
+                patchArchive: File(''),
+              ),
+            );
+            expect(diffStatus, equals(noChangeDiffStatus));
+            verify(
+              () => logger.info(
+                'Your macos/Podfile.lock changed from the release, but all '
+                'compiled native binaries are identical.',
+              ),
+            ).called(1);
+            verifyNever(() => logger.warn(any()));
+          },
+        );
+      });
 
-              test(
-                'logs warning, does not prompt for confirmation to proceed',
-                () async {
-                  final diffStatus = await runWithOverrides(
-                    () => patcher.assertUnpatchableDiffs(
-                      releaseArtifact: releaseArtifact,
-                      releaseArchive: File(''),
-                      patchArchive: File(''),
-                    ),
-                  );
-                  expect(diffStatus, equals(nativeChangeDiffStatus));
-                  verify(
-                    () => logger.warn(
-                      '''
+      group('when native changes are detected', () {
+        const nativeChangeDiffStatus = DiffStatus(
+          hasAssetChanges: false,
+          hasNativeChanges: true,
+        );
+
+        setUp(() {
+          when(
+            () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+              localArchive: any(named: 'localArchive'),
+              releaseArchive: any(named: 'releaseArchive'),
+              archiveDiffer: any(named: 'archiveDiffer'),
+              allowAssetChanges: any(named: 'allowAssetChanges'),
+              allowNativeChanges: any(named: 'allowNativeChanges'),
+              warnOnlyOnLayoutNoise: any(named: 'warnOnlyOnLayoutNoise'),
+            ),
+          ).thenAnswer((_) async => nativeChangeDiffStatus);
+        });
+
+        test(
+          'does not log extra Podfile.lock warning when Podfile.lock matches',
+          () async {
+            const releaseArtifact = ReleaseArtifact(
+              id: 0,
+              releaseId: 0,
+              arch: 'aarch64',
+              platform: ReleasePlatform.macos,
+              hash: '#',
+              size: 42,
+              url: 'https://example.com',
+              podfileLockHash: podfileLockHash,
+              canSideload: true,
+            );
+
+            final diffStatus = await runWithOverrides(
+              () => patcher.assertUnpatchableDiffs(
+                releaseArtifact: releaseArtifact,
+                releaseArchive: File(''),
+                patchArchive: File(''),
+              ),
+            );
+            expect(diffStatus, equals(nativeChangeDiffStatus));
+            verifyNever(() => logger.warn(any()));
+          },
+        );
+
+        test(
+          'logs Podfile.lock warning when Podfile.lock also differs',
+          () async {
+            const releaseArtifact = ReleaseArtifact(
+              id: 0,
+              releaseId: 0,
+              arch: 'aarch64',
+              platform: ReleasePlatform.macos,
+              hash: '#',
+              size: 42,
+              url: 'https://example.com',
+              podfileLockHash: 'non-matching podfile-lock-hash',
+              canSideload: true,
+            );
+
+            final diffStatus = await runWithOverrides(
+              () => patcher.assertUnpatchableDiffs(
+                releaseArtifact: releaseArtifact,
+                releaseArchive: File(''),
+                patchArchive: File(''),
+              ),
+            );
+            expect(diffStatus, equals(nativeChangeDiffStatus));
+            verify(
+              () => logger.warn(
+                '''
 Your macos/Podfile.lock is different from the one used to build the release.
 This may indicate that the patch contains native changes, which cannot be applied with a patch. Proceeding may result in unexpected behavior or crashes.''',
-                    ),
-                  ).called(1);
-                  verifyNever(() => logger.confirm(any()));
-                },
-              );
-            });
+              ),
+            ).called(1);
+          },
+        );
 
-            group('when native diffs are not allowed', () {
-              group('when in an environment that accepts user input', () {
-                setUp(() {
-                  when(() => shorebirdEnv.canAcceptUserInput).thenReturn(true);
-                });
+        test(
+          'does not log Podfile.lock warning when release has no '
+          'podfileLockHash',
+          () async {
+            const releaseArtifact = ReleaseArtifact(
+              id: 0,
+              releaseId: 0,
+              arch: 'aarch64',
+              platform: ReleasePlatform.macos,
+              hash: '#',
+              size: 42,
+              url: 'https://example.com',
+              canSideload: true,
+            );
 
-                group('when user opts to continue at prompt', () {
-                  setUp(() {
-                    when(
-                      () => logger.confirm(any(), hint: any(named: 'hint')),
-                    ).thenReturn(true);
-                  });
-
-                  test('returns diff status from patchDiffChecker', () async {
-                    final diffStatus = await runWithOverrides(
-                      () => patcher.assertUnpatchableDiffs(
-                        releaseArtifact: releaseArtifact,
-                        releaseArchive: File(''),
-                        patchArchive: File(''),
-                      ),
-                    );
-                    expect(diffStatus, equals(nativeChangeDiffStatus));
-                  });
-                });
-
-                group('when user aborts at prompt', () {
-                  setUp(() {
-                    when(
-                      () => logger.confirm(any(), hint: any(named: 'hint')),
-                    ).thenReturn(false);
-                  });
-
-                  test('throws UserCancelledException', () async {
-                    await expectLater(
-                      () => runWithOverrides(
-                        () => patcher.assertUnpatchableDiffs(
-                          releaseArtifact: releaseArtifact,
-                          releaseArchive: File(''),
-                          patchArchive: File(''),
-                        ),
-                      ),
-                      throwsA(isA<UserCancelledException>()),
-                    );
-                  });
-                });
-              });
-
-              group(
-                'when in an environment that does not accept user input',
-                () {
-                  setUp(() {
-                    when(
-                      () => shorebirdEnv.canAcceptUserInput,
-                    ).thenReturn(false);
-                  });
-
-                  test('throws UnpatchableChangeException', () async {
-                    await expectLater(
-                      () => runWithOverrides(
-                        () => patcher.assertUnpatchableDiffs(
-                          releaseArtifact: releaseArtifact,
-                          releaseArchive: File(''),
-                          patchArchive: File(''),
-                        ),
-                      ),
-                      throwsA(isA<UnpatchableChangeException>()),
-                    );
-                  });
-                },
-              );
-            });
-          });
-        });
-
-        group('when release has no podspec lock hash', () {
-          // Releases made before Podfile.lock hashes were recorded have
-          // nothing to compare against, so the native diff passes through
-          // without a warning or prompt.
-          const releaseArtifact = ReleaseArtifact(
-            id: 0,
-            releaseId: 0,
-            arch: 'aarch64',
-            platform: ReleasePlatform.macos,
-            hash: '#',
-            size: 42,
-            url: 'https://example.com',
-            canSideload: true,
-          );
-
-          setUp(() {
-            when(() => shorebirdEnv.canAcceptUserInput).thenReturn(true);
-            when(
-              () => logger.confirm(any(), hint: any(named: 'hint')),
-            ).thenReturn(true);
-          });
-
-          test(
-            'returns diff status without warning or prompting',
-            () async {
-              final diffStatus = await runWithOverrides(
-                () => patcher.assertUnpatchableDiffs(
-                  releaseArtifact: releaseArtifact,
-                  releaseArchive: File(''),
-                  patchArchive: File(''),
-                ),
-              );
-              expect(diffStatus, equals(nativeChangeDiffStatus));
-              verifyNever(() => logger.warn(any()));
-              verifyNever(
-                () => logger.confirm(any(), hint: any(named: 'hint')),
-              );
-            },
-          );
-        });
+            final diffStatus = await runWithOverrides(
+              () => patcher.assertUnpatchableDiffs(
+                releaseArtifact: releaseArtifact,
+                releaseArchive: File(''),
+                patchArchive: File(''),
+              ),
+            );
+            expect(diffStatus, equals(nativeChangeDiffStatus));
+            verifyNever(() => logger.warn(any()));
+          },
+        );
       });
     });
 
@@ -553,12 +573,60 @@ This may indicate that the patch contains native changes, which cannot be applie
         });
       });
 
+      group('when the executable memory entitlement is missing', () {
+        setUp(() {
+          when(
+            () => shorebirdEnv.getFlutterProjectRoot(),
+          ).thenReturn(projectRoot);
+          when(() => shorebirdEnv.getPubspecYaml()).thenReturn(null);
+          when(() => shorebirdFlutter.getConfig()).thenReturn({
+            'enable-macos-arm64-only': 'true',
+          });
+          File(
+              p.join(
+                projectRoot.path,
+                'macos',
+                'Runner',
+                'Release.entitlements',
+              ),
+            )
+            ..createSync(recursive: true)
+            ..writeAsStringSync('''
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.network.client</key>
+	<true/>
+</dict>
+</plist>
+''');
+        });
+
+        test("fails before building with the release's Flutter before "
+            '3.50.2', () async {
+          when(
+            () => shorebirdFlutter.getVersion(),
+          ).thenAnswer((_) async => Version(3, 50, 1));
+          await expectLater(
+            () => runWithOverrides(patcher.buildPatchArtifact),
+            throwsA(isA<CommandError>()),
+          );
+          verifyNever(
+            () => artifactBuilder.buildMacos(
+              args: any(named: 'args'),
+              flavor: any(named: 'flavor'),
+              target: any(named: 'target'),
+            ),
+          );
+        });
+      });
+
       group('when build fails with exception', () {
         final exception = Exception('Build failed');
         setUp(() {
           when(
             () => artifactBuilder.buildMacos(
-              codesign: any(named: 'codesign'),
               args: any(named: 'args'),
               flavor: any(named: 'flavor'),
               target: any(named: 'target'),
@@ -579,7 +647,6 @@ This may indicate that the patch contains native changes, which cannot be applie
         setUp(() {
           when(
             () => artifactBuilder.buildMacos(
-              codesign: any(named: 'codesign'),
               args: any(named: 'args'),
               flavor: any(named: 'flavor'),
               target: any(named: 'target'),
@@ -593,6 +660,7 @@ This may indicate that the patch contains native changes, which cannot be applie
               appDillPath: any(named: 'appDillPath'),
               outFilePath: any(named: 'outFilePath'),
               genSnapshotArtifact: any(named: 'genSnapshotArtifact'),
+              additionalArgs: any(named: 'additionalArgs'),
             ),
           ).thenThrow(exception);
         });
@@ -609,7 +677,6 @@ This may indicate that the patch contains native changes, which cannot be applie
         setUp(() {
           when(
             () => artifactBuilder.buildMacos(
-              codesign: any(named: 'codesign'),
               args: any(named: 'args'),
               flavor: any(named: 'flavor'),
               target: any(named: 'target'),
@@ -654,7 +721,6 @@ This may indicate that the patch contains native changes, which cannot be applie
         setUp(() {
           when(
             () => artifactBuilder.buildMacos(
-              codesign: any(named: 'codesign'),
               args: any(named: 'args'),
               flavor: any(named: 'flavor'),
               target: any(named: 'target'),
@@ -710,7 +776,6 @@ This may indicate that the patch contains native changes, which cannot be applie
 
           when(
             () => artifactBuilder.buildMacos(
-              codesign: any(named: 'codesign'),
               args: any(named: 'args'),
               flavor: any(named: 'flavor'),
               target: any(named: 'target'),
@@ -748,6 +813,44 @@ This may indicate that the patch contains native changes, which cannot be applie
 
           expect(splitDebugInfo.existsSync(), isTrue);
         });
+
+        test('writes each architecture its own symbols file', () async {
+          try {
+            await runWithOverrides(patcher.buildPatchArtifact);
+          } on Exception catch (_) {
+            // swallow exception
+          }
+
+          List<String> argsFor(ShorebirdArtifact artifact) =>
+              verify(
+                    () => artifactBuilder.buildElfAotSnapshot(
+                      appDillPath: any(named: 'appDillPath'),
+                      outFilePath: any(named: 'outFilePath'),
+                      genSnapshotArtifact: artifact,
+                      additionalArgs: captureAny(named: 'additionalArgs'),
+                    ),
+                  ).captured.single
+                  as List<String>;
+
+          expect(
+            argsFor(ShorebirdArtifact.genSnapshotMacosArm64),
+            contains(
+              '--save-debugging-info=${p.join(
+                splitDebugInfo.absolute.path,
+                'app.darwin-arm64.symbols',
+              )}',
+            ),
+          );
+          expect(
+            argsFor(ShorebirdArtifact.genSnapshotMacosX64),
+            contains(
+              '--save-debugging-info=${p.join(
+                splitDebugInfo.absolute.path,
+                'app.darwin-x86_64.symbols',
+              )}',
+            ),
+          );
+        });
       });
 
       group('when build succeeds', () {
@@ -758,12 +861,11 @@ This may indicate that the patch contains native changes, which cannot be applie
           )..createSync(recursive: true);
           when(
             () => artifactBuilder.buildMacos(
-              codesign: any(named: 'codesign'),
               args: any(named: 'args'),
               flavor: any(named: 'flavor'),
               target: any(named: 'target'),
               base64PublicKey: any(named: 'base64PublicKey'),
-              ddMaxBytes: any(named: 'ddMaxBytes'),
+              releaseSupplementDir: any(named: 'releaseSupplementDir'),
             ),
           ).thenAnswer((_) async => AppleBuildResult(kernelFile: kernelFile));
           when(
@@ -778,6 +880,73 @@ This may indicate that the patch contains native changes, which cannot be applie
                 File(invocation.namedArguments[#outFilePath] as String)
                   ..createSync(recursive: true),
           );
+        });
+
+        group('when the release has TFA facts', () {
+          setUp(() {
+            final releaseSupplementDirectory = Directory.systemTemp
+                .createTempSync();
+            File(
+              p.join(releaseSupplementDirectory.path, 'App.tfa_facts.json'),
+            ).writeAsStringSync('facts');
+            patcher.releaseSupplementDirectory = releaseSupplementDirectory;
+          });
+
+          test('builds against a stable copy of them', () async {
+            try {
+              await runWithOverrides(patcher.buildPatchArtifact);
+            } on Exception {
+              // ignore
+            }
+            final staged = p.join(
+              projectRoot.path,
+              'build',
+              'macos',
+              'shorebird_release',
+            );
+            verify(
+              () => artifactBuilder.buildMacos(
+                args: any(named: 'args'),
+                flavor: any(named: 'flavor'),
+                target: any(named: 'target'),
+                base64PublicKey: any(named: 'base64PublicKey'),
+                releaseSupplementDir: staged,
+              ),
+            ).called(1);
+            expect(
+              File(p.join(staged, 'App.tfa_facts.json')).readAsStringSync(),
+              'facts',
+            );
+          });
+        });
+
+        test('builds without the release supplement when it has no TFA '
+            'facts', () async {
+          patcher.releaseSupplementDirectory = Directory.systemTemp
+              .createTempSync();
+          final staged = Directory(
+            p.join(projectRoot.path, 'build', 'macos', 'shorebird_release'),
+          )..createSync(recursive: true);
+          try {
+            await runWithOverrides(patcher.buildPatchArtifact);
+          } on Exception {
+            // ignore
+          }
+          expect(
+            verify(
+              () => artifactBuilder.buildMacos(
+                args: any(named: 'args'),
+                flavor: any(named: 'flavor'),
+                target: any(named: 'target'),
+                base64PublicKey: any(named: 'base64PublicKey'),
+                releaseSupplementDir: captureAny(
+                  named: 'releaseSupplementDir',
+                ),
+              ),
+            ).captured.single,
+            isNull,
+          );
+          expect(staged.existsSync(), isFalse);
         });
 
         group('when flavor is provided', () {
@@ -800,7 +969,6 @@ This may indicate that the patch contains native changes, which cannot be applie
             await runWithOverrides(patcher.buildPatchArtifact);
             verify(
               () => artifactBuilder.buildMacos(
-                codesign: any(named: 'codesign'),
                 args: any(named: 'args'),
                 flavor: flavor,
                 target: any(named: 'target'),
@@ -820,7 +988,6 @@ This may indicate that the patch contains native changes, which cannot be applie
             verify(
               () => artifactBuilder.buildMacos(
                 flavor: any(named: 'flavor'),
-                codesign: any(named: 'codesign'),
                 target: any(named: 'target'),
                 args: any(
                   named: 'args',
@@ -856,7 +1023,6 @@ This may indicate that the patch contains native changes, which cannot be applie
 
             verify(
               () => artifactBuilder.buildMacos(
-                codesign: any(named: 'codesign'),
                 args: any(named: 'args'),
                 flavor: any(named: 'flavor'),
                 target: any(named: 'target'),
@@ -883,7 +1049,6 @@ This may indicate that the patch contains native changes, which cannot be applie
 
             verify(
               () => artifactBuilder.buildMacos(
-                codesign: any(named: 'codesign'),
                 args: any(named: 'args'),
                 flavor: any(named: 'flavor'),
                 target: any(named: 'target'),
@@ -903,7 +1068,6 @@ This may indicate that the patch contains native changes, which cannot be applie
             expect(p.basename(artifact.path), endsWith('.zip'));
             verify(
               () => artifactBuilder.buildMacos(
-                codesign: any(named: 'codesign'),
                 args: ['--verbose'],
               ),
             ).called(1);
@@ -954,12 +1118,10 @@ This may indicate that the patch contains native changes, which cannot be applie
 
             final captured = verify(
               () => artifactBuilder.buildMacos(
-                codesign: any(named: 'codesign'),
                 args: captureAny(named: 'args'),
                 flavor: any(named: 'flavor'),
                 target: any(named: 'target'),
                 base64PublicKey: any(named: 'base64PublicKey'),
-                ddMaxBytes: any(named: 'ddMaxBytes'),
               ),
             ).captured;
 
@@ -985,12 +1147,10 @@ This may indicate that the patch contains native changes, which cannot be applie
 
             final captured = verify(
               () => artifactBuilder.buildMacos(
-                codesign: any(named: 'codesign'),
                 args: captureAny(named: 'args'),
                 flavor: any(named: 'flavor'),
                 target: any(named: 'target'),
                 base64PublicKey: any(named: 'base64PublicKey'),
-                ddMaxBytes: any(named: 'ddMaxBytes'),
               ),
             ).captured;
 
@@ -1272,6 +1432,251 @@ This may indicate that the patch contains native changes, which cannot be applie
           );
 
           expectTemporaryDirectoriesDeleted();
+        });
+
+        group('when the release links arm64', () {
+          late Directory supplementDirectory;
+
+          Future<Map<Arch, PatchArtifactBundle>> createPatchArtifacts() =>
+              runWithOverrides(
+                () => patcher.createPatchArtifacts(
+                  appId: appId,
+                  releaseId: releaseId,
+                  releaseArtifact: releaseArtifactFile,
+                  supplementDirectory: supplementDirectory,
+                ),
+              );
+
+          setUp(() {
+            supplementDirectory = Directory.systemTemp.createTempSync();
+            File(
+              p.join(
+                supplementDirectory.path,
+                MacosPatcher.arm64LinkMarkerFileName,
+              ),
+            ).createSync();
+            File(
+              p.join(projectRoot.path, 'build', 'out.arm64.vmcode'),
+            ).createSync(recursive: true);
+            when(
+              () => shorebirdEnv.macosSupplementDirectory,
+            ).thenReturn(
+              Directory(
+                p.join(projectRoot.path, 'build', 'macos', 'shorebird'),
+              ),
+            );
+            when(
+              () => apple.runLinker(
+                kernelFile: any(named: 'kernelFile'),
+                releaseArtifact: any(named: 'releaseArtifact'),
+                splitDebugInfoArgs: any(named: 'splitDebugInfoArgs'),
+                aotOutputFile: any(named: 'aotOutputFile'),
+                vmCodeFile: any(named: 'vmCodeFile'),
+                analyzeSnapshotArtifact: any(named: 'analyzeSnapshotArtifact'),
+                genSnapshotArtifact: any(named: 'genSnapshotArtifact'),
+              ),
+            ).thenAnswer(
+              (_) async => const LinkResult.success(
+                linkPercentage: 99,
+                linkMetadata: {'linked': true},
+              ),
+            );
+          });
+
+          test('links arm64 with the macOS arm64 tools', () async {
+            await createPatchArtifacts();
+
+            final captured = verify(
+              () => apple.runLinker(
+                kernelFile: any(
+                  named: 'kernelFile',
+                  that: isA<File>().having(
+                    (f) => f.path,
+                    'path',
+                    p.join(projectRoot.path, 'build', 'app.dill'),
+                  ),
+                ),
+                releaseArtifact: captureAny(named: 'releaseArtifact'),
+                splitDebugInfoArgs: captureAny(named: 'splitDebugInfoArgs'),
+                aotOutputFile: captureAny(named: 'aotOutputFile'),
+                vmCodeFile: captureAny(named: 'vmCodeFile'),
+                analyzeSnapshotArtifact:
+                    ShorebirdArtifact.analyzeSnapshotMacosArm64,
+                genSnapshotArtifact: ShorebirdArtifact.genSnapshotMacosArm64,
+              ),
+            ).captured;
+            expect(
+              (captured[0] as File).path,
+              endsWith(p.join('App.framework', 'App')),
+            );
+            expect(captured[1], contains('--strip'));
+            expect((captured[2] as File).path, endsWith('out.arm64.aot'));
+            expect((captured[3] as File).path, endsWith('out.arm64.vmcode'));
+            expect(patcher.linkPercentage, equals(99));
+            expect(patcher.linkMetadata, equals({'linked': true}));
+          });
+
+          test('writes the linked arm64 symbols to the arm64 file', () async {
+            final splitDebugInfo = Directory.systemTemp.createTempSync();
+            when(
+              () =>
+                  argResults.wasParsed(CommonArguments.splitDebugInfoArg.name),
+            ).thenReturn(true);
+            when(
+              () => argResults[CommonArguments.splitDebugInfoArg.name],
+            ).thenReturn(splitDebugInfo.path);
+
+            await createPatchArtifacts();
+
+            final args =
+                verify(
+                      () => apple.runLinker(
+                        kernelFile: any(named: 'kernelFile'),
+                        releaseArtifact: any(named: 'releaseArtifact'),
+                        splitDebugInfoArgs: captureAny(
+                          named: 'splitDebugInfoArgs',
+                        ),
+                        aotOutputFile: any(named: 'aotOutputFile'),
+                        vmCodeFile: any(named: 'vmCodeFile'),
+                        analyzeSnapshotArtifact: any(
+                          named: 'analyzeSnapshotArtifact',
+                        ),
+                        genSnapshotArtifact: any(named: 'genSnapshotArtifact'),
+                      ),
+                    ).captured.single
+                    as List<String>;
+            final symbolsPath = p.join(
+              splitDebugInfo.path,
+              MacosPatcher.arm64SplitDebugInfoFileName,
+            );
+            expect(args, contains('--save-debugging-info=$symbolsPath'));
+          });
+
+          test('copies the link files for the arm64 snapshots', () async {
+            await createPatchArtifacts();
+
+            verify(
+              () => apple.copySupplementFilesToSnapshotDirs(
+                releaseSupplementDir: supplementDirectory,
+                releaseSnapshotDir: any(
+                  named: 'releaseSnapshotDir',
+                  that: isA<Directory>().having(
+                    (d) => d.path,
+                    'path',
+                    endsWith('App.framework'),
+                  ),
+                ),
+                patchSupplementDir: any(
+                  named: 'patchSupplementDir',
+                  that: isA<Directory>().having(
+                    (d) => d.path,
+                    'path',
+                    p.join(projectRoot.path, 'build', 'macos', 'shorebird'),
+                  ),
+                ),
+                patchSnapshotDir: any(named: 'patchSnapshotDir'),
+                patchSnapshotBaseName: 'out.arm64',
+              ),
+            ).called(1);
+          });
+
+          test(
+            'diffs the linked arm64 patch and the x86_64 snapshot',
+            () async {
+              final artifacts = await createPatchArtifacts();
+
+              expect(artifacts.keys, containsAll([Arch.x86_64, Arch.arm64]));
+              verify(
+                () => artifactManager.createDiff(
+                  releaseArtifactPath: arm64DiffBase.path,
+                  patchArtifactPath: any(
+                    named: 'patchArtifactPath',
+                    that: endsWith('out.arm64.vmcode'),
+                  ),
+                ),
+              ).called(1);
+              verify(
+                () => artifactManager.createDiff(
+                  releaseArtifactPath: x64DiffBase.path,
+                  patchArtifactPath: any(
+                    named: 'patchArtifactPath',
+                    that: endsWith(x64ElfAotSnapshotFileName),
+                  ),
+                ),
+              ).called(1);
+            },
+          );
+
+          group('when linking fails', () {
+            setUp(() {
+              when(
+                () => apple.runLinker(
+                  kernelFile: any(named: 'kernelFile'),
+                  releaseArtifact: any(named: 'releaseArtifact'),
+                  splitDebugInfoArgs: any(named: 'splitDebugInfoArgs'),
+                  aotOutputFile: any(named: 'aotOutputFile'),
+                  vmCodeFile: any(named: 'vmCodeFile'),
+                  analyzeSnapshotArtifact: any(
+                    named: 'analyzeSnapshotArtifact',
+                  ),
+                  genSnapshotArtifact: any(named: 'genSnapshotArtifact'),
+                ),
+              ).thenAnswer((_) async => const LinkResult.failure());
+            });
+
+            test('exits without creating a patch', () async {
+              await expectLater(
+                createPatchArtifacts,
+                exitsWithCode(ExitCode.software),
+              );
+              verifyNever(
+                () => artifactManager.createDiff(
+                  releaseArtifactPath: any(named: 'releaseArtifactPath'),
+                  patchArtifactPath: any(named: 'patchArtifactPath'),
+                ),
+              );
+            });
+          });
+        });
+
+        group('when the release does not link arm64', () {
+          test('diffs the arm64 snapshot without linking', () async {
+            final supplementDirectory = Directory.systemTemp.createTempSync();
+            File(
+              p.join(supplementDirectory.path, 'App.ct.link'),
+            ).createSync();
+
+            await runWithOverrides(
+              () => patcher.createPatchArtifacts(
+                appId: appId,
+                releaseId: releaseId,
+                releaseArtifact: releaseArtifactFile,
+                supplementDirectory: supplementDirectory,
+              ),
+            );
+
+            verifyNever(
+              () => apple.runLinker(
+                kernelFile: any(named: 'kernelFile'),
+                releaseArtifact: any(named: 'releaseArtifact'),
+                splitDebugInfoArgs: any(named: 'splitDebugInfoArgs'),
+                aotOutputFile: any(named: 'aotOutputFile'),
+                vmCodeFile: any(named: 'vmCodeFile'),
+                analyzeSnapshotArtifact: any(named: 'analyzeSnapshotArtifact'),
+                genSnapshotArtifact: any(named: 'genSnapshotArtifact'),
+              ),
+            );
+            verify(
+              () => artifactManager.createDiff(
+                releaseArtifactPath: arm64DiffBase.path,
+                patchArtifactPath: any(
+                  named: 'patchArtifactPath',
+                  that: endsWith(arm64ElfAotSnapshotFileName),
+                ),
+              ),
+            ).called(1);
+            expect(patcher.linkPercentage, isNull);
+          });
         });
 
         group('when generating the diff base fails', () {

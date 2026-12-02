@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:archive/archive_io.dart';
 import 'package:args/args.dart';
 import 'package:args/command_runner.dart';
 import 'package:mason_logger/mason_logger.dart';
@@ -7,6 +8,7 @@ import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as p;
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/api_error_exit.dart';
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/shorebird_logger.dart';
@@ -543,6 +545,32 @@ void main() {
           verifyNever(() => logger.err(any()));
         });
 
+        test('reports a CommandError with its own message and hint', () async {
+          final result = await captureJson(
+            () async => (await runWithOverrides<Future<int?>>(
+              () => guard(
+                () async => throw CommandError(
+                  message: 'Release not found: "9.9.9".',
+                  hint: 'Run `shorebird releases list`.',
+                  exitCode: ExitCode.software,
+                ),
+              ),
+              jsonMode: true,
+            ))!,
+          );
+
+          expect(result.exitCode, equals(ExitCode.software.code));
+          expect(
+            result.json['error'],
+            equals({
+              'code': 'process_exit',
+              'message': 'Release not found: "9.9.9".',
+              'hint': 'Run `shorebird releases list`.',
+            }),
+          );
+          verifyNever(() => logger.err(any()));
+        });
+
         test('reports a failed API call with its code and details', () async {
           final result = await captureJson(
             () async => (await runWithOverrides<Future<int?>>(
@@ -607,6 +635,49 @@ void main() {
           expect(captured, isEmpty);
         });
       });
+    });
+  });
+
+  group('extractVerifiedZip', () {
+    const entryName = 'lib/libapp.so';
+    late Directory tempDir;
+
+    setUp(() {
+      tempDir = Directory.systemTemp.createTempSync();
+    });
+
+    tearDown(() {
+      tempDir.deleteSync(recursive: true);
+    });
+
+    File writeZip({required bool damaged}) {
+      final bytes = damaged
+          ? damagedZipBytes()
+          : ZipEncoder().encode(
+              Archive()..addFile(ArchiveFile.string(entryName, 'a' * 4096)),
+            );
+      return File(p.join(tempDir.path, 'input.zip'))..writeAsBytesSync(bytes);
+    }
+
+    test('extracts a valid zip', () async {
+      final zip = writeZip(damaged: false);
+      final out = p.join(tempDir.path, 'out');
+
+      await extractVerifiedZip(zip.path, out);
+
+      expect(
+        File(p.join(out, entryName)).readAsStringSync(),
+        equals('a' * 4096),
+      );
+    });
+
+    test('throws on a damaged entry', () async {
+      final zip = writeZip(damaged: true);
+
+      await expectLater(
+        extractVerifiedZip(zip.path, p.join(tempDir.path, 'out')),
+        throwsA(isA<ArchiveException>()),
+      );
     });
   });
 }

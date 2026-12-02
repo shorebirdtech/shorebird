@@ -11,6 +11,40 @@ class _MockHttpClient extends Mock implements http.Client {}
 
 class _FakeBaseRequest extends Fake implements http.BaseRequest {}
 
+/// A `GET /plan` body shaped as the server sends it, with explicit nulls.
+Map<String, dynamic> _planJson() => {
+  'name': 'Pro',
+  'currency': 'usd',
+  'base_price': 2000,
+  'base_install_count': 50000,
+  'patch_install_credit': 0,
+  'patch_overage_limit': null,
+  'price_per_overage_install': null,
+  'current_period_start': '2026-12-01T00:00:00.000Z',
+  'current_period_end': '2027-01-01T00:00:00.000Z',
+  'cancel_at_period_end': false,
+  'is_tiered': false,
+  'is_trial': false,
+  'base_standing': 'paid',
+  'overage_standing': 'none',
+  'overage_state': 'unavailable',
+  'overage_blocked_by': null,
+  'overage_period_start': null,
+  'overage_period_end': null,
+  'features': <String>[],
+  'level': 'pro',
+  'minimum_releases_kept': null,
+  'max_team_size': null,
+  'available_roles': ['owner'],
+  'billing_interval': 'month',
+  'billing_interval_count': 1,
+  'subscriber_since': null,
+  'app_overage_cents_per_app': 2000,
+  'patch_overage_enabled': false,
+  'app_overage_enabled': false,
+  'overage_spend_cap_cents': 50000,
+};
+
 void main() {
   group(CodePushClient, () {
     const appId = 'app-id';
@@ -1425,6 +1459,470 @@ void main() {
       });
     });
 
+    group('symbols', () {
+      const releaseId = 7;
+      const patchId = 11;
+      const arch = 'aarch64';
+      const platform = ReleasePlatform.android;
+      const sessionUrl = 'https://storage.googleapis.com/session?upload_id=s';
+
+      late File symbols;
+
+      setUp(() {
+        final tempDir = Directory.systemTemp.createTempSync();
+        symbols = File(path.join(tempDir.path, 'app.sbsymbols'))
+          ..writeAsBytesSync([1, 2, 3, 4, 5, 6]);
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            Stream.value(
+              utf8.encode(
+                json.encode(
+                  const CreateSymbolsResponse(
+                    url: sessionUrl,
+                    uploadMethod: ArtifactUploadMethod.resumable,
+                  ),
+                ),
+              ),
+            ),
+            HttpStatus.ok,
+          ),
+        );
+      });
+
+      Future<List<http.BaseRequest>> capturedRequests() async {
+        return verify(
+          () => httpClient.send(captureAny()),
+        ).captured.cast<http.BaseRequest>();
+      }
+
+      group('createReleaseSymbols', () {
+        test('declares the symbols and PUTs them to the session', () async {
+          await expectLater(
+            codePushClient.createReleaseSymbols(
+              appId: appId,
+              releaseId: releaseId,
+              platform: platform,
+              arch: arch,
+              format: SymbolsFormat.sbsymbols,
+              compression: SymbolsCompression.gzip,
+              symbolsPath: symbols.path,
+            ),
+            completes,
+          );
+
+          final requests = await capturedRequests();
+          expect(requests, hasLength(2));
+          final create = requests.first as http.Request;
+          expect(create.method, equals('POST'));
+          expect(
+            create.url,
+            equals(v1('apps/$appId/releases/$releaseId/symbols')),
+          );
+          expect(create.hasHeaders(expectedHeaders), isTrue);
+          expect(
+            json.decode(create.body),
+            equals({
+              'platform': platform.name,
+              'arch': arch,
+              'format': 'sbsymbols',
+              'compression': 'gzip',
+              'size': 6,
+            }),
+          );
+          final upload = requests.last;
+          expect(upload.method, equals('PUT'));
+          expect(upload.url, equals(Uri.parse(sessionUrl)));
+          expect(upload.headers['content-range'], equals('bytes 0-5/6'));
+        });
+
+        test('throws when the server refuses the symbols', () async {
+          when(() => httpClient.send(any())).thenAnswer(
+            (_) async => http.StreamedResponse(
+              Stream.value(utf8.encode(json.encode(errorResponse))),
+              HttpStatus.forbidden,
+            ),
+          );
+
+          expect(
+            codePushClient.createReleaseSymbols(
+              appId: appId,
+              releaseId: releaseId,
+              platform: platform,
+              arch: arch,
+              format: SymbolsFormat.sbsymbols,
+              compression: SymbolsCompression.gzip,
+              symbolsPath: symbols.path,
+            ),
+            throwsA(
+              isA<CodePushException>().having(
+                (exception) => exception.statusCode,
+                'statusCode',
+                equals(HttpStatus.forbidden),
+              ),
+            ),
+          );
+        });
+      });
+
+      group('createPatchSymbols', () {
+        test('declares the symbols and PUTs them to the session', () async {
+          await expectLater(
+            codePushClient.createPatchSymbols(
+              appId: appId,
+              patchId: patchId,
+              platform: platform,
+              arch: arch,
+              format: SymbolsFormat.sbsymbols,
+              compression: SymbolsCompression.gzip,
+              symbolsPath: symbols.path,
+            ),
+            completes,
+          );
+
+          final requests = await capturedRequests();
+          expect(requests, hasLength(2));
+          final create = requests.first as http.Request;
+          expect(create.method, equals('POST'));
+          expect(
+            create.url,
+            equals(v1('apps/$appId/patches/$patchId/symbols')),
+          );
+          expect(
+            json.decode(create.body),
+            equals({
+              'platform': platform.name,
+              'arch': arch,
+              'format': 'sbsymbols',
+              'compression': 'gzip',
+              'size': 6,
+            }),
+          );
+          expect(requests.last.method, equals('PUT'));
+        });
+      });
+    });
+
+    group('patch assets', () {
+      const patchId = 11;
+      const blobHash =
+          '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+      const sessionUrl = 'https://storage.googleapis.com/session?upload_id=a';
+
+      group('createPatchAssetUploads', () {
+        test('requests upload sessions and decodes the response', () async {
+          const upload = PatchAssetBlobUpload(
+            hash: blobHash,
+            url: sessionUrl,
+            uploadMethod: ArtifactUploadMethod.resumable,
+          );
+          const expectedResponse = CreatePatchAssetUploadsResponse(
+            uploads: [upload],
+          );
+          when(() => httpClient.send(any())).thenAnswer(
+            (_) async => http.StreamedResponse(
+              Stream.value(utf8.encode(json.encode(expectedResponse))),
+              HttpStatus.ok,
+            ),
+          );
+
+          final result = await codePushClient.createPatchAssetUploads(
+            appId: appId,
+            patchId: patchId,
+            blobs: const [
+              PatchAssetBlobUploadRequest(hash: blobHash, size: 128),
+            ],
+          );
+
+          expect(result, equals(expectedResponse));
+          final request =
+              verify(() => httpClient.send(captureAny())).captured.single
+                  as http.Request;
+          expect(request.method, equals('POST'));
+          expect(
+            request.url,
+            equals(v1('apps/$appId/patches/$patchId/assets/uploads')),
+          );
+          expect(request.hasHeaders(expectedHeaders), isTrue);
+          expect(
+            json.decode(request.body),
+            equals({
+              'blobs': [
+                {'hash': blobHash, 'size': 128},
+              ],
+            }),
+          );
+        });
+
+        test('throws CodePushException when request fails', () async {
+          const limitError = ErrorResponse(
+            code: 'patch_asset_limit_exceeded',
+            message: 'Asset byte limit exceeded',
+          );
+          when(() => httpClient.send(any())).thenAnswer(
+            (_) async => http.StreamedResponse(
+              Stream.value(utf8.encode(json.encode(limitError))),
+              HttpStatus.requestEntityTooLarge,
+            ),
+          );
+
+          await expectLater(
+            codePushClient.createPatchAssetUploads(
+              appId: appId,
+              patchId: patchId,
+              blobs: const [
+                PatchAssetBlobUploadRequest(hash: blobHash, size: 128),
+              ],
+            ),
+            throwsA(
+              isA<CodePushException>()
+                  .having(
+                    (e) => e.statusCode,
+                    'statusCode',
+                    equals(HttpStatus.requestEntityTooLarge),
+                  )
+                  .having(
+                    (e) => e.code,
+                    'code',
+                    equals('patch_asset_limit_exceeded'),
+                  ),
+            ),
+          );
+        });
+      });
+
+      group('uploadPatchAssetBlob', () {
+        test('PUTs the blob bytes to the resumable session', () async {
+          final tempDir = Directory.systemTemp.createTempSync();
+          addTearDown(() => tempDir.deleteSync(recursive: true));
+          final blobFile = File(path.join(tempDir.path, 'blob.bin'))
+            ..writeAsBytesSync([1, 2, 3, 4]);
+          when(() => httpClient.send(any())).thenAnswer(
+            (_) async => http.StreamedResponse(
+              const Stream.empty(),
+              HttpStatus.ok,
+            ),
+          );
+
+          await expectLater(
+            codePushClient.uploadPatchAssetBlob(
+              upload: const PatchAssetBlobUpload(
+                hash: blobHash,
+                url: sessionUrl,
+                uploadMethod: ArtifactUploadMethod.resumable,
+              ),
+              path: blobFile.path,
+            ),
+            completes,
+          );
+
+          final request =
+              verify(() => httpClient.send(captureAny())).captured.single
+                  as http.BaseRequest;
+          expect(request.method, equals('PUT'));
+          expect(request.url, equals(Uri.parse(sessionUrl)));
+          expect(request.headers['content-range'], equals('bytes 0-3/4'));
+        });
+
+        test(
+          'PUTs an empty body with Content-Range bytes */0 for a 0-byte blob',
+          () async {
+            final tempDir = Directory.systemTemp.createTempSync();
+            addTearDown(() => tempDir.deleteSync(recursive: true));
+            final blobFile = File(path.join(tempDir.path, 'empty.bin'))
+              ..writeAsBytesSync(const []);
+            when(() => httpClient.send(any())).thenAnswer(
+              (_) async => http.StreamedResponse(
+                const Stream.empty(),
+                HttpStatus.ok,
+              ),
+            );
+
+            await expectLater(
+              codePushClient.uploadPatchAssetBlob(
+                upload: const PatchAssetBlobUpload(
+                  hash: blobHash,
+                  url: sessionUrl,
+                  uploadMethod: ArtifactUploadMethod.resumable,
+                ),
+                path: blobFile.path,
+              ),
+              completes,
+            );
+
+            final request =
+                verify(() => httpClient.send(captureAny())).captured.single
+                    as http.Request;
+            expect(request.method, equals('PUT'));
+            expect(request.url, equals(Uri.parse(sessionUrl)));
+            expect(request.bodyBytes, isEmpty);
+            expect(request.headers['content-range'], equals('bytes */0'));
+          },
+        );
+
+        test(
+          'retries a 0-byte blob upload on transient 5xx failure',
+          () async {
+            final tempDir = Directory.systemTemp.createTempSync();
+            addTearDown(() => tempDir.deleteSync(recursive: true));
+            final blobFile = File(path.join(tempDir.path, 'empty.bin'))
+              ..writeAsBytesSync(const []);
+            final responses = <http.StreamedResponse>[
+              http.StreamedResponse(
+                const Stream.empty(),
+                HttpStatus.serviceUnavailable,
+              ),
+              http.StreamedResponse(
+                const Stream.empty(),
+                HttpStatus.ok,
+              ),
+            ];
+            when(
+              () => httpClient.send(any()),
+            ).thenAnswer((_) async => responses.removeAt(0));
+
+            await expectLater(
+              codePushClient.uploadPatchAssetBlob(
+                upload: const PatchAssetBlobUpload(
+                  hash: blobHash,
+                  url: sessionUrl,
+                  uploadMethod: ArtifactUploadMethod.resumable,
+                ),
+                path: blobFile.path,
+              ),
+              completes,
+            );
+
+            final requests = verify(
+              () => httpClient.send(captureAny()),
+            ).captured.cast<http.Request>();
+            expect(requests, hasLength(2));
+            for (final request in requests) {
+              expect(request.method, equals('PUT'));
+              expect(request.url, equals(Uri.parse(sessionUrl)));
+              expect(request.bodyBytes, isEmpty);
+              expect(request.headers['content-range'], equals('bytes */0'));
+            }
+          },
+        );
+      });
+
+      group('commitPatchAssets', () {
+        const assets = {
+          'assets/logo.png': PatchAssetManifestEntry(
+            hash: blobHash,
+            size: 128,
+            encoding: 'whole',
+          ),
+        };
+
+        test('commits the manifest and decodes the response', () async {
+          const expectedResponse = CommitPatchAssetManifestResponse(
+            hash: blobHash,
+            assetBytes: 128,
+            hashSignature: 'sig-123',
+          );
+          when(() => httpClient.send(any())).thenAnswer(
+            (_) async => http.StreamedResponse(
+              Stream.value(utf8.encode(json.encode(expectedResponse))),
+              HttpStatus.ok,
+            ),
+          );
+
+          final result = await codePushClient.commitPatchAssets(
+            appId: appId,
+            patchId: patchId,
+            assets: assets,
+          );
+
+          expect(result, equals(expectedResponse));
+          final request =
+              verify(() => httpClient.send(captureAny())).captured.single
+                  as http.Request;
+          expect(request.method, equals('POST'));
+          expect(
+            request.url,
+            equals(v1('apps/$appId/patches/$patchId/assets/commit')),
+          );
+          expect(request.hasHeaders(expectedHeaders), isTrue);
+          expect(
+            json.decode(request.body),
+            equals({
+              'assets': {
+                'assets/logo.png': {
+                  'hash': blobHash,
+                  'size': 128,
+                  'encoding': 'whole',
+                },
+              },
+            }),
+          );
+        });
+
+        test('includes hash_signature when provided', () async {
+          const expectedResponse = CommitPatchAssetManifestResponse(
+            hash: blobHash,
+            assetBytes: 128,
+            hashSignature: 'customer-sig',
+          );
+          when(() => httpClient.send(any())).thenAnswer(
+            (_) async => http.StreamedResponse(
+              Stream.value(utf8.encode(json.encode(expectedResponse))),
+              HttpStatus.ok,
+            ),
+          );
+
+          final result = await codePushClient.commitPatchAssets(
+            appId: appId,
+            patchId: patchId,
+            assets: assets,
+            hashSignature: 'customer-sig',
+          );
+
+          expect(result, equals(expectedResponse));
+          final request =
+              verify(() => httpClient.send(captureAny())).captured.single
+                  as http.Request;
+          expect(
+            json.decode(request.body),
+            equals({
+              'assets': {
+                'assets/logo.png': {
+                  'hash': blobHash,
+                  'size': 128,
+                  'encoding': 'whole',
+                },
+              },
+              'hash_signature': 'customer-sig',
+            }),
+          );
+        });
+
+        test('throws CodePushException when commit fails', () async {
+          when(() => httpClient.send(any())).thenAnswer(
+            (_) async => http.StreamedResponse(
+              Stream.value(utf8.encode(json.encode(errorResponse))),
+              HttpStatus.conflict,
+            ),
+          );
+
+          await expectLater(
+            codePushClient.commitPatchAssets(
+              appId: appId,
+              patchId: patchId,
+              assets: assets,
+            ),
+            throwsA(
+              isA<CodePushException>().having(
+                (e) => e.statusCode,
+                'statusCode',
+                equals(HttpStatus.conflict),
+              ),
+            ),
+          );
+        });
+      });
+    });
+
     group('createApp', () {
       test('makes the correct request', () async {
         codePushClient
@@ -1631,6 +2129,54 @@ void main() {
         expect(request.method, equals('POST'));
         expect(request.url, equals(v1('apps/$appId/patches')));
         expect(request.hasHeaders(expectedHeaders), isTrue);
+      });
+
+      test('sends the link fields when given', () async {
+        codePushClient
+            .createPatch(
+              appId: appId,
+              releaseId: releaseId,
+              metadata: {'foo': 'bar'},
+              platform: ReleasePlatform.ios,
+              linkKey: 'abc123',
+              gitSha: 'abc123',
+              gitDirty: false,
+            )
+            .ignore();
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(
+          json.decode(request.body),
+          equals({
+            'release_id': releaseId,
+            'metadata': {'foo': 'bar'},
+            'platform': 'ios',
+            'link_key': 'abc123',
+            'git_sha': 'abc123',
+            'git_dirty': false,
+          }),
+        );
+      });
+
+      test('omits the link fields when not given', () async {
+        codePushClient
+            .createPatch(
+              appId: appId,
+              releaseId: releaseId,
+              metadata: {'foo': 'bar'},
+            )
+            .ignore();
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(
+          json.decode(request.body),
+          equals({
+            'release_id': releaseId,
+            'metadata': {'foo': 'bar'},
+          }),
+        );
       });
 
       test('throws an exception if the http request fails (unknown)', () async {
@@ -1870,6 +2416,118 @@ void main() {
       });
     });
 
+    group('createBuildRun', () {
+      const appId = 'test-app-id';
+      final request = CreateBuildRunRequest(
+        runId: 'run-id',
+        command: BuildRunCommand.patch,
+        platform: ReleasePlatform.ios,
+        outcome: BuildRunOutcome.failed,
+        reason: BuildRunFailureReason.linkPercentage,
+        releaseId: 1,
+        startedAt: DateTime.utc(2026, 11, 10),
+        durationMs: 1000,
+        dryRun: false,
+      );
+
+      test('posts the run to the app', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            Stream.value(
+              utf8.encode(
+                json.encode({
+                  'id': 7,
+                  'artifact_uploads': [
+                    {
+                      'id': 3,
+                      'kind': 'debug_bundle',
+                      'shared_by': 'flag',
+                      'upload_url': 'https://storage.example/session',
+                    },
+                  ],
+                }),
+              ),
+            ),
+            HttpStatus.created,
+          ),
+        );
+
+        final response = await codePushClient.createBuildRun(
+          appId: appId,
+          request: request,
+        );
+
+        expect(
+          response,
+          equals(
+            CreateBuildRunResponse(
+              id: 7,
+              artifactUploads: [
+                RunArtifactUpload(
+                  id: 3,
+                  kind: RunArtifactKind.debugBundle,
+                  sharedBy: RunArtifactSharedBy.flag,
+                  uploadUrl: Uri.parse('https://storage.example/session'),
+                ),
+              ],
+            ),
+          ),
+        );
+
+        final sent =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(sent.method, equals('POST'));
+        expect(sent.url, equals(v1('apps/$appId/runs')));
+        expect(sent.hasHeaders(expectedHeaders), isTrue);
+        expect(json.decode(sent.body), equals(request.toJson()));
+      });
+
+      test('throws a CodePushException when the server refuses', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async =>
+              http.StreamedResponse(const Stream.empty(), HttpStatus.forbidden),
+        );
+
+        await expectLater(
+          codePushClient.createBuildRun(appId: appId, request: request),
+          throwsA(isA<CodePushException>()),
+        );
+      });
+    });
+
+    group('uploadRunArtifact', () {
+      test('puts the file to the upload session', () async {
+        final dir = Directory.systemTemp.createTempSync();
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final file = File('${dir.path}/patch-debug.zip')
+          ..writeAsBytesSync([1, 2, 3]);
+        final upload = RunArtifactUpload(
+          id: 3,
+          kind: RunArtifactKind.debugBundle,
+          sharedBy: RunArtifactSharedBy.setting,
+          uploadUrl: Uri.parse('https://storage.example/session'),
+        );
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async =>
+              http.StreamedResponse(const Stream.empty(), HttpStatus.ok),
+        );
+
+        await codePushClient.uploadRunArtifact(
+          upload: upload,
+          path: file.path,
+        );
+
+        final sent =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(sent.method, equals('PUT'));
+        expect(sent.url, equals(upload.uploadUrl));
+        expect(sent.headers['content-range'], equals('bytes 0-2/3'));
+        expect(sent.bodyBytes, equals([1, 2, 3]));
+      });
+    });
+
     group('updateReleaseStatus', () {
       const appId = 'test-app-id';
       const releaseId = 42;
@@ -2053,6 +2711,88 @@ void main() {
           codePushClient.updateApp(appId: appId, displayName: displayName),
           completes,
         );
+      });
+    });
+
+    group('archiveApp', () {
+      test('makes the correct request', () async {
+        codePushClient.archiveApp(appId: appId).ignore();
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(request.method, equals('POST'));
+        expect(request.url, equals(v1('apps/$appId/archive')));
+        expect(request.hasHeaders(expectedHeaders), isTrue);
+      });
+
+      test('throws an exception if the http request fails', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            Stream.value(utf8.encode(json.encode(errorResponse.toJson()))),
+            HttpStatus.failedDependency,
+          ),
+        );
+
+        expect(
+          codePushClient.archiveApp(appId: appId),
+          throwsA(
+            isA<CodePushException>().having(
+              (e) => e.message,
+              'message',
+              errorResponse.message,
+            ),
+          ),
+        );
+      });
+
+      test('completes when request succeeds', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async =>
+              http.StreamedResponse(const Stream.empty(), HttpStatus.noContent),
+        );
+
+        await expectLater(codePushClient.archiveApp(appId: appId), completes);
+      });
+    });
+
+    group('unarchiveApp', () {
+      test('makes the correct request', () async {
+        codePushClient.unarchiveApp(appId: appId).ignore();
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(request.method, equals('POST'));
+        expect(request.url, equals(v1('apps/$appId/unarchive')));
+        expect(request.hasHeaders(expectedHeaders), isTrue);
+      });
+
+      test('throws an exception if the http request fails', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            Stream.value(utf8.encode(json.encode(errorResponse.toJson()))),
+            HttpStatus.failedDependency,
+          ),
+        );
+
+        expect(
+          codePushClient.unarchiveApp(appId: appId),
+          throwsA(
+            isA<CodePushException>().having(
+              (e) => e.message,
+              'message',
+              errorResponse.message,
+            ),
+          ),
+        );
+      });
+
+      test('completes when request succeeds', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async =>
+              http.StreamedResponse(const Stream.empty(), HttpStatus.noContent),
+        );
+
+        await expectLater(codePushClient.unarchiveApp(appId: appId), completes);
       });
     });
 
@@ -2587,14 +3327,26 @@ void main() {
     });
 
     group('getApps', () {
-      test('makes the correct request', () async {
-        codePushClient.getApps().ignore();
-        final request =
-            verify(() => httpClient.send(captureAny())).captured.single
-                as http.BaseRequest;
-        expect(request.method, equals('GET'));
-        expect(request.url, equals(v1('apps')));
-        expect(request.hasHeaders(expectedHeaders), isTrue);
+      group('makes the correct request', () {
+        test('when includeArchived is not specified', () async {
+          codePushClient.getApps().ignore();
+          final request =
+              verify(() => httpClient.send(captureAny())).captured.single
+                  as http.BaseRequest;
+          expect(request.method, equals('GET'));
+          expect(request.url, equals(v1('apps')));
+          expect(request.hasHeaders(expectedHeaders), isTrue);
+        });
+
+        test('when includeArchived is true', () async {
+          codePushClient.getApps(includeArchived: true).ignore();
+          final request =
+              verify(() => httpClient.send(captureAny())).captured.single
+                  as http.BaseRequest;
+          expect(request.method, equals('GET'));
+          expect(request.url, equals(v1('apps?includeArchived=true')));
+          expect(request.hasHeaders(expectedHeaders), isTrue);
+        });
       });
 
       test('throws an exception if the http request fails (unknown)', () async {
@@ -3084,10 +3836,90 @@ void main() {
             .ignore();
         final request =
             verify(() => httpClient.send(captureAny())).captured.single
-                as http.BaseRequest;
+                as http.Request;
         expect(request.method, equals('POST'));
         expect(request.url, equals(v1('apps/$appId/patches/promote')));
         expect(request.hasHeaders(expectedHeaders), isTrue);
+        expect(
+          json.decode(request.body),
+          equals({'patch_id': patchId, 'channel_id': channelId}),
+        );
+      });
+
+      test('sends rollout_percentage when given', () async {
+        codePushClient
+            .promotePatch(
+              appId: appId,
+              patchId: patchId,
+              channelId: channelId,
+              rolloutPercentage: 12.5,
+            )
+            .ignore();
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(
+          json.decode(request.body),
+          equals({
+            'patch_id': patchId,
+            'channel_id': channelId,
+            'rollout_percentage': 12.5,
+          }),
+        );
+      });
+
+      test('sends the timed rollout schedule when given', () async {
+        codePushClient
+            .promotePatch(
+              appId: appId,
+              patchId: patchId,
+              channelId: channelId,
+              rolloutSteps: const [
+                RolloutStep(percentage: 1, durationMinutes: 240),
+                RolloutStep(percentage: 100),
+              ],
+              rolloutPauseWeekends: true,
+              rolloutTimezone: 'America/New_York',
+            )
+            .ignore();
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(
+          json.decode(request.body),
+          equals({
+            'patch_id': patchId,
+            'channel_id': channelId,
+            'rollout_steps': [
+              {'percentage': 1, 'duration_minutes': 240},
+              {'percentage': 100},
+            ],
+            'rollout_pause_weekends': true,
+            'rollout_timezone': 'America/New_York',
+          }),
+        );
+      });
+
+      test('sends platforms when given', () async {
+        codePushClient
+            .promotePatch(
+              appId: appId,
+              patchId: patchId,
+              channelId: channelId,
+              platforms: [ReleasePlatform.android],
+            )
+            .ignore();
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(
+          json.decode(request.body),
+          equals({
+            'patch_id': patchId,
+            'channel_id': channelId,
+            'platforms': ['android'],
+          }),
+        );
       });
 
       test('throws an exception if the http request fails (unknown)', () async {
@@ -3166,6 +3998,123 @@ void main() {
       });
     });
 
+    group('setPatchRollout', () {
+      const releaseId = 7;
+      const patchId = 11;
+
+      Future<void> setPatchRollout() => codePushClient.setPatchRollout(
+        appId: appId,
+        releaseId: releaseId,
+        patchId: patchId,
+        request: const SetPatchRolloutPercentageRequest(rolloutPercentage: 50),
+      );
+
+      test('makes the correct request', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            const Stream.empty(),
+            HttpStatus.noContent,
+          ),
+        );
+
+        await setPatchRollout();
+
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(request.method, equals('PUT'));
+        expect(
+          request.url,
+          equals(
+            v1('apps/$appId/releases/$releaseId/patches/$patchId/rollout'),
+          ),
+        );
+        expect(request.hasHeaders(expectedHeaders), isTrue);
+        expect(
+          json.decode(request.body),
+          equals({'rollout_percentage': 50}),
+        );
+      });
+
+      test('sends the timed rollout schedule when given', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            const Stream.empty(),
+            HttpStatus.noContent,
+          ),
+        );
+
+        await codePushClient.setPatchRollout(
+          appId: appId,
+          releaseId: releaseId,
+          patchId: patchId,
+          request: const SetPatchRolloutScheduleRequest(
+            rolloutSteps: [
+              RolloutStep(percentage: 10, durationMinutes: 720),
+              RolloutStep(percentage: 100),
+            ],
+            rolloutPauseWeekends: true,
+            rolloutTimezone: 'America/New_York',
+          ),
+        );
+
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(
+          json.decode(request.body),
+          equals({
+            'rollout_steps': [
+              {'percentage': 10, 'duration_minutes': 720},
+              {'percentage': 100},
+            ],
+            'rollout_pause_weekends': true,
+            'rollout_timezone': 'America/New_York',
+          }),
+        );
+      });
+
+      test('throws an exception if the http request fails (unknown)', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            const Stream.empty(),
+            HttpStatus.badRequest,
+          ),
+        );
+
+        expect(
+          setPatchRollout(),
+          throwsA(
+            isA<CodePushException>().having(
+              (e) => e.message,
+              'message',
+              CodePushClient.unknownErrorMessageFor(HttpStatus.badRequest),
+            ),
+          ),
+        );
+      });
+
+      test('throws a conflict exception on 409', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            Stream.value(utf8.encode(json.encode(errorResponse.toJson()))),
+            HttpStatus.conflict,
+          ),
+        );
+
+        expect(
+          setPatchRollout(),
+          throwsA(
+            isA<CodePushConflictException>().having(
+              (e) => e.message,
+              'message',
+              errorResponse.message,
+            ),
+          ),
+        );
+      });
+    });
+
     group('rollbackPatch', () {
       const releaseId = 7;
       const patchId = 11;
@@ -3195,6 +4144,48 @@ void main() {
           ),
         );
         expect(request.hasHeaders(expectedHeaders), isTrue);
+      });
+
+      test('sends no body without platforms', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async =>
+              http.StreamedResponse(const Stream.empty(), HttpStatus.noContent),
+        );
+
+        await codePushClient.rollbackPatch(
+          appId: appId,
+          releaseId: releaseId,
+          patchId: patchId,
+        );
+
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(request.body, isEmpty);
+      });
+
+      test('sends platforms when given', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async =>
+              http.StreamedResponse(const Stream.empty(), HttpStatus.noContent),
+        );
+
+        await codePushClient.rollbackPatch(
+          appId: appId,
+          releaseId: releaseId,
+          patchId: patchId,
+          platforms: [ReleasePlatform.ios],
+        );
+
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(
+          json.decode(request.body),
+          equals({
+            'platforms': ['ios'],
+          }),
+        );
       });
 
       test('returns false on 304 Not Modified (idempotent)', () async {
@@ -3314,6 +4305,48 @@ void main() {
           ),
         );
         expect(request.hasHeaders(expectedHeaders), isTrue);
+      });
+
+      test('sends no body without platforms', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async =>
+              http.StreamedResponse(const Stream.empty(), HttpStatus.noContent),
+        );
+
+        await codePushClient.rollforwardPatch(
+          appId: appId,
+          releaseId: releaseId,
+          patchId: patchId,
+        );
+
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(request.body, isEmpty);
+      });
+
+      test('sends platforms when given', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async =>
+              http.StreamedResponse(const Stream.empty(), HttpStatus.noContent),
+        );
+
+        await codePushClient.rollforwardPatch(
+          appId: appId,
+          releaseId: releaseId,
+          patchId: patchId,
+          platforms: [ReleasePlatform.ios],
+        );
+
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(
+          json.decode(request.body),
+          equals({
+            'platforms': ['ios'],
+          }),
+        );
       });
 
       test('returns false on 304 Not Modified (idempotent)', () async {
@@ -4781,6 +5814,185 @@ void main() {
         });
       });
     }
+
+    group('getPlan', () {
+      test('throws when the request fails', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            const Stream.empty(),
+            HttpStatus.failedDependency,
+          ),
+        );
+        expect(codePushClient.getPlan(), throwsA(isA<CodePushException>()));
+      });
+
+      test('returns the plan', () async {
+        final plan = Plan(
+          name: 'Pro',
+          currency: 'usd',
+          basePrice: 2000,
+          baseInstallCount: 50000,
+          patchInstallCredit: 0,
+          patchOverageLimit: null,
+          pricePerOverageInstall: null,
+          currentPeriodStart: DateTime.utc(2026, 12),
+          currentPeriodEnd: DateTime.utc(2027),
+          cancelAtPeriodEnd: false,
+          isTiered: false,
+          isTrial: false,
+          baseStanding: 'paid',
+          overageStanding: 'paid',
+          overageState: 'capped',
+          overageBlockedBy: null,
+          overagePeriodStart: null,
+          overagePeriodEnd: null,
+          features: const [],
+          level: 'pro',
+          minimumReleasesKept: null,
+          maxTeamSize: null,
+          availableRoles: const [Role.owner],
+          billingInterval: 'month',
+          billingIntervalCount: 1,
+          subscriberSince: null,
+          appOverageCentsPerApp: 2000,
+          patchOverageEnabled: true,
+          appOverageEnabled: false,
+          overageSpendCapCents: 50000,
+        );
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            Stream.value(utf8.encode(json.encode(plan.toJson()))),
+            HttpStatus.ok,
+          ),
+        );
+        expect(await codePushClient.getPlan(), equals(plan));
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.BaseRequest;
+        expect(request.method, equals('GET'));
+        expect(request.url, equals(v1('plan')));
+      });
+    });
+
+    test('getPlan parses an explicit null spend cap', () async {
+      final body = _planJson()..['overage_spend_cap_cents'] = null;
+      when(() => httpClient.send(any())).thenAnswer(
+        (_) async => http.StreamedResponse(
+          Stream.value(utf8.encode(json.encode(body))),
+          HttpStatus.ok,
+        ),
+      );
+      expect((await codePushClient.getPlan()).overageSpendCapCents, isNull);
+    });
+
+    group('updateOverageSettings', () {
+      setUp(() {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async =>
+              http.StreamedResponse(const Stream.empty(), HttpStatus.noContent),
+        );
+      });
+
+      test('sends only the settings given', () async {
+        await codePushClient.updateOverageSettings(
+          patchOverageEnabled: true,
+          overageSpendCapCents: 50000,
+        );
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(request.method, equals('PATCH'));
+        expect(request.url, equals(v1('users/me')));
+        expect(json.decode(request.body), {
+          'patch_overage_enabled': true,
+          'overage_spend_cap_cents': 50000,
+        });
+      });
+
+      test('removes the spend cap', () async {
+        await codePushClient.updateOverageSettings(
+          appOverageEnabled: false,
+          removeOverageSpendCap: true,
+        );
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(json.decode(request.body), {
+          'app_overage_enabled': false,
+          'remove_overage_spend_cap': true,
+        });
+      });
+
+      test('throws when the request fails', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            Stream.value(utf8.encode(json.encode(errorResponse.toJson()))),
+            HttpStatus.forbidden,
+          ),
+        );
+        expect(
+          codePushClient.updateOverageSettings(patchOverageEnabled: true),
+          throwsA(isA<CodePushException>()),
+        );
+      });
+    });
+
+    group('createBillingPortalSession', () {
+      final returnUrl = Uri.parse('https://console.shorebird.dev/account/plan');
+
+      setUp(() {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            Stream.value(
+              utf8.encode(
+                json.encode({'url': 'https://billing.stripe.com/p/session/x'}),
+              ),
+            ),
+            HttpStatus.ok,
+          ),
+        );
+      });
+
+      test('returns the session URL', () async {
+        final url = await codePushClient.createBillingPortalSession(
+          returnUrl: returnUrl,
+        );
+        expect(url, Uri.parse('https://billing.stripe.com/p/session/x'));
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(request.method, equals('POST'));
+        expect(request.url, equals(v1('users/me/billing/portal')));
+        expect(json.decode(request.body), {'return_url': '$returnUrl'});
+      });
+
+      test('asks for the payment method form', () async {
+        await codePushClient.createBillingPortalSession(
+          returnUrl: returnUrl,
+          paymentMethodUpdate: true,
+        );
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(json.decode(request.body), {
+          'return_url': '$returnUrl',
+          'flow': 'payment_method_update',
+        });
+      });
+
+      test('throws when the request fails', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            Stream.value(utf8.encode(json.encode(errorResponse.toJson()))),
+            HttpStatus.conflict,
+          ),
+        );
+        expect(
+          codePushClient.createBillingPortalSession(returnUrl: returnUrl),
+          throwsA(isA<CodePushException>()),
+        );
+      });
+    });
 
     group('getPlanLevel', () {
       group('when request fails', () {
