@@ -104,6 +104,9 @@ abstract final class MachOLoadCommandType {
 
   /// Exports trie (`LC_DYLD_EXPORTS_TRIE`).
   static const int dyldExportsTrie = 0x80000033;
+
+  /// Chained fixups (`LC_DYLD_CHAINED_FIXUPS`).
+  static const int dyldChainedFixups = 0x80000034;
 }
 
 /// Mach-O symbol table `n_type` bit masks and stab constants.
@@ -549,6 +552,54 @@ class MachOCodeSignature {
 
   /// Raw signature bytes.
   final Uint8List bytes;
+}
+
+/// {@template macho_chained_fixup}
+/// A single rebase or bind pointer fixup from `LC_DYLD_CHAINED_FIXUPS`.
+/// {@endtemplate}
+@immutable
+class MachOChainedFixup {
+  /// Creates a rebase fixup pointing to [target] at slot [address].
+  const MachOChainedFixup.rebase({
+    required this.address,
+    required int this.target,
+  }) : isBind = false,
+       symbolName = null,
+       addend = 0,
+       libOrdinal = 0,
+       isWeakImport = false;
+
+  /// Creates a bind fixup resolving [symbolName] at slot [address].
+  const MachOChainedFixup.bind({
+    required this.address,
+    required String this.symbolName,
+    this.addend = 0,
+    this.libOrdinal = 1,
+    this.isWeakImport = false,
+  }) : isBind = true,
+       target = null;
+
+  /// Virtual address of the 64-bit pointer slot.
+  final int address;
+
+  /// Whether this fixup binds an external symbol (`true`) or rebases an
+  /// internal pointer (`false`).
+  final bool isBind;
+
+  /// Target virtual address for rebase fixups, or `null` for bind fixups.
+  final int? target;
+
+  /// Imported symbol name for bind fixups, or `null` for rebase fixups.
+  final String? symbolName;
+
+  /// Signed addend for bind fixups (`0` for rebase fixups).
+  final int addend;
+
+  /// Library ordinal for bind fixups (`0` for rebase fixups).
+  final int libOrdinal;
+
+  /// Whether a bind fixup is a weak import (`false` for rebase fixups).
+  final bool isWeakImport;
 }
 
 /// {@template macho_canonical_instruction}

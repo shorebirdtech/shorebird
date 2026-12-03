@@ -10,6 +10,7 @@ export 'src/macho_differ.dart'
 export 'src/macho_parser.dart'
     show
         MachOCanonicalInstruction,
+        MachOChainedFixup,
         MachOCodeSignature,
         MachOCpuType,
         MachODylib,
