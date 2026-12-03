@@ -128,6 +128,27 @@ void main() {
         });
       });
 
+      group('publicKeyBits', () {
+        test('returns the modulus size', () {
+          expect(
+            codeSigner.publicKeyBits(publicKeyFile.readAsStringSync()),
+            2048,
+          );
+          expect(
+            codeSigner.publicKeyBits(
+              File(
+                p.join(cryptoFixturesBasePath, 'public_3072.pem'),
+              ).readAsStringSync(),
+            ),
+            3072,
+          );
+        });
+
+        test('returns null for something not a public key', () {
+          expect(codeSigner.publicKeyBits('not a key'), isNull);
+        });
+      });
+
       group('canonicalPublicKeyPem', () {
         Matcher refusedWithout(String keyText) => throwsA(
           isA<InvalidPublicKeyException>()
