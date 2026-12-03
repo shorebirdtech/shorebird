@@ -432,6 +432,14 @@ abstract class CachedArtifact {
     final updateProgress = logger.progress('Downloading $fileName...');
 
     final url = await storageUrl;
+    // Looked up before the request, so a damaged list fails without one.
+    final PinnedChecksum? pinned;
+    try {
+      pinned = pinnedChecksumFor(url);
+    } catch (_) {
+      updateProgress.fail();
+      rethrow;
+    }
     final request = http.Request('GET', Uri.parse(url));
     final http.StreamedResponse response;
     try {
@@ -465,7 +473,6 @@ allowed to access $url.''');
     final artifactDirectory = Directory(p.dirname(file.path));
     Directory? downloadDirectory;
     try {
-      final pinned = pinnedChecksumFor(url);
       var stream = response.stream;
       if (pinned != null) {
         // Check the bytes as served (for the patch tool, the zip) before

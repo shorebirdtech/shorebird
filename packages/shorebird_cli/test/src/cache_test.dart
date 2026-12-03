@@ -1103,13 +1103,48 @@ void main() {
               ),
             );
 
+            verifyNever(() => httpClient.send(any()));
+            verify(() => progress.fail()).called(3);
+          });
+
+          test('downloads a path the file does not list unchecked', () async {
+            pin({'$perEngine/some-other-tool': servedSha256});
+
+            await expectLater(
+              runWithOverrides(() => cache.updateAll(Duration.zero)),
+              completes,
+            );
+
             verifyNever(
-              () => artifactManager.extractZip(
-                zipFile: any(named: 'zipFile'),
-                outputDirectory: any(named: 'outputDirectory'),
+              () => checksumChecker.checkFile(any(), servedSha256),
+            );
+          });
+
+          test('leaves nothing behind when a download mismatches', () async {
+            pin({'$perEngine/aot-tools.dill': '0' * 64});
+            final systemTemp = Directory.systemTemp.createTempSync();
+            final aotToolsDirectory = runWithOverrides(
+              () => cache.getArtifactDirectory('aot-tools'),
+            );
+
+            await expectLater(
+              IOOverrides.runZoned(
+                () => runWithOverrides(() => cache.updateAll(Duration.zero)),
+                getSystemTempDirectory: () => systemTemp,
+              ),
+              throwsA(isA<CacheUpdateFailure>()),
+            );
+
+            final aotTools = File(
+              p.join(
+                aotToolsDirectory.path,
+                shorebirdEngineRevision,
+                'aot-tools.dill',
               ),
             );
-            verify(() => progress.fail()).called(3);
+            expect(aotTools.existsSync(), isFalse);
+            expect(File('${aotTools.path}.stamp').existsSync(), isFalse);
+            expect(systemTemp.listSync(), isEmpty);
           });
 
           test('fails without extracting when a download mismatches', () async {
@@ -1258,6 +1293,7 @@ void main() {
     late ShorebirdLogger logger;
     late TestNativePlatform platform;
     late Progress progress;
+    late ShorebirdEnv shorebirdEnv;
     late _TestCachedArtifact cachedArtifact;
 
     R runWithOverrides<R>(R Function() body) {
@@ -1267,6 +1303,7 @@ void main() {
           checksumCheckerRef.overrideWith(() => checksumChecker),
           httpClientRef.overrideWith(() => httpClient),
           loggerRef.overrideWith(() => logger),
+          shorebirdEnvRef.overrideWith(() => shorebirdEnv),
         },
       );
     }
@@ -1283,6 +1320,9 @@ void main() {
       logger = MockShorebirdLogger();
       platform = TestNativePlatform();
       progress = MockProgress();
+      shorebirdEnv = MockShorebirdEnv();
+
+      when(() => shorebirdEnv.downloadUrl).thenReturn(defaultDownloadUrl);
 
       when(() => httpClient.send(any())).thenAnswer(
         (_) async =>
