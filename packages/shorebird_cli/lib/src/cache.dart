@@ -16,6 +16,7 @@ import 'package:shorebird_cli/src/extensions/directory.dart';
 import 'package:shorebird_cli/src/flutter_version_constraints.dart';
 import 'package:shorebird_cli/src/http_client/http_client.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
+import 'package:shorebird_cli/src/pinned_checksums.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/shorebird_artifacts.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
@@ -388,7 +389,9 @@ abstract class CachedArtifact {
   /// The SHA256 checksum of the artifact binary.
   ///
   /// When null, the checksum is not verified and the downloaded artifact
-  /// is assumed to be correct.
+  /// is assumed to be correct. Separately, [update] checks a download against
+  /// the checksum the Flutter checkout pins for its URL, if any (see
+  /// [pinnedChecksumFor]).
   String? get checksum;
 
   /// Extract the artifact from the provided [stream] to the [outputPath].
@@ -429,6 +432,14 @@ abstract class CachedArtifact {
     final updateProgress = logger.progress('Downloading $fileName...');
 
     final url = await storageUrl;
+    // Looked up before the request, so a damaged list fails without one.
+    final PinnedChecksum? pinned;
+    try {
+      pinned = pinnedChecksumFor(url);
+    } catch (_) {
+      updateProgress.fail();
+      rethrow;
+    }
     final request = http.Request('GET', Uri.parse(url));
     final http.StreamedResponse response;
     try {
@@ -460,11 +471,29 @@ allowed to access $url.''');
 
     final extractProgress = logger.progress('Extracting $fileName...');
     final artifactDirectory = Directory(p.dirname(file.path));
+    Directory? downloadDirectory;
     try {
-      await extractArtifact(response.stream, artifactDirectory.path);
+      var stream = response.stream;
+      if (pinned != null) {
+        // Check the bytes as served (for the patch tool, the zip) before
+        // extracting any of them.
+        final directory = downloadDirectory = Directory.systemTemp
+            .createTempSync();
+        final download = File(p.join(directory.path, 'download'));
+        await stream.pipe(download.openWrite());
+        if (!checksumChecker.checkFile(download, pinned.sha256)) {
+          throw CacheUpdateFailure(
+            '''Failed to download $fileName from $url: checksum mismatch. ${pinned.source.path} pins ${pinned.path} to sha256 ${pinned.sha256}.''',
+          );
+        }
+        stream = http.ByteStream(download.openRead());
+      }
+      await extractArtifact(stream, artifactDirectory.path);
     } catch (_) {
       extractProgress.fail();
       rethrow;
+    } finally {
+      downloadDirectory?.deleteTemporarySync();
     }
 
     final expectedChecksum = checksum;
