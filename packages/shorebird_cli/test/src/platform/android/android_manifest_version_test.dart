@@ -75,10 +75,38 @@ void main() {
       );
     });
 
-    test('throws a FormatException for a manifest with no version', () {
+    // As `bundletool dump manifest` prints a missing attribute: nothing.
+    test('reads a missing version name or code as empty, as bundletool '
+        'does', () {
+      expect(AndroidManifestVersion.releaseVersion(manifest([])), equals('+'));
       expect(
-        () => AndroidManifestVersion.releaseVersion(manifest([])),
-        throwsFormatException,
+        AndroidManifestVersion.releaseVersion(
+          manifest([
+            [
+              ...field(2, 'versionCode'.codeUnits),
+              ...field(3, '4280'.codeUnits),
+            ],
+          ]),
+        ),
+        equals('+4280'),
+      );
+    });
+
+    test('trims the version name, as bundletool output is trimmed', () {
+      expect(
+        AndroidManifestVersion.releaseVersion(
+          manifest([
+            [
+              ...field(2, 'versionName'.codeUnits),
+              ...field(3, ' 1.0.0 '.codeUnits),
+            ],
+            [
+              ...field(2, 'versionCode'.codeUnits),
+              ...field(3, '1'.codeUnits),
+            ],
+          ]),
+        ),
+        equals('1.0.0+1'),
       );
     });
 

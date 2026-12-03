@@ -101,9 +101,63 @@ void main() {
               projectRoot.path,
               'build',
               'shorebird',
-              'release-windows-arm64-my_flavor.json',
+              'release-windows-arm64.my_flavor.json',
             ),
           ),
+        );
+      });
+    });
+
+    test("doesn't name an ios flavor framework as an ios-framework build", () {
+      expect(
+        ReleaseManifest.fileFor(
+          projectRoot: projectRoot,
+          releaseType: ReleaseType.ios,
+          flavor: 'framework',
+        ).path,
+        isNot(
+          equals(
+            ReleaseManifest.fileFor(
+              projectRoot: projectRoot,
+              releaseType: ReleaseType.iosFramework,
+            ).path,
+          ),
+        ),
+      );
+    });
+
+    group('sha256OfDirectory', () {
+      late Directory directory;
+
+      setUp(() {
+        directory = Directory.systemTemp.createTempSync();
+        File(p.join(directory.path, 'a', 'one'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('one');
+        File(p.join(directory.path, 'two')).writeAsStringSync('two');
+      });
+
+      test('changes when a file changes, is added or is renamed', () async {
+        final hash = await ReleaseManifest.sha256OfDirectory(directory);
+        expect(
+          await ReleaseManifest.sha256OfDirectory(directory),
+          equals(hash),
+        );
+
+        File(p.join(directory.path, 'two')).writeAsStringSync('2');
+        final changed = await ReleaseManifest.sha256OfDirectory(directory);
+        expect(changed, isNot(equals(hash)));
+
+        File(p.join(directory.path, 'three')).writeAsStringSync('3');
+        final added = await ReleaseManifest.sha256OfDirectory(directory);
+        expect(added, isNot(equals(changed)));
+
+        File(p.join(directory.path, 'three')).renameSync(
+          p.join(directory.path, 'four'),
+        );
+        expect(
+          await ReleaseManifest.sha256OfDirectory(directory),
+          isNot(equals(added)),
         );
       });
     });
@@ -263,6 +317,18 @@ void main() {
           expect(
             () => ReleaseManifest.read(file),
             refusedWith(contains('which is not a path inside the project')),
+          );
+        });
+      }
+
+      for (final zipName in ['../x', '/abs/x', 'a/b', r'a\b', '..', '']) {
+        test('refuses the zip name "$zipName"', () {
+          final json = writtenJson(manifest());
+          (json['supplement'] as Map)['zip_name'] = zipName;
+          writeJson(json);
+          expect(
+            () => ReleaseManifest.read(file),
+            refusedWith(contains('which is not a plain file name')),
           );
         });
       }

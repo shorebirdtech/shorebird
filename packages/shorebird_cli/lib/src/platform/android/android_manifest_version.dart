@@ -14,18 +14,17 @@ abstract final class AndroidManifestVersion {
   static const _versionNameId = 0x0101021c;
 
   /// The release version `shorebird release` reads from the manifest
-  /// [bytes]: `<versionName>+<versionCode>`.
+  /// [bytes]: `<versionName>+<versionCode>`, as `shorebird release android`
+  /// builds it from `bundletool dump manifest`, which prints a missing
+  /// attribute as nothing and trims what it prints. So an app with no
+  /// versionName is `+<versionCode>`, the release version it already has.
   ///
-  /// Throws a [FormatException] if [bytes] is neither format, or the
-  /// manifest has no version name or code.
+  /// Throws a [FormatException] if [bytes] is neither format.
   static String releaseVersion(Uint8List bytes) {
     final (:name, :code) = _isBinaryXml(bytes)
         ? _fromBinaryXml(bytes)
         : _fromProto(bytes);
-    if (name == null || code == null) {
-      throw const FormatException('the manifest has no version name or code');
-    }
-    return '$name+$code';
+    return '${(name ?? '').trim()}+${(code ?? '').trim()}';
   }
 
   /// Binary XML starts with a RES_XML_TYPE chunk header (type 0x0003,

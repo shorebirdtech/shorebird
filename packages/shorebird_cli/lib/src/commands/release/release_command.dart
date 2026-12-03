@@ -24,6 +24,7 @@ import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/patch_verification.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_build_check.dart';
 import 'package:shorebird_cli/src/release_manifest.dart';
 import 'package:shorebird_cli/src/release_type.dart';
@@ -252,10 +253,18 @@ Flutter, it must equal the version of the app that embeds the module.''',
       }
       // Published from the manifest just written, exactly as
       // `--bundle` publishes one.
-      final release = await publishRelease(
-        ReleaseManifest.read(manifest.file),
-        postReleaseInstructions: releaser.postReleaseInstructions,
-      );
+      final ReleaseManifest written;
+      try {
+        written = ReleaseManifest.read(manifest.file);
+      } on ReleaseManifestException catch (error) {
+        throw CommandError(
+          message:
+              'Could not read back the release manifest: '
+              '${error.message}',
+          exitCode: ExitCode.software,
+        );
+      }
+      final release = await publishRelease(written);
       releases[release.id] = release;
     }
 
@@ -815,9 +824,26 @@ Flutter, it must equal the version of the app that embeds the module.''',
       final artifacts = await releaser.releaseArtifactSources(
         extrasDirectory: extrasDirectory,
       );
-      final supplement = releaser.supplementArtifactSource(
+      final copiedSupplement = releaser.supplementArtifactSource(
         extrasDirectory: extrasDirectory,
       );
+      // Hashed, as every file Shorebird writes for the build is, so
+      // publishing can tell it was changed.
+      final supplement = copiedSupplement == null
+          ? null
+          : ReleaseArtifactSource(
+              path: copiedSupplement.path,
+              packaging: copiedSupplement.packaging,
+              zipName: copiedSupplement.zipName,
+              name: copiedSupplement.name,
+              arch: copiedSupplement.arch,
+              platform: copiedSupplement.platform,
+              canSideload: copiedSupplement.canSideload,
+              podfileLockHash: copiedSupplement.podfileLockHash,
+              sha256: await ReleaseManifest.sha256OfDirectory(
+                Directory(copiedSupplement.path),
+              ),
+            );
       // Extracted by supplementArtifactSource, only when the app has crash
       // reporting on.
       final symbols = await releaser.copySymbolIndexes(
@@ -854,6 +880,7 @@ Flutter, it must equal the version of the app that embeds the module.''',
         // Set by resolvePatchSigningKey, which every release build runs.
         signing: releaser.signing!,
         dartCode: probe.dartCode,
+        postReleaseInstructions: releaser.postReleaseInstructions,
       );
     } finally {
       releaser.deleteTempSplitDebugInfoDirectory();
@@ -877,13 +904,10 @@ Flutter, it must equal the version of the app that embeds the module.''',
   ///
   /// Checks the build is still the one [manifest] recorded, creates or
   /// reuses the release, uploads its artifacts and symbols, marks it active,
-  /// and links the build's record in the app's build history to it.
-  /// [postReleaseInstructions] are shown once it is published.
+  /// and links the build's record in the app's build history to it. Shows
+  /// the manifest's post-release instructions once it is published.
   @visibleForTesting
-  Future<Release> publishRelease(
-    ReleaseManifest manifest, {
-    String? postReleaseInstructions,
-  }) async {
+  Future<Release> publishRelease(ReleaseManifest manifest) async {
     final appId = manifest.appId;
     final platform = manifest.platform;
     final app = await codePushClientWrapper.getApp(appId: appId);
@@ -1036,8 +1060,8 @@ Flutter, it must equal the version of the app that embeds the module.''',
     logger.success('''
 
 ✅ Published Release ${release.version}!''');
-    if (postReleaseInstructions != null) {
-      logger.info(postReleaseInstructions);
+    if (manifest.postReleaseInstructions case final instructions?) {
+      logger.info(instructions);
     }
     printPatchInstructions(manifest);
     return _refreshReleaseForJson(release);

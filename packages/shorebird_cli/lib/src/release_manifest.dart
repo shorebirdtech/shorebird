@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/release_artifact_source.dart';
@@ -64,6 +65,7 @@ class ReleaseManifest {
     this.supplement,
     this.symbols = const [],
     this.buildRunId,
+    this.postReleaseInstructions,
   });
 
   /// The version of the manifest format this CLI writes and reads. Bump it
@@ -73,19 +75,21 @@ class ReleaseManifest {
   /// Where `shorebird release` writes the manifest of a [releaseType] build
   /// of the project at [projectRoot]: `build/shorebird/<name>.json`, where
   /// the name says what was built (e.g. `release-android`,
-  /// `release-windows-arm64`, `release-android-staging`).
+  /// `release-windows-arm64`, `release-android.staging`). The flavor follows
+  /// a `.`, so an `ios` build of a flavor named `framework` can't share a
+  /// name with an `ios-framework` build.
   static File fileFor({
     required Directory projectRoot,
     required ReleaseType releaseType,
     String? suffix,
     String? flavor,
   }) {
+    String safe(String value) =>
+        value.replaceAll(RegExp('[^A-Za-z0-9+_-]'), '_');
     final name = [
-      'release',
-      releaseType.cliName,
-      ?suffix,
-      ?flavor,
-    ].join('-').replaceAll(RegExp('[^A-Za-z0-9.+_-]'), '_');
+      safe(['release', releaseType.cliName, ?suffix].join('-')),
+      if (flavor != null) safe(flavor),
+    ].join('.');
     return File(p.join(projectRoot.path, 'build', 'shorebird', '$name.json'));
   }
 
@@ -155,6 +159,10 @@ class ReleaseManifest {
   /// if it recorded one. Publishing links it to the release.
   final int? buildRunId;
 
+  /// What to do with the build once it is published (e.g. upload the .aab
+  /// to the Play Store), as the platform said when it was built.
+  final String? postReleaseInstructions;
+
   /// The platform of the release.
   ReleasePlatform get platform => releaseType.releasePlatform;
 
@@ -176,6 +184,7 @@ class ReleaseManifest {
     symbols: symbols,
     dartCode: dartCode,
     buildRunId: id,
+    postReleaseInstructions: postReleaseInstructions,
   );
 
   /// [path], relative to [projectRoot] and `/`-separated.
@@ -222,6 +231,7 @@ class ReleaseManifest {
           'sha256': entry.sha256,
         },
     ],
+    'post_release_instructions': postReleaseInstructions,
     'metadata': metadata,
   };
 
@@ -300,10 +310,19 @@ class ReleaseManifest {
             'again.',
           ),
         );
+        final zipName = json['zip_name'] as String?;
+        // The zip is written to staging under this name.
+        if (zipName != null &&
+            (!_isSafeRelativePath(zipName) || zipName.contains('/'))) {
+          throw ReleaseManifestException(
+            '${file.path} lists the zip name $zipName, which is not a plain '
+            'file name.',
+          );
+        }
         return ReleaseArtifactSource(
           path: resolvePath(json),
           packaging: packaging,
-          zipName: json['zip_name'] as String?,
+          zipName: zipName,
           name: json['name'] as String,
           arch: json['arch'] as String,
           platform: platform,
@@ -359,6 +378,8 @@ class ReleaseManifest {
             ? null
             : readArtifact(supplementJson),
         symbols: symbols,
+        postReleaseInstructions:
+            manifest['post_release_instructions'] as String?,
         metadata: manifest['metadata'] as Json,
       );
     } on ReleaseManifestException {
@@ -384,5 +405,30 @@ class ReleaseManifest {
         .every(
           (segment) => segment.isNotEmpty && segment != '.' && segment != '..',
         );
+  }
+
+  /// A SHA-256 of the directory at [directory]: of each file's path (relative
+  /// to it) and contents, in path order, so a file added, removed, renamed or
+  /// changed changes it.
+  static Future<String> sha256OfDirectory(Directory directory) async {
+    final files =
+        directory
+            .listSync(recursive: true)
+            .whereType<File>()
+            .map(
+              (file) => (
+                path: p
+                    .split(p.relative(file.path, from: directory.path))
+                    .join('/'),
+                file: file,
+              ),
+            )
+            .toList()
+          ..sort((a, b) => a.path.compareTo(b.path));
+    final listing = StringBuffer();
+    for (final entry in files) {
+      listing.writeln('${await sha256OfFile(entry.file)}  ${entry.path}');
+    }
+    return sha256.convert(utf8.encode(listing.toString())).toString();
   }
 }

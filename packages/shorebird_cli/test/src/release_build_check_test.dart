@@ -662,6 +662,35 @@ void main() {
         );
       });
 
+      test('refuses a directory Shorebird wrote that changed', () async {
+        final supplement = Directory(
+          p.join(projectRoot.path, 'build', 'shorebird', 'supplement'),
+        )..createSync(recursive: true);
+        final map = File(p.join(supplement.path, 'map.json'))
+          ..writeAsStringSync('{}');
+        final source = ReleaseArtifactSource(
+          path: supplement.path,
+          packaging: ReleaseArtifactPackaging.zip,
+          name: 'supplement',
+          arch: 'android_supplement',
+          platform: ReleasePlatform.android,
+          canSideload: false,
+          sha256: await ReleaseManifest.sha256OfDirectory(supplement),
+        );
+        await expectLater(
+          releaseBuildCheck.check(androidManifest(supplement: source)),
+          completes,
+        );
+
+        map.writeAsStringSync('{"edited": true}');
+        await expectLater(
+          releaseBuildCheck.check(androidManifest(supplement: source)),
+          refusedWith(
+            allOf(contains(supplement.path), contains('changed since')),
+          ),
+        );
+      });
+
       test('refuses missing or changed symbols', () async {
         final index = writeFile('symbols/a.sbsymbols', utf8.encode('index'));
         final symbols = [

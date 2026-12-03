@@ -1446,8 +1446,55 @@ void main() {
         when(() => argResults['flavor']).thenReturn('internal');
         await runWithOverrides(command.run);
         expect(
-          manifestAt('release-android-internal.json').existsSync(),
+          manifestAt('release-android.internal.json').existsSync(),
           isTrue,
+        );
+      });
+
+      test('records the post-release instructions', () async {
+        await runWithOverrides(command.run);
+        expect(
+          ReleaseManifest.read(
+            manifestAt('release-android.json'),
+          ).postReleaseInstructions,
+          equals(postReleaseInstructions),
+        );
+      });
+
+      test('hashes the supplement it copied', () async {
+        final supplement = Directory(
+          p.join(
+            projectRoot.path,
+            'build',
+            'shorebird',
+            'release-android',
+            's',
+          ),
+        );
+        when(
+          () => releaser.supplementArtifactSource(
+            extrasDirectory: any(named: 'extrasDirectory'),
+          ),
+        ).thenAnswer((_) {
+          File(p.join(supplement.path, 'map.json'))
+            ..createSync(recursive: true)
+            ..writeAsStringSync('{}');
+          return ReleaseArtifactSource(
+            path: supplement.path,
+            packaging: ReleaseArtifactPackaging.zip,
+            zipName: 'android_supplement',
+            name: 'supplement',
+            arch: 'android_supplement',
+            platform: ReleasePlatform.android,
+            canSideload: false,
+          );
+        });
+        await runWithOverrides(command.run);
+        expect(
+          ReleaseManifest.read(
+            manifestAt('release-android.json'),
+          ).supplement!.sha256,
+          equals(await ReleaseManifest.sha256OfDirectory(supplement)),
         );
       });
 
@@ -1523,6 +1570,38 @@ void main() {
           ),
         ).called(1);
       });
+    });
+
+    test('exits when the manifest it wrote cannot be read back', () async {
+      // A build output outside the project can't be listed in it.
+      final outside = File(
+        p.join(Directory.systemTemp.createTempSync().path, 'app.aab'),
+      )..createSync();
+      when(
+        () => releaser.releaseArtifactSources(
+          extrasDirectory: any(named: 'extrasDirectory'),
+        ),
+      ).thenAnswer(
+        (_) async => [
+          ReleaseArtifactSource(
+            path: outside.path,
+            name: 'aab',
+            arch: 'aab',
+            platform: ReleasePlatform.android,
+            canSideload: true,
+          ),
+        ],
+      );
+      await expectLater(
+        runWithOverrides(command.run),
+        exitsWithError(
+          message: allOf(
+            startsWith('Could not read back the release manifest'),
+            contains('not a path inside the project'),
+          ),
+          exitCode: ExitCode.software,
+        ),
+      );
     });
 
     group('with --bundle', () {
@@ -1647,6 +1726,27 @@ void main() {
               '--release-version=$releaseVersion')}',
             ),
           ]);
+        },
+      );
+
+      test(
+        'shows the post-release instructions recorded at build time',
+        () async {
+          ReleaseManifest(
+            file: manifestFile,
+            appId: appId,
+            releaseType: ReleaseType.android,
+            releaseVersion: releaseVersion,
+            flutterRevision: flutterRevision,
+            shorebirdVersion: '1.0.0',
+            metadata: const {},
+            artifacts: manifest.artifacts,
+            signing: manifest.signing,
+            dartCode: const {},
+            postReleaseInstructions: 'Upload the aab.',
+          ).write();
+          await runWithOverrides(command.run);
+          verify(() => logger.info('Upload the aab.')).called(1);
         },
       );
 

@@ -143,7 +143,10 @@ class ReleaseBuildCheck {
         );
       }
       if (artifact.sha256 case final expected?) {
-        if (await sha256OfFile(File(artifact.path)) != expected) {
+        final actual = artifact.packaging == ReleaseArtifactPackaging.file
+            ? await sha256OfFile(File(artifact.path))
+            : await ReleaseManifest.sha256OfDirectory(Directory(artifact.path));
+        if (actual != expected) {
           throw ReleaseBuildCheckException(
             '${artifact.path} changed since ${manifest.file.path} was '
             'written. $rebuildHint',
