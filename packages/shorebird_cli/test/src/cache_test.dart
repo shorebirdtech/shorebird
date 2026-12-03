@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:archive/archive_io.dart';
 import 'package:clock/clock.dart';
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
@@ -20,6 +21,7 @@ import 'package:shorebird_cli/src/checksum_checker.dart';
 import 'package:shorebird_cli/src/flutter_version_constraints.dart';
 import 'package:shorebird_cli/src/http_client/http_client.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
+import 'package:shorebird_cli/src/pinned_checksums.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
@@ -42,6 +44,7 @@ void main() {
     late Cache cache;
     late ChecksumChecker checksumChecker;
     late Directory shorebirdRoot;
+    late Directory flutterDirectory;
     late http.Client httpClient;
     late ShorebirdLogger logger;
     late TestNativePlatform platform;
@@ -105,6 +108,7 @@ void main() {
       ).thenAnswer((_) async => null);
 
       shorebirdRoot = Directory.systemTemp.createTempSync();
+      flutterDirectory = Directory.systemTemp.createTempSync();
       when(
         () => artifactManager.extractZip(
           zipFile: any(named: 'zipFile'),
@@ -123,6 +127,7 @@ void main() {
         () => shorebirdEnv.flutterRevision,
       ).thenReturn('test-flutter-revision');
       when(() => shorebirdEnv.shorebirdRoot).thenReturn(shorebirdRoot);
+      when(() => shorebirdEnv.flutterDirectory).thenReturn(flutterDirectory);
       when(() => shorebirdEnv.downloadUrl).thenReturn(defaultDownloadUrl);
       when(() => shorebirdEnv.bundletoolUrl).thenReturn(defaultBundletoolUrl);
 
@@ -989,6 +994,125 @@ void main() {
             ).existsSync(),
             isFalse,
           );
+        });
+
+        group('when the Flutter checkout pins checksums', () {
+          const mirrorUrl = 'https://mirror.example.com/shorebird';
+          const perEngine = 'shorebird/$shorebirdEngineRevision';
+          final served = ZipEncoder().encode(Archive());
+          final servedSha256 = sha256.convert(served).toString();
+          late File pinnedFile;
+
+          void pin(Map<String, String> checksums) {
+            pinnedFile.writeAsStringSync(
+              [
+                for (final MapEntry(key: path, value: hash)
+                    in checksums.entries)
+                  '$hash  $path',
+              ].join('\n'),
+            );
+          }
+
+          setUp(() {
+            setOperatingSystem(NativePlatform.linux);
+            pinnedFile = pinnedChecksumsFile(flutterDirectory)
+              ..createSync(recursive: true);
+            // Hash for real, except bundletool's built-in checksum, which
+            // the bytes served here don't match.
+            when(
+              () => checksumChecker.checkFile(any(), any()),
+            ).thenAnswer((invocation) {
+              final [file as File, checksum as String] =
+                  invocation.positionalArguments;
+              return checksum == BundleToolArtifact.sha256 ||
+                  ChecksumChecker().checkFile(file, checksum);
+            });
+          });
+
+          test('checks each listed download before extracting it', () async {
+            pin({
+              '$perEngine/patch-linux-x64.zip': servedSha256,
+              '$perEngine/aot-tools.dill': servedSha256,
+            });
+
+            await expectLater(
+              runWithOverrides(() => cache.updateAll(Duration.zero)),
+              completes,
+            );
+
+            verify(
+              () => checksumChecker.checkFile(any(), servedSha256),
+            ).called(2);
+            final aotTools = File(
+              p.join(
+                runWithOverrides(
+                  () => cache.getArtifactDirectory('aot-tools'),
+                ).path,
+                shorebirdEngineRevision,
+                'aot-tools.dill',
+              ),
+            );
+            expect(aotTools.readAsBytesSync(), equals(served));
+          });
+
+          test('accepts upper-case hex and the binary marker', () async {
+            pinnedFile.writeAsStringSync(
+              'not a checksum line\n'
+              '${servedSha256.toUpperCase()} *$perEngine/aot-tools.dill\n',
+            );
+
+            await expectLater(
+              runWithOverrides(() => cache.updateAll(Duration.zero)),
+              completes,
+            );
+
+            verify(
+              () => checksumChecker.checkFile(any(), servedSha256),
+            ).called(1);
+          });
+
+          test('looks paths up relative to a custom download URL', () async {
+            when(() => shorebirdEnv.downloadUrl).thenReturn(mirrorUrl);
+            pin({'$perEngine/aot-tools.dill': servedSha256});
+
+            await expectLater(
+              runWithOverrides(() => cache.updateAll(Duration.zero)),
+              completes,
+            );
+
+            verify(
+              () => checksumChecker.checkFile(any(), servedSha256),
+            ).called(1);
+          });
+
+          test('fails without extracting when a download mismatches', () async {
+            final wrong = '0' * 64;
+            pin({'$perEngine/patch-linux-x64.zip': wrong});
+
+            await expectLater(
+              runWithOverrides(() => cache.updateAll(Duration.zero)),
+              throwsA(
+                isA<CacheUpdateFailure>().having(
+                  (e) => e.message,
+                  'message',
+                  equals(
+                    'Failed to download patch from '
+                    '$defaultDownloadUrl/$perEngine/patch-linux-x64.zip: '
+                    'checksum mismatch. ${pinnedFile.path} pins '
+                    '$perEngine/patch-linux-x64.zip to sha256 $wrong.',
+                  ),
+                ),
+              ),
+            );
+
+            verifyNever(
+              () => artifactManager.extractZip(
+                zipFile: any(named: 'zipFile'),
+                outputDirectory: any(named: 'outputDirectory'),
+              ),
+            );
+            verify(() => progress.fail()).called(3);
+          });
         });
 
         test('pulls correct artifact for MacOS', () async {
