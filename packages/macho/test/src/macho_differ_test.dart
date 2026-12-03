@@ -1028,6 +1028,250 @@ void main() {
         expect(diff.kind, MachODifferenceKind.functionCodeChanged);
         expect(diff.codeDiff!.isDataOffsetOnly, isTrue);
       });
+
+      group('content alignment for __const and __DATA,__data', () {
+        const constA = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88];
+        const constB = [0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8];
+        const constC = [0xb1, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8];
+        const constNew1 = [0xc1, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8];
+        const constNew2 = [0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8];
+
+        const dataChanged = MachODifferenceKind.dataChanged;
+        const codeChanged = MachODifferenceKind.functionCodeChanged;
+
+        Uint8List buildAligned(
+          List<int> constBytes,
+          List<int> constOffsets, {
+          List<int>? dataBytes,
+          List<int>? dataOffsets,
+        }) => MachOBuilder.buildThin(
+          textInstructions: [
+            for (final off in constOffsets) ...[
+              Arm64Encoder.adrp(8, 2),
+              Arm64Encoder.addImm(8, 8, off),
+            ],
+            for (final off in dataOffsets ?? constOffsets) ...[
+              Arm64Encoder.adrp(9, 3),
+              Arm64Encoder.ldr(10, 9, off),
+            ],
+            Arm64Encoder.ret(),
+          ],
+          extraSections: [
+            MachOSectionSpec(
+              segname: '__TEXT',
+              sectname: '__const',
+              bytes: Uint8List.fromList(constBytes),
+              addr: 0x3000,
+            ),
+            MachOSectionSpec(
+              segname: '__DATA',
+              sectname: '__data',
+              bytes: Uint8List.fromList(dataBytes ?? constBytes),
+              addr: 0x4000,
+            ),
+          ],
+          symbols: const [MachOSymbolSpec(name: '_main')],
+        );
+
+        List<MachODifferenceKind> breakingKinds(Uint8List a, Uint8List b) =>
+            differ
+                .diffBytes(a, b)
+                .breakingDifferences
+                .map((d) => d.kind)
+                .toList();
+
+        test('reordered blocks compare equal without code or data diffs', () {
+          final result = differ.diffBytes(
+            buildAligned(
+              [...constA, ...constB],
+              const [0x0, 0x8],
+              dataBytes: [...constB, ...constC],
+            ),
+            buildAligned(
+              [...constB, ...constA],
+              const [0x8, 0x0],
+              dataBytes: [...constC, ...constB],
+            ),
+          );
+          expect(result.isSafe, isTrue);
+          expect(result.differences, isEmpty);
+        });
+
+        test('inserted or edited constants report breaking dataChanged '
+            'while shifted unchanged references avoid functionCodeChanged', () {
+          // Non-uniform shifts (+8 for constA, +16 for constB/constC).
+          expect(
+            breakingKinds(
+              buildAligned([...constA, ...constB, ...constC], const [0, 8, 16]),
+              buildAligned(
+                [...constNew1, ...constA, ...constNew2, ...constB, ...constC],
+                const [8, 24, 32],
+              ),
+            ),
+            [dataChanged, dataChanged],
+          );
+
+          const editedA = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x99];
+          expect(
+            breakingKinds(
+              buildAligned([...constA, ...constB], const [0x0, 0x8]),
+              buildAligned(
+                [...editedA, ...constNew1, ...constB],
+                const [0x0, 0x10],
+              ),
+            ),
+            [dataChanged, dataChanged],
+          );
+        });
+
+        test('redirecting a reference to an inserted, removed, or swapped '
+            'constant reports functionCodeChanged', () {
+          final base = buildAligned([...constA, ...constB], const [0x0]);
+          final cases = [
+            (
+              'inserted',
+              [...constNew1, ...constA, ...constB],
+              [dataChanged, codeChanged],
+            ),
+            ('removed', [...constB], [dataChanged, codeChanged]),
+            ('swapped', [...constB, ...constA], [codeChanged]),
+          ];
+          for (final (label, newConst, expectedKinds) in cases) {
+            expect(
+              breakingKinds(
+                base,
+                buildAligned(
+                  newConst,
+                  const [0x0],
+                  dataBytes: [...constA, ...constB],
+                ),
+              ),
+              expectedKinds,
+              reason: label,
+            );
+          }
+        });
+
+        test('reordered constants sharing leading or trailing bytes compare '
+            'equal', () {
+          const leInt1 = [0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+          const leInt2 = [0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+          const sharedLead1 = [0x00, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+          const sharedLead2 = [0x00, 0x00, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44];
+
+          final result = differ.diffBytes(
+            buildAligned(
+              [...leInt1, ...leInt2],
+              const [0x0, 0x8],
+              dataBytes: [...sharedLead1, ...sharedLead2],
+            ),
+            buildAligned(
+              [...leInt2, ...leInt1],
+              const [0x8, 0x0],
+              dataBytes: [...sharedLead2, ...sharedLead1],
+            ),
+          );
+          expect(result.isSafe, isTrue);
+          expect(result.differences, isEmpty);
+        });
+
+        test('inserting a constant at +0x0 that shares leading bytes with '
+            'the shifted constant maps to the shifted offset', () {
+          const oldConst = [0x00, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+          const inserted = [0x00, 0x00, 0x99, 0x88, 0x77, 0x66, 0x55, 0x44];
+          final base = buildAligned(oldConst, const [0x0]);
+
+          expect(
+            breakingKinds(
+              base,
+              buildAligned([...inserted, ...oldConst], const [0x8]),
+            ),
+            [dataChanged, dataChanged],
+          );
+          expect(
+            breakingKinds(
+              base,
+              buildAligned(
+                [...inserted, ...oldConst],
+                const [0x0],
+                dataBytes: oldConst,
+              ),
+            ),
+            [dataChanged, codeChanged],
+          );
+        });
+
+        test('aligns zero-prefixed constants after many repeated zero '
+            'windows', () {
+          final zeros24 = List<int>.filled(24, 0);
+          final leInts = [
+            for (var v = 1; v <= 4; v++) ...[v, 0, 0, 0, 0, 0, 0, 0],
+          ];
+          const structA = [0x00, 0x00, 0x00, 0x00, 0xaa, 0xbb, 0xcc, 0xdd];
+
+          // Pure reorder after 24 zeros and after 4 little-endian 64-bit ints.
+          final reordered = differ.diffBytes(
+            buildAligned(
+              [...zeros24, ...structA, ...constB],
+              const [0x18, 0x20],
+              dataBytes: [...leInts, ...structA, ...constB],
+              dataOffsets: const [0x20, 0x28],
+            ),
+            buildAligned(
+              [...zeros24, ...constB, ...structA],
+              const [0x20, 0x18],
+              dataBytes: [...leInts, ...constB, ...structA],
+              dataOffsets: const [0x28, 0x20],
+            ),
+          );
+          expect(reordered.isSafe, isTrue);
+          expect(reordered.differences, isEmpty);
+
+          // Insertion before structA still maps its shifted reference cleanly.
+          expect(
+            breakingKinds(
+              buildAligned([...zeros24, ...structA], const [0x18]),
+              buildAligned(
+                [...zeros24, ...constNew1, ...structA],
+                const [0x20],
+              ),
+            ),
+            [dataChanged, dataChanged],
+          );
+        });
+
+        test('handles empty, short, duplicate, and exhausted runs', () {
+          expect(
+            breakingKinds(
+              buildAligned(
+                const [],
+                const [],
+                dataBytes: constA,
+                dataOffsets: const [0x0],
+              ),
+              buildAligned(constA, const [], dataOffsets: const [0x0]),
+            ),
+            [dataChanged],
+          );
+          expect(
+            breakingKinds(
+              buildAligned(
+                [...constA, ...constB, ...constA],
+                const [0x0, 0x10],
+                dataBytes: [...constA, 0x01],
+                dataOffsets: const [0x0],
+              ),
+              buildAligned(
+                [...constNew1, ...constA, ...constNew2],
+                const [0x0, 0x10],
+                dataBytes: [...constNew1, ...constB, 0x01],
+                dataOffsets: const [0x0],
+              ),
+            ),
+            containsAll([dataChanged, codeChanged]),
+          );
+        });
+      });
     });
 
     group('GOT layout (shorebird#4492)', () {
@@ -1105,6 +1349,466 @@ void main() {
         expect(
           result.breakingDifferences.map((d) => d.description),
           ['Swift descriptor section changed: __TEXT,__swift5_typeref'],
+        );
+      });
+    });
+
+    group('chained-fixup pointer slots in __const and __DATA,__data', () {
+      const libA = MachODylib(
+        name: '/usr/lib/libA.dylib',
+        cmd: MachOLoadCommandType.loadDylib,
+        timestamp: 0,
+        currentVersion: 0x00010000,
+        compatibilityVersion: 0x00010000,
+      );
+      const libB = MachODylib(
+        name: '/usr/lib/libB.dylib',
+        cmd: MachOLoadCommandType.loadDylib,
+        timestamp: 0,
+        currentVersion: 0x00010000,
+        compatibilityVersion: 0x00010000,
+      );
+      const constA = [0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80];
+      const constB = [0x91, 0xa2, 0xb3, 0xc4, 0xd5, 0xe6, 0xf7, 0x08];
+      const stubBytes = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
+      Uint8List buildShifted({
+        required int cstringBase,
+        required int stubBase,
+        required List<int> constBytes,
+        required List<int> dataBytes,
+        required List<MachOChainedFixup> fixups,
+        required List<MachODylib> dylibs,
+        required List<int> indirect,
+        int leadingNopCount = 0,
+        bool includeFuncSymbols = true,
+      }) {
+        const textBase = 0x1000;
+        final funcAAddr = textBase + leadingNopCount * 4;
+        final funcBAddr = funcAAddr + 8;
+        return MachOBuilder.buildThin(
+          textInstructions: [
+            for (var i = 0; i < leadingNopCount; i++) Arm64Encoder.nop(),
+            Arm64Encoder.movz(0, 1),
+            Arm64Encoder.ret(),
+            Arm64Encoder.movz(0, 2),
+            Arm64Encoder.ret(),
+          ],
+          cstrings: const ['hello', 'world'],
+          cstringVmaddr: cstringBase,
+          dylibs: dylibs,
+          chainedFixups: fixups,
+          chainedImportsFormat: 2,
+          functionStartOffsets: [funcAAddr, funcBAddr],
+          symbols: [
+            if (includeFuncSymbols) ...[
+              MachOSymbolSpec(name: '_funcA', nValue: funcAAddr),
+              MachOSymbolSpec(name: '_funcB', nValue: funcBAddr),
+            ],
+            const MachOSymbolSpec.undefined('_extA'),
+            const MachOSymbolSpec.undefined('_extB'),
+          ],
+          exportedSymbols: includeFuncSymbols
+              ? [
+                  MachOExportedSymbol(
+                    name: '_funcA',
+                    flags: 0,
+                    offset: funcAAddr - textBase,
+                  ),
+                ]
+              : const [],
+          indirectSymbols: indirect,
+          extraSections: [
+            MachOSectionSpec(
+              segname: '__TEXT',
+              sectname: '__stubs',
+              bytes: Uint8List.fromList(stubBytes),
+              addr: stubBase,
+              flags: MachOSectionType.symbolStubs,
+              reserved2: 12,
+            ),
+            MachOSectionSpec(
+              segname: '__DATA_CONST',
+              sectname: '__const',
+              bytes: Uint8List.fromList(constBytes),
+            ),
+            MachOSectionSpec(
+              segname: '__DATA',
+              sectname: '__data',
+              bytes: Uint8List.fromList(dataBytes),
+            ),
+            gotSection(addr: 0, slotCount: 1),
+          ],
+        );
+      }
+
+      test('rebase and bind pointers compare equal across shifted builds '
+          'and reordered sections', () {
+        // Build A: __TEXT ends at 0x3000 -> __DATA_CONST,__const at 0x3000
+        // (32B), __DATA,__data at 0x3020 (40B), __DATA_CONST,__got at 0x3048.
+        final oldBin = buildShifted(
+          cstringBase: 0x2000,
+          stubBase: 0x1800,
+          constBytes: [...constA, ...constB, ...List.filled(16, 0)],
+          dataBytes: List.filled(40, 0),
+          dylibs: const [libA, libB],
+          indirect: const [2, 3],
+          fixups: const [
+            MachOChainedFixup.rebase(address: 0x3010, target: 0x1000),
+            MachOChainedFixup.bind(address: 0x3018, symbolName: '_extA'),
+            MachOChainedFixup.rebase(address: 0x3020, target: 0x2000),
+            MachOChainedFixup.rebase(address: 0x3028, target: 0x3000),
+            MachOChainedFixup.rebase(address: 0x3030, target: 0x3048),
+            MachOChainedFixup.rebase(address: 0x3038, target: 0x1800),
+            MachOChainedFixup.bind(
+              address: 0x3040,
+              symbolName: '_extB',
+              addend: 8,
+              libOrdinal: 2,
+              isWeakImport: true,
+            ),
+          ],
+        );
+
+        // Build B: cstring shifted to 0x3000 -> __DATA_CONST,__const at 0x4000
+        // (reordered [constB, constA, ...]), __DATA,__data at 0x4020, GOT at
+        // 0x4048, dylibs reversed so libOrdinal flips 1 <-> 2, and bind import
+        // order reversed.
+        final newBin = buildShifted(
+          leadingNopCount: 2,
+          cstringBase: 0x3000,
+          stubBase: 0x1900,
+          constBytes: [...constB, ...constA, ...List.filled(16, 0)],
+          dataBytes: List.filled(40, 0),
+          dylibs: const [libB, libA],
+          indirect: const [2, 3],
+          fixups: const [
+            MachOChainedFixup.bind(
+              address: 0x4040,
+              symbolName: '_extB',
+              addend: 8,
+              isWeakImport: true,
+            ),
+            MachOChainedFixup.rebase(address: 0x4038, target: 0x1900),
+            MachOChainedFixup.rebase(address: 0x4030, target: 0x4048),
+            MachOChainedFixup.rebase(address: 0x4028, target: 0x4008),
+            MachOChainedFixup.rebase(address: 0x4020, target: 0x3000),
+            MachOChainedFixup.bind(
+              address: 0x4018,
+              symbolName: '_extA',
+              libOrdinal: 2,
+            ),
+            MachOChainedFixup.rebase(address: 0x4010, target: 0x1008),
+          ],
+        );
+
+        final result = differ.diffBytes(oldBin, newBin);
+        expect(result.isSafe, isTrue);
+        expect(result.breakingDifferences, isEmpty);
+      });
+
+      test('reordered structs with embedded chained fixups compare equal', () {
+        final oldBin = buildShifted(
+          cstringBase: 0x2000,
+          stubBase: 0x1800,
+          constBytes: [
+            ...constA,
+            ...List.filled(8, 0),
+            ...constB,
+            ...List.filled(8, 0),
+          ],
+          dataBytes: constA,
+          dylibs: const [libA],
+          indirect: const [2, 3],
+          fixups: const [
+            MachOChainedFixup.rebase(address: 0x3008, target: 0x1000),
+            MachOChainedFixup.bind(address: 0x3018, symbolName: '_extA'),
+          ],
+        );
+
+        final newBin = buildShifted(
+          cstringBase: 0x3000,
+          stubBase: 0x1800,
+          constBytes: [
+            ...constB,
+            ...List.filled(8, 0),
+            ...constA,
+            ...List.filled(8, 0),
+          ],
+          dataBytes: constA,
+          dylibs: const [libA],
+          indirect: const [2, 3],
+          fixups: const [
+            MachOChainedFixup.bind(address: 0x4008, symbolName: '_extA'),
+            MachOChainedFixup.rebase(address: 0x4018, target: 0x1000),
+          ],
+        );
+
+        final result = differ.diffBytes(oldBin, newBin);
+        expect(result.isSafe, isTrue);
+        expect(result.differences, isEmpty);
+      });
+
+      test('swapped rebase, bind, and aligned targets report breaking '
+          'dataChanged', () {
+        Uint8List makeBin(
+          List<MachOChainedFixup> fixups, {
+          bool swapConst = false,
+        }) => buildShifted(
+          cstringBase: 0x2000,
+          stubBase: 0x1800,
+          constBytes: swapConst
+              ? [...constB, ...constA, ...List.filled(16, 0)]
+              : [...constA, ...constB, ...List.filled(16, 0)],
+          dataBytes: List.filled(24, 0),
+          dylibs: const [libA, libB],
+          indirect: const [2, 3],
+          fixups: fixups,
+        );
+
+        const baseFixups = [
+          MachOChainedFixup.rebase(address: 0x3010, target: 0x1000),
+          MachOChainedFixup.rebase(address: 0x3018, target: 0x1008),
+          MachOChainedFixup.bind(address: 0x3020, symbolName: '_extA'),
+          MachOChainedFixup.bind(
+            address: 0x3028,
+            symbolName: '_extB',
+            libOrdinal: 2,
+          ),
+          MachOChainedFixup.rebase(address: 0x3030, target: 0x3000),
+        ];
+        final base = makeBin(baseFixups);
+
+        // 1. Swapped rebase symbol targets in __DATA_CONST,__const.
+        final swappedRebase = makeBin([
+          const MachOChainedFixup.rebase(address: 0x3010, target: 0x1008),
+          const MachOChainedFixup.rebase(address: 0x3018, target: 0x1000),
+          ...baseFixups.skip(2),
+        ]);
+        expect(
+          differ
+              .diffBytes(base, swappedRebase)
+              .breakingDifferences
+              .map(
+                (d) => (d.kind, d.description),
+              ),
+          [
+            (
+              MachODifferenceKind.dataChanged,
+              'Data section payload changed: __DATA_CONST,__const',
+            ),
+          ],
+        );
+
+        // 2. Swapped bind targets in __DATA,__data.
+        final swappedBind = makeBin([
+          ...baseFixups.take(2),
+          const MachOChainedFixup.bind(
+            address: 0x3020,
+            symbolName: '_extB',
+            libOrdinal: 2,
+          ),
+          const MachOChainedFixup.bind(address: 0x3028, symbolName: '_extA'),
+          baseFixups[4],
+        ]);
+        expect(
+          differ
+              .diffBytes(base, swappedBind)
+              .breakingDifferences
+              .map(
+                (d) => (d.kind, d.description),
+              ),
+          [
+            (
+              MachODifferenceKind.dataChanged,
+              'Data section payload changed: __DATA,__data',
+            ),
+          ],
+        );
+
+        // 3. Rebase into swapped const section now points to wrong constant.
+        final swappedAligned = makeBin(baseFixups, swapConst: true);
+        expect(
+          differ
+              .diffBytes(base, swappedAligned)
+              .breakingDifferences
+              .map(
+                (d) => (d.kind, d.description),
+              ),
+          [
+            (
+              MachODifferenceKind.dataChanged,
+              'Data section payload changed: __DATA,__data',
+            ),
+          ],
+        );
+
+        // 4. Rebase vs bind mismatch at the same slot.
+        final kindFlip = makeBin([
+          const MachOChainedFixup.bind(address: 0x3010, symbolName: '_extA'),
+          ...baseFixups.skip(1),
+        ]);
+        expect(
+          differ
+              .diffBytes(base, kindFlip)
+              .breakingDifferences
+              .map(
+                (d) => d.kind,
+              ),
+          [MachODifferenceKind.dataChanged],
+        );
+
+        // 5. High8 tag mismatch on rebase target (bits 36..43).
+        final high8Flip = Uint8List.fromList(base);
+        final constSect = const MachOParser()
+            .parse(high8Flip)
+            .slices
+            .single
+            .sections
+            .firstWhere((s) => s.fullName == '__DATA_CONST,__const');
+        final slotOff = constSect.offset + 0x10;
+        final slotData = ByteData.sublistView(high8Flip);
+        slotData.setUint64(
+          slotOff,
+          slotData.getUint64(slotOff, Endian.little) | (0x42 << 36),
+          Endian.little,
+        );
+        expect(
+          differ
+              .diffBytes(base, high8Flip)
+              .breakingDifferences
+              .map(
+                (d) => d.kind,
+              ),
+          [MachODifferenceKind.dataChanged],
+        );
+
+        // 6. Fixup slot replaced by literal zeros (no fixup) is breaking.
+        final droppedFixup = makeBin(baseFixups.skip(1).toList());
+        expect(
+          differ
+              .diffBytes(base, droppedFixup)
+              .breakingDifferences
+              .map(
+                (d) => d.kind,
+              ),
+          [MachODifferenceKind.dataChanged],
+        );
+
+        // 7. Rebase into an edited (unmapped) constant reports dataChanged on
+        // the edited section only, not redundantly on the pointer section.
+        final editedConst = buildShifted(
+          cstringBase: 0x2000,
+          stubBase: 0x1800,
+          constBytes: [
+            0xff,
+            0xee,
+            0xdd,
+            0xcc,
+            0xbb,
+            0xaa,
+            0x99,
+            0x88,
+            ...constB,
+            ...List.filled(16, 0),
+          ],
+          dataBytes: List.filled(24, 0),
+          dylibs: const [libA, libB],
+          indirect: const [2, 3],
+          fixups: baseFixups,
+        );
+        expect(
+          differ
+              .diffBytes(base, editedConst)
+              .breakingDifferences
+              .map(
+                (d) => (d.kind, d.description),
+              ),
+          [
+            (
+              MachODifferenceKind.dataChanged,
+              'Data section payload changed: __DATA_CONST,__const',
+            ),
+          ],
+        );
+      });
+
+      test('resolves companion dSYM, raw, and unmapped rebase targets', () {
+        // Stripped binaries rely on companion dSYM to match shifted rebase
+        // function pointers.
+        final oldStripped = buildShifted(
+          cstringBase: 0x2000,
+          stubBase: 0x1800,
+          constBytes: List.filled(16, 0),
+          dataBytes: constA,
+          dylibs: const [],
+          indirect: const [0, 1],
+          includeFuncSymbols: false,
+          fixups: const [
+            MachOChainedFixup.rebase(address: 0x3000, target: 0x1000),
+            MachOChainedFixup.bind(address: 0x3008, symbolName: '_extA'),
+          ],
+        );
+        final newStripped = buildShifted(
+          leadingNopCount: 2,
+          cstringBase: 0x3000,
+          stubBase: 0x1800,
+          constBytes: List.filled(16, 0),
+          dataBytes: constA,
+          dylibs: const [],
+          indirect: const [0, 1],
+          includeFuncSymbols: false,
+          fixups: const [
+            MachOChainedFixup.rebase(address: 0x4000, target: 0x1008),
+            MachOChainedFixup.bind(address: 0x4008, symbolName: '_extA'),
+          ],
+        );
+        final oldDsym = MachOBuilder.buildDsym(
+          symbols: const [
+            MachOSymbolSpec(name: '_funcA'),
+            MachOSymbolSpec(name: '_funcB', nValue: 0x1008),
+          ],
+        );
+        final newDsym = MachOBuilder.buildDsym(
+          symbols: const [
+            MachOSymbolSpec(name: '_funcA', nValue: 0x1008),
+            MachOSymbolSpec(name: '_funcB', nValue: 0x1010),
+          ],
+        );
+
+        final withDsym = differ.diffBytes(
+          oldStripped,
+          newStripped,
+          oldDsymBytes: oldDsym,
+          newDsymBytes: newDsym,
+        );
+        expect(withDsym.isSafe, isTrue);
+        expect(withDsym.differences, isEmpty);
+
+        // Without dSYM, shifted unmapped address in __TEXT,__text reports
+        // dataChanged; raw address outside all sections compares by value.
+        final withoutDsym = differ.diffBytes(oldStripped, newStripped);
+        expect(
+          withoutDsym.breakingDifferences.map((d) => d.kind),
+          contains(MachODifferenceKind.dataChanged),
+        );
+
+        final rawA = MachOBuilder.buildThin(
+          constSections: {'__DATA,__const': Uint8List(8)},
+          chainedFixups: const [
+            MachOChainedFixup.rebase(address: 0x2000, target: 0x999900),
+          ],
+        );
+        final rawB = MachOBuilder.buildThin(
+          constSections: {'__DATA,__const': Uint8List(8)},
+          chainedFixups: const [
+            MachOChainedFixup.rebase(address: 0x2000, target: 0x999908),
+          ],
+        );
+        expect(differ.diffBytes(rawA, rawA).differences, isEmpty);
+        expect(
+          differ.diffBytes(rawA, rawB).breakingDifferences.map((d) => d.kind),
+          [MachODifferenceKind.dataChanged],
         );
       });
     });

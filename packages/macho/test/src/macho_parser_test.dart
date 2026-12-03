@@ -2,11 +2,11 @@
 // cspell:words cstrings dataoff datasize dsym dsyms dysym dysymtab extdef
 // cspell:words feedface feedfacf fieldmd fileoff filesize func funcs iextdefsym
 // cspell:words ilocalsym indirectsymoff initprot insn insns iundefsym libobjc
-// cspell:words linkedit maxprot methname movz ncmds nextdefsym nfat
+// cspell:words linkedit malloc maxprot methname movz ncmds nextdefsym nfat
 // cspell:words nindirectsyms nlist nlocalsym nreloc nsects nsyms nundefsym
 // cspell:words objc pext pldl prfm reexp reexport reflstr reloff sectname
 // cspell:words segname sizeofcmds stab stroff strsize strx symoff symtab
-// cspell:words typeref uleb undf unterm vmaddr vmsize zerofill
+// cspell:words typeref uleb undf unterm userland vmaddr vmsize zerofill
 import 'dart:typed_data';
 
 import 'package:macho/macho.dart';
@@ -980,6 +980,54 @@ void main() {
         expect(func.tokensAt(2), 'insn,0xf9800120,x9,__DATA,__data+0x8,');
         expect(func.tokensAt(3), 'insn,0xf940000a,x0,__DATA,__data+0x8,');
       });
+
+      test('parseSectionOffset parses resolved section+offset tokens and '
+          'rejects non-offset or string-literal tokens', () {
+        expect(
+          MachOCanonicalInstruction.parseSectionOffset(
+            'add,x8,x8,__TEXT,__const+0x4,',
+          ),
+          (
+            prefix: 'add,x8,x8,__TEXT,__const',
+            sectionName: '__TEXT,__const',
+            offset: 0x4,
+          ),
+        );
+        expect(
+          MachOCanonicalInstruction.parseSectionOffset(
+            'insn,0xf940012a,x9,__DATA,__data+0x10',
+          ),
+          (
+            prefix: 'insn,0xf940012a,x9,__DATA,__data',
+            sectionName: '__DATA,__data',
+            offset: 0x10,
+          ),
+        );
+        expect(
+          MachOCanonicalInstruction.parseSectionOffset(
+            'adrp,x8,__DATA,__data+0x1000,',
+          ),
+          (
+            prefix: 'adrp,x8,__DATA,__data',
+            sectionName: '__DATA,__data',
+            offset: 0x1000,
+          ),
+        );
+
+        for (final nonOffset in const [
+          'add,x8,x8,S:__DATA,__const+0x4,',
+          'bl,+0x8,',
+          'insn,0x52800020,',
+          'ldr,x8,x8,G:_objc_msgSend,',
+          'add,x8,x8,__TEXT,__const+0x10000000000000000,',
+        ]) {
+          expect(
+            MachOCanonicalInstruction.parseSectionOffset(nonOffset),
+            isNull,
+            reason: nonOffset,
+          );
+        }
+      });
     });
 
     group('GOT slot canonicalization', () {
@@ -1225,6 +1273,414 @@ void main() {
         const names = 'Si\x00Sb\x00';
         expect(canonical([0xff, 0xff, 0xff, ...names.codeUnits]), names);
         expect(canonical([0xff, ...names.codeUnits]), names);
+      });
+    });
+
+    group('LC_DYLD_CHAINED_FIXUPS parsing', () {
+      ({int cmdOff, int dataOff, int dataSize}) findChainedCmd(
+        Uint8List bytes,
+      ) {
+        final data = ByteData.sublistView(bytes);
+        final ncmds = data.getUint32(16, Endian.little);
+        var off = 32;
+        for (var i = 0; i < ncmds; i++) {
+          final cmd = data.getUint32(off, Endian.little);
+          final cmdsize = data.getUint32(off + 4, Endian.little);
+          if (cmd == MachOLoadCommandType.dyldChainedFixups) {
+            return (
+              cmdOff: off,
+              dataOff: data.getUint32(off + 8, Endian.little),
+              dataSize: data.getUint32(off + 12, Endian.little),
+            );
+          }
+          off += cmdsize;
+        }
+        fail('LC_DYLD_CHAINED_FIXUPS not found');
+      }
+
+      test('returns empty map when LC_DYLD_CHAINED_FIXUPS is absent', () {
+        final slice = parser.parse(MachOBuilder.buildThin()).slices.single;
+        expect(slice.chainedFixups, isEmpty);
+      });
+
+      test('decodes DYLD_CHAINED_PTR_64_OFFSET rebase and bind chains with '
+          'DYLD_CHAINED_IMPORT', () {
+        final bytes = MachOBuilder.buildThin(
+          constSections: {'__DATA,__const': Uint8List(32)},
+          chainedFixups: const [
+            MachOChainedFixup.rebase(address: 0x2000, target: 0x1004),
+            MachOChainedFixup.bind(
+              address: 0x2008,
+              symbolName: '_malloc',
+              addend: 4,
+            ),
+            MachOChainedFixup.bind(
+              address: 0x2010,
+              symbolName: '_weak_sym',
+              libOrdinal: 2,
+              isWeakImport: true,
+            ),
+            MachOChainedFixup.bind(
+              address: 0x2018,
+              symbolName: '_malloc',
+              addend: 8,
+            ),
+          ],
+        );
+
+        final slice = parser.parse(bytes).slices.single;
+        expect(slice.chainedFixups.keys, [0x2000, 0x2008, 0x2010, 0x2018]);
+
+        final f0 = slice.chainedFixups[0x2000]!;
+        expect(f0.isBind, isFalse);
+        expect(f0.target, 0x1004);
+        expect(f0.symbolName, isNull);
+
+        final f1 = slice.chainedFixups[0x2008]!;
+        expect(f1.isBind, isTrue);
+        expect(f1.symbolName, '_malloc');
+        expect(f1.addend, 4);
+        expect(f1.libOrdinal, 1);
+        expect(f1.isWeakImport, isFalse);
+
+        final f2 = slice.chainedFixups[0x2010]!;
+        expect(f2.isBind, isTrue);
+        expect(f2.symbolName, '_weak_sym');
+        expect(f2.addend, 0);
+        expect(f2.libOrdinal, 2);
+        expect(f2.isWeakImport, isTrue);
+
+        final f3 = slice.chainedFixups[0x2018]!;
+        expect(f3.isBind, isTrue);
+        expect(f3.symbolName, '_malloc');
+        expect(f3.addend, 8);
+      });
+
+      test('applies textVmaddr to offset-based rebases and preserves raw '
+          'addresses for DYLD_CHAINED_PTR_64 across multi-page segments', () {
+        // Multi-page DYLD_CHAINED_PTR_64 (format 2) with empty page 0.
+        final rawPtr64 = MachOBuilder.buildThin(
+          constSections: {'__DATA,__const': Uint8List(0x1020)},
+          chainedPageSize: 0x1000,
+          chainedPointerFormat: 2,
+          chainedFixups: const [
+            MachOChainedFixup.rebase(address: 0x3008, target: 0x1000),
+          ],
+        );
+        // Set __TEXT.vmaddr = 0x100000000 and set high8 = 0xab on slot.
+        final data64 = ByteData.sublistView(rawPtr64)
+          ..setUint64(32 + 24, 0x100000000, Endian.little);
+        final dataSeg = parser
+            .parse(rawPtr64)
+            .slices
+            .single
+            .segments
+            .firstWhere((s) => s.name == '__DATA');
+        final slotOff = dataSeg.fileoff + 0x1008;
+        final origSlot = data64.getUint64(slotOff, Endian.little);
+        data64.setUint64(slotOff, origSlot | (0xab << 36), Endian.little);
+
+        final parsed64 = parser.parse(rawPtr64).slices.single;
+        expect(parsed64.chainedFixups.keys, [0x3008]);
+        expect(parsed64.chainedFixups[0x3008]!.target, (0xab << 56) | 0x1000);
+
+        // DYLD_CHAINED_PTR_64_OFFSET (format 6) adds __TEXT.vmaddr.
+        final offsetPtr64 = MachOBuilder.buildThin(
+          constSections: {'__DATA,__const': Uint8List(16)},
+          chainedFixups: const [
+            MachOChainedFixup.rebase(address: 0x2000, target: 0x1004),
+          ],
+        );
+        ByteData.sublistView(
+          offsetPtr64,
+        ).setUint64(32 + 24, 0x100000000, Endian.little);
+        final parsedOffset = parser.parse(offsetPtr64).slices.single;
+        expect(parsedOffset.chainedFixups[0x2000]!.target, 0x100001004);
+      });
+
+      test('decodes ARM64E auth/non-auth rebases and binds, signed 19-bit '
+          'addends, IMPORT_ADDEND, and IMPORT_ADDEND64', () {
+        // ARM64E (1) + IMPORT (1): non-auth rebase, auth rebase, signed bind,
+        // auth bind.
+        final arm64eBytes = MachOBuilder.buildThin(
+          constSections: {'__DATA,__const': Uint8List(32)},
+          chainedPointerFormat: 1,
+          chainedFixups: const [
+            MachOChainedFixup.rebase(address: 0x2000, target: 0x1004),
+            MachOChainedFixup.rebase(address: 0x2008, target: 0x1008),
+            MachOChainedFixup.bind(
+              address: 0x2010,
+              symbolName: '_fn',
+              addend: -16,
+            ),
+            MachOChainedFixup.bind(address: 0x2018, symbolName: '_fn'),
+          ],
+        );
+        final arm64eData = ByteData.sublistView(arm64eBytes)
+          ..setUint64(32 + 24, 0x100000000, Endian.little);
+        final dataSeg = parser
+            .parse(arm64eBytes)
+            .slices
+            .single
+            .segments
+            .firstWhere((s) => s.name == '__DATA');
+        // Flip auth=1 on slot 0x2008 (auth rebase) and slot 0x2018 (auth bind).
+        final authRebaseOff = dataSeg.fileoff + 8;
+        arm64eData.setUint64(
+          authRebaseOff,
+          arm64eData.getUint64(authRebaseOff, Endian.little) | (1 << 63),
+          Endian.little,
+        );
+        final authBindOff = dataSeg.fileoff + 24;
+        arm64eData.setUint64(
+          authBindOff,
+          arm64eData.getUint64(authBindOff, Endian.little) | (1 << 63),
+          Endian.little,
+        );
+
+        final arm64eSlice = parser.parse(arm64eBytes).slices.single;
+        expect(arm64eSlice.chainedFixups[0x2000]!.target, 0x1004);
+        expect(arm64eSlice.chainedFixups[0x2008]!.target, 0x100001008);
+        expect(arm64eSlice.chainedFixups[0x2010]!.addend, -16);
+        expect(arm64eSlice.chainedFixups[0x2018]!.isBind, isTrue);
+        expect(arm64eSlice.chainedFixups[0x2018]!.symbolName, '_fn');
+        expect(arm64eSlice.chainedFixups[0x2018]!.addend, 0);
+
+        // ARM64E_USERLAND (9) + IMPORT_ADDEND (2).
+        final addendBytes = MachOBuilder.buildThin(
+          constSections: {'__DATA,__const': Uint8List(24)},
+          chainedPointerFormat: 9,
+          chainedImportsFormat: 2,
+          chainedFixups: const [
+            MachOChainedFixup.rebase(address: 0x2000, target: 0x1008),
+            MachOChainedFixup.bind(
+              address: 0x2010,
+              symbolName: '_sym_neg',
+              addend: -16,
+              libOrdinal: 3,
+            ),
+          ],
+        );
+        ByteData.sublistView(
+          addendBytes,
+        ).setUint64(32 + 24, 0x100000000, Endian.little);
+        final addendSlice = parser.parse(addendBytes).slices.single;
+        expect(addendSlice.chainedFixups[0x2000]!.target, 0x100001008);
+        final negBind = addendSlice.chainedFixups[0x2010]!;
+        expect(negBind.symbolName, '_sym_neg');
+        expect(negBind.addend, -16);
+        expect(negBind.libOrdinal, 3);
+
+        // ARM64E_USERLAND24 (12) + IMPORT_ADDEND64 (3).
+        final addend64Bytes = MachOBuilder.buildThin(
+          constSections: {'__DATA,__const': Uint8List(16)},
+          chainedPointerFormat: 12,
+          chainedImportsFormat: 3,
+          chainedFixups: const [
+            MachOChainedFixup.bind(
+              address: 0x2000,
+              symbolName: '_sym64',
+              addend: 0x100000020,
+              libOrdinal: 4,
+              isWeakImport: true,
+            ),
+          ],
+        );
+        final addend64Slice = parser.parse(addend64Bytes).slices.single;
+        final bind64 = addend64Slice.chainedFixups[0x2000]!;
+        expect(bind64.symbolName, '_sym64');
+        expect(bind64.addend, 0x100000020);
+        expect(bind64.libOrdinal, 4);
+        expect(bind64.isWeakImport, isTrue);
+      });
+
+      test('decodes DYLD_CHAINED_PTR_START_MULTI multi-chain pages', () {
+        // Build 2-page segment so segStructSize has room for 2 page_start
+        // entries + 2 overflow multi-start entries when we rewrite page_count
+        // to 1 and point page 0 at overflow index 1.
+        final bytes = MachOBuilder.buildThin(
+          constSections: {'__DATA,__const': Uint8List(0x2020)},
+          chainedPageSize: 0x1000,
+          chainedFixups: const [
+            MachOChainedFixup.rebase(address: 0x2000, target: 0x1000),
+            MachOChainedFixup.rebase(address: 0x2010, target: 0x1004),
+            MachOChainedFixup.rebase(address: 0x4000, target: 0x1008),
+          ],
+        );
+        final cmd = findChainedCmd(bytes);
+        final data = ByteData.sublistView(bytes);
+        final startsOff = data.getUint32(cmd.dataOff + 4, Endian.little);
+        final startsBase = cmd.dataOff + startsOff;
+        final segInfoOff =
+            startsBase + data.getUint32(startsBase + 8, Endian.little);
+        final dataSeg = parser
+            .parse(bytes)
+            .slices
+            .single
+            .segments
+            .firstWhere((s) => s.name == '__DATA');
+
+        // Break the chain between 0x2000 and 0x2010 (next = 0 on 0x2000), then
+        // set page_count = 1, page_start[0] = 0x8001 (multi at index 1),
+        // page_start[1] = 0x0000, page_start[2] = 0x8010 (last chain at 0x10).
+        final slot0 = data.getUint64(dataSeg.fileoff, Endian.little);
+        data
+          ..setUint64(dataSeg.fileoff, slot0 & ~(0xfff << 51), Endian.little)
+          ..setUint16(segInfoOff + 20, 1, Endian.little)
+          ..setUint16(segInfoOff + 22, 0x8001, Endian.little)
+          ..setUint16(segInfoOff + 24, 0x0000, Endian.little)
+          ..setUint16(segInfoOff + 26, 0x8010, Endian.little);
+
+        final slice = parser.parse(bytes).slices.single;
+        expect(slice.chainedFixups.keys, [0x2000, 0x2010]);
+        expect(slice.chainedFixups[0x2000]!.target, 0x1000);
+        expect(slice.chainedFixups[0x2010]!.target, 0x1004);
+
+        // Duplicate slot address via multi-start pointing twice to offset 0.
+        final dup = Uint8List.fromList(bytes);
+        ByteData.sublistView(
+          dup,
+        ).setUint16(segInfoOff + 26, 0x8000, Endian.little);
+        expect(
+          () => parser.parse(dup),
+          throwsA(isA<MachOFormatException>()),
+        );
+      });
+
+      test('rejects malformed and out-of-bounds LC_DYLD_CHAINED_FIXUPS '
+          'tables', () {
+        final base = MachOBuilder.buildThin(
+          constSections: {'__DATA,__const': Uint8List(32)},
+          chainedFixups: const [
+            MachOChainedFixup.rebase(address: 0x2000, target: 0x1000),
+            MachOChainedFixup.bind(address: 0x2008, symbolName: '_foo'),
+          ],
+        );
+        final cmd = findChainedCmd(base);
+        final baseData = ByteData.sublistView(base);
+        final startsOff = baseData.getUint32(cmd.dataOff + 4, Endian.little);
+        final importsOff = baseData.getUint32(cmd.dataOff + 8, Endian.little);
+        final symbolsOff = baseData.getUint32(cmd.dataOff + 12, Endian.little);
+        final startsBase = cmd.dataOff + startsOff;
+        final segInfoOff =
+            startsBase + baseData.getUint32(startsBase + 8, Endian.little);
+        final dataSeg = parser
+            .parse(base)
+            .slices
+            .single
+            .segments
+            .firstWhere((s) => s.name == '__DATA');
+
+        void expectMalformed(void Function(Uint8List copy, ByteData d) mutate) {
+          final copy = Uint8List.fromList(base);
+          mutate(copy, ByteData.sublistView(copy));
+          expect(
+            () => parser.parse(copy),
+            throwsA(isA<MachOFormatException>()),
+          );
+        }
+
+        // cmdsize < 16.
+        expectMalformed(
+          (_, d) => d.setUint32(cmd.cmdOff + 4, 8, Endian.little),
+        );
+        // dataoff + datasize past EOF.
+        expectMalformed(
+          (_, d) => d.setUint32(cmd.cmdOff + 12, 999999, Endian.little),
+        );
+        // datasize < 28 (truncated header).
+        expectMalformed(
+          (_, d) => d.setUint32(cmd.cmdOff + 12, 16, Endian.little),
+        );
+        // Unsupported version / symbols_format / imports_format / huge count.
+        expectMalformed((_, d) => d.setUint32(cmd.dataOff, 1, Endian.little));
+        expectMalformed(
+          (_, d) => d.setUint32(cmd.dataOff + 24, 1, Endian.little),
+        );
+        expectMalformed(
+          (_, d) => d.setUint32(cmd.dataOff + 20, 4, Endian.little),
+        );
+        expectMalformed(
+          (_, d) => d.setUint32(cmd.dataOff + 16, 2000000, Endian.little),
+        );
+        // starts_offset out of bounds.
+        expectMalformed(
+          (_, d) => d.setUint32(cmd.dataOff + 4, 8, Endian.little),
+        );
+        // importsCount == 0 with out-of-bounds imports/symbols offset.
+        expectMalformed((_, d) {
+          d
+            ..setUint32(cmd.dataOff + 16, 0, Endian.little)
+            ..setUint32(cmd.dataOff + 8, cmd.dataSize + 4, Endian.little);
+        });
+        // importsCount > 0 with out-of-bounds imports table.
+        expectMalformed(
+          (_, d) => d.setUint32(cmd.dataOff + 8, cmd.dataSize, Endian.little),
+        );
+        // Import name_offset out of bounds.
+        expectMalformed(
+          (_, d) => d.setUint32(
+            cmd.dataOff + importsOff,
+            (9999 << 9) | 1,
+            Endian.little,
+          ),
+        );
+        // Unterminated import symbol name.
+        expectMalformed((c, _) {
+          for (
+            var i = cmd.dataOff + symbolsOff;
+            i < cmd.dataOff + cmd.dataSize;
+            i++
+          ) {
+            c[i] = 0x41;
+          }
+        });
+        // seg_count > segments.length.
+        expectMalformed((_, d) => d.setUint32(startsBase, 99, Endian.little));
+        // seg_info_offset out of bounds.
+        expectMalformed(
+          (_, d) => d.setUint32(startsBase + 8, 99999, Endian.little),
+        );
+        // segStructSize too small.
+        expectMalformed((_, d) => d.setUint32(segInfoOff, 16, Endian.little));
+        // Invalid page_size (non-power-of-two).
+        expectMalformed(
+          (_, d) => d.setUint16(segInfoOff + 4, 0x3000, Endian.little),
+        );
+        // Unsupported pointer_format.
+        expectMalformed(
+          (_, d) => d.setUint16(segInfoOff + 6, 99, Endian.little),
+        );
+        // Multi-start index out of bounds.
+        expectMalformed(
+          (_, d) => d.setUint16(segInfoOff + 22, 0x80ff, Endian.little),
+        );
+        // Slot offset exceeds page_size.
+        expectMalformed(
+          (_, d) => d.setUint16(segInfoOff + 22, 0x3ffc, Endian.little),
+        );
+        // Slot offset exceeds segment.filesize.
+        expectMalformed(
+          (_, d) => d.setUint16(segInfoOff + 22, 0x0020, Endian.little),
+        );
+        // Bind ordinal out of bounds.
+        expectMalformed((_, d) {
+          final raw = d.getUint64(dataSeg.fileoff + 8, Endian.little);
+          d.setUint64(
+            dataSeg.fileoff + 8,
+            (raw & ~0xffffff) | 5,
+            Endian.little,
+          );
+        });
+        // Overlapping next step (next = 1 with 4-byte stride -> 4 < 8).
+        expectMalformed((_, d) {
+          final raw = d.getUint64(dataSeg.fileoff, Endian.little);
+          d.setUint64(
+            dataSeg.fileoff,
+            (raw & ~(0xfff << 51)) | (1 << 51),
+            Endian.little,
+          );
+        });
       });
     });
   });

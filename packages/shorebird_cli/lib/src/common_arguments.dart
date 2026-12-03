@@ -267,7 +267,7 @@ symbolize" command with the right program symbol file is required to obtain a hu
     defaultValue: '20',
     description:
         '''
-The minimum link percentage ($minLinkPercentageMin-$minLinkPercentageMax) required in order to generate a patch (iOS and iOS framework only).
+The minimum link percentage ($minLinkPercentageMin-$minLinkPercentageMax) required in order to generate a patch (iOS, iOS framework, and macOS arm64 on releases from Flutter 3.50.2).
 
 Patches with a lower link percentage than what is provided here will fail. Pass 0 to accept any link percentage.
 ''',

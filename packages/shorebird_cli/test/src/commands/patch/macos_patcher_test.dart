@@ -5,12 +5,14 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as p;
 import 'package:platform/platform.dart';
+import 'package:pub_semver/pub_semver.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/archive_analysis/archive_analysis.dart';
 import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/code_signer.dart';
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/commands/apple_build_helpers.dart';
 import 'package:shorebird_cli/src/commands/patch/patch.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
@@ -42,6 +44,7 @@ void main() {
   useTempWorkingDirectory();
   group(MacosPatcher, () {
     late AotTools aotTools;
+    late Apple apple;
     late ArgParser argParser;
     late ArgResults argResults;
     late ArtifactBuilder artifactBuilder;
@@ -71,6 +74,7 @@ void main() {
         body,
         values: {
           aotToolsRef.overrideWith(() => aotTools),
+          appleRef.overrideWith(() => apple),
           artifactBuilderRef.overrideWith(() => artifactBuilder),
           artifactManagerRef.overrideWith(() => artifactManager),
           codePushClientWrapperRef.overrideWith(() => codePushClientWrapper),
@@ -103,6 +107,7 @@ void main() {
 
     setUp(() {
       aotTools = MockAotTools();
+      apple = MockApple();
       argParser = MockArgParser();
       argResults = MockArgResults();
       artifactBuilder = MockArtifactBuilder();
@@ -265,6 +270,26 @@ void main() {
     group('assertPreconditions', () {
       setUp(() {
         when(() => doctor.macosCommandValidators).thenReturn([flavorValidator]);
+      });
+
+      test('leaves the executable memory entitlement to the build', () {
+        when(() => doctor.macosCommandValidators).thenReturn([
+          MacosEntitlementsValidator(),
+          flavorValidator,
+        ]);
+        final validators = runWithOverrides(
+          () => patcher.applePlatformValidators,
+        );
+        expect(validators, hasLength(2));
+        expect(
+          validators.first,
+          isA<MacosEntitlementsValidator>().having(
+            (v) => v.checkExecutableMemory,
+            'checkExecutableMemory',
+            isFalse,
+          ),
+        );
+        expect(validators.last, flavorValidator);
       });
 
       group('when validation succeeds', () {
@@ -545,6 +570,55 @@ This may indicate that the patch contains native changes, which cannot be applie
           File(
             invocation.namedArguments[#destination] as String,
           ).createSync(recursive: true);
+        });
+      });
+
+      group('when the executable memory entitlement is missing', () {
+        setUp(() {
+          when(
+            () => shorebirdEnv.getFlutterProjectRoot(),
+          ).thenReturn(projectRoot);
+          when(() => shorebirdEnv.getPubspecYaml()).thenReturn(null);
+          when(() => shorebirdFlutter.getConfig()).thenReturn({
+            'enable-macos-arm64-only': 'true',
+          });
+          File(
+              p.join(
+                projectRoot.path,
+                'macos',
+                'Runner',
+                'Release.entitlements',
+              ),
+            )
+            ..createSync(recursive: true)
+            ..writeAsStringSync('''
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.network.client</key>
+	<true/>
+</dict>
+</plist>
+''');
+        });
+
+        test("fails before building with the release's Flutter before "
+            '3.50.2', () async {
+          when(
+            () => shorebirdFlutter.getVersion(),
+          ).thenAnswer((_) async => Version(3, 50, 1));
+          await expectLater(
+            () => runWithOverrides(patcher.buildPatchArtifact),
+            throwsA(isA<CommandError>()),
+          );
+          verifyNever(
+            () => artifactBuilder.buildMacos(
+              args: any(named: 'args'),
+              flavor: any(named: 'flavor'),
+              target: any(named: 'target'),
+            ),
+          );
         });
       });
 
@@ -1358,6 +1432,251 @@ This may indicate that the patch contains native changes, which cannot be applie
           );
 
           expectTemporaryDirectoriesDeleted();
+        });
+
+        group('when the release links arm64', () {
+          late Directory supplementDirectory;
+
+          Future<Map<Arch, PatchArtifactBundle>> createPatchArtifacts() =>
+              runWithOverrides(
+                () => patcher.createPatchArtifacts(
+                  appId: appId,
+                  releaseId: releaseId,
+                  releaseArtifact: releaseArtifactFile,
+                  supplementDirectory: supplementDirectory,
+                ),
+              );
+
+          setUp(() {
+            supplementDirectory = Directory.systemTemp.createTempSync();
+            File(
+              p.join(
+                supplementDirectory.path,
+                MacosPatcher.arm64LinkMarkerFileName,
+              ),
+            ).createSync();
+            File(
+              p.join(projectRoot.path, 'build', 'out.arm64.vmcode'),
+            ).createSync(recursive: true);
+            when(
+              () => shorebirdEnv.macosSupplementDirectory,
+            ).thenReturn(
+              Directory(
+                p.join(projectRoot.path, 'build', 'macos', 'shorebird'),
+              ),
+            );
+            when(
+              () => apple.runLinker(
+                kernelFile: any(named: 'kernelFile'),
+                releaseArtifact: any(named: 'releaseArtifact'),
+                splitDebugInfoArgs: any(named: 'splitDebugInfoArgs'),
+                aotOutputFile: any(named: 'aotOutputFile'),
+                vmCodeFile: any(named: 'vmCodeFile'),
+                analyzeSnapshotArtifact: any(named: 'analyzeSnapshotArtifact'),
+                genSnapshotArtifact: any(named: 'genSnapshotArtifact'),
+              ),
+            ).thenAnswer(
+              (_) async => const LinkResult.success(
+                linkPercentage: 99,
+                linkMetadata: {'linked': true},
+              ),
+            );
+          });
+
+          test('links arm64 with the macOS arm64 tools', () async {
+            await createPatchArtifacts();
+
+            final captured = verify(
+              () => apple.runLinker(
+                kernelFile: any(
+                  named: 'kernelFile',
+                  that: isA<File>().having(
+                    (f) => f.path,
+                    'path',
+                    p.join(projectRoot.path, 'build', 'app.dill'),
+                  ),
+                ),
+                releaseArtifact: captureAny(named: 'releaseArtifact'),
+                splitDebugInfoArgs: captureAny(named: 'splitDebugInfoArgs'),
+                aotOutputFile: captureAny(named: 'aotOutputFile'),
+                vmCodeFile: captureAny(named: 'vmCodeFile'),
+                analyzeSnapshotArtifact:
+                    ShorebirdArtifact.analyzeSnapshotMacosArm64,
+                genSnapshotArtifact: ShorebirdArtifact.genSnapshotMacosArm64,
+              ),
+            ).captured;
+            expect(
+              (captured[0] as File).path,
+              endsWith(p.join('App.framework', 'App')),
+            );
+            expect(captured[1], contains('--strip'));
+            expect((captured[2] as File).path, endsWith('out.arm64.aot'));
+            expect((captured[3] as File).path, endsWith('out.arm64.vmcode'));
+            expect(patcher.linkPercentage, equals(99));
+            expect(patcher.linkMetadata, equals({'linked': true}));
+          });
+
+          test('writes the linked arm64 symbols to the arm64 file', () async {
+            final splitDebugInfo = Directory.systemTemp.createTempSync();
+            when(
+              () =>
+                  argResults.wasParsed(CommonArguments.splitDebugInfoArg.name),
+            ).thenReturn(true);
+            when(
+              () => argResults[CommonArguments.splitDebugInfoArg.name],
+            ).thenReturn(splitDebugInfo.path);
+
+            await createPatchArtifacts();
+
+            final args =
+                verify(
+                      () => apple.runLinker(
+                        kernelFile: any(named: 'kernelFile'),
+                        releaseArtifact: any(named: 'releaseArtifact'),
+                        splitDebugInfoArgs: captureAny(
+                          named: 'splitDebugInfoArgs',
+                        ),
+                        aotOutputFile: any(named: 'aotOutputFile'),
+                        vmCodeFile: any(named: 'vmCodeFile'),
+                        analyzeSnapshotArtifact: any(
+                          named: 'analyzeSnapshotArtifact',
+                        ),
+                        genSnapshotArtifact: any(named: 'genSnapshotArtifact'),
+                      ),
+                    ).captured.single
+                    as List<String>;
+            final symbolsPath = p.join(
+              splitDebugInfo.path,
+              MacosPatcher.arm64SplitDebugInfoFileName,
+            );
+            expect(args, contains('--save-debugging-info=$symbolsPath'));
+          });
+
+          test('copies the link files for the arm64 snapshots', () async {
+            await createPatchArtifacts();
+
+            verify(
+              () => apple.copySupplementFilesToSnapshotDirs(
+                releaseSupplementDir: supplementDirectory,
+                releaseSnapshotDir: any(
+                  named: 'releaseSnapshotDir',
+                  that: isA<Directory>().having(
+                    (d) => d.path,
+                    'path',
+                    endsWith('App.framework'),
+                  ),
+                ),
+                patchSupplementDir: any(
+                  named: 'patchSupplementDir',
+                  that: isA<Directory>().having(
+                    (d) => d.path,
+                    'path',
+                    p.join(projectRoot.path, 'build', 'macos', 'shorebird'),
+                  ),
+                ),
+                patchSnapshotDir: any(named: 'patchSnapshotDir'),
+                patchSnapshotBaseName: 'out.arm64',
+              ),
+            ).called(1);
+          });
+
+          test(
+            'diffs the linked arm64 patch and the x86_64 snapshot',
+            () async {
+              final artifacts = await createPatchArtifacts();
+
+              expect(artifacts.keys, containsAll([Arch.x86_64, Arch.arm64]));
+              verify(
+                () => artifactManager.createDiff(
+                  releaseArtifactPath: arm64DiffBase.path,
+                  patchArtifactPath: any(
+                    named: 'patchArtifactPath',
+                    that: endsWith('out.arm64.vmcode'),
+                  ),
+                ),
+              ).called(1);
+              verify(
+                () => artifactManager.createDiff(
+                  releaseArtifactPath: x64DiffBase.path,
+                  patchArtifactPath: any(
+                    named: 'patchArtifactPath',
+                    that: endsWith(x64ElfAotSnapshotFileName),
+                  ),
+                ),
+              ).called(1);
+            },
+          );
+
+          group('when linking fails', () {
+            setUp(() {
+              when(
+                () => apple.runLinker(
+                  kernelFile: any(named: 'kernelFile'),
+                  releaseArtifact: any(named: 'releaseArtifact'),
+                  splitDebugInfoArgs: any(named: 'splitDebugInfoArgs'),
+                  aotOutputFile: any(named: 'aotOutputFile'),
+                  vmCodeFile: any(named: 'vmCodeFile'),
+                  analyzeSnapshotArtifact: any(
+                    named: 'analyzeSnapshotArtifact',
+                  ),
+                  genSnapshotArtifact: any(named: 'genSnapshotArtifact'),
+                ),
+              ).thenAnswer((_) async => const LinkResult.failure());
+            });
+
+            test('exits without creating a patch', () async {
+              await expectLater(
+                createPatchArtifacts,
+                exitsWithCode(ExitCode.software),
+              );
+              verifyNever(
+                () => artifactManager.createDiff(
+                  releaseArtifactPath: any(named: 'releaseArtifactPath'),
+                  patchArtifactPath: any(named: 'patchArtifactPath'),
+                ),
+              );
+            });
+          });
+        });
+
+        group('when the release does not link arm64', () {
+          test('diffs the arm64 snapshot without linking', () async {
+            final supplementDirectory = Directory.systemTemp.createTempSync();
+            File(
+              p.join(supplementDirectory.path, 'App.ct.link'),
+            ).createSync();
+
+            await runWithOverrides(
+              () => patcher.createPatchArtifacts(
+                appId: appId,
+                releaseId: releaseId,
+                releaseArtifact: releaseArtifactFile,
+                supplementDirectory: supplementDirectory,
+              ),
+            );
+
+            verifyNever(
+              () => apple.runLinker(
+                kernelFile: any(named: 'kernelFile'),
+                releaseArtifact: any(named: 'releaseArtifact'),
+                splitDebugInfoArgs: any(named: 'splitDebugInfoArgs'),
+                aotOutputFile: any(named: 'aotOutputFile'),
+                vmCodeFile: any(named: 'vmCodeFile'),
+                analyzeSnapshotArtifact: any(named: 'analyzeSnapshotArtifact'),
+                genSnapshotArtifact: any(named: 'genSnapshotArtifact'),
+              ),
+            );
+            verify(
+              () => artifactManager.createDiff(
+                releaseArtifactPath: arm64DiffBase.path,
+                patchArtifactPath: any(
+                  named: 'patchArtifactPath',
+                  that: endsWith(arm64ElfAotSnapshotFileName),
+                ),
+              ),
+            ).called(1);
+            expect(patcher.linkPercentage, isNull);
+          });
         });
 
         group('when generating the diff base fails', () {

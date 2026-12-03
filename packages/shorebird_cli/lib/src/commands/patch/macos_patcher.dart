@@ -34,11 +34,18 @@ import 'package:shorebird_cli/src/validators/validators.dart';
 /// - is diffed against a per-architecture diff base generated from the
 ///   release by `analyze_snapshot`, rather than against the raw library in the
 ///   release archive;
+/// - on releases whose arm64 engine runs patches through the interpreter
+///   (see [releaseLinksArm64]), links its arm64 snapshot against the release
+///   first, as iOS does, so code the patch didn't change runs from the
+///   release's own machine code;
 /// - archives the app with `ditto` rather than `zip`, and checks the
 ///   Podfile.lock hash and codesigning.
 /// {@endtemplate}
 class MacosPatcher extends Patcher
-    with ApplePatcherMixin, ApplePodfileLockPatcherMixin {
+    with
+        ApplePatcherMixin,
+        ApplePodfileLockPatcherMixin,
+        AppleLinkerPatcherMixin {
   /// {@macro macos_patcher}
   MacosPatcher({
     required super.argParser,
@@ -54,6 +61,30 @@ class MacosPatcher extends Patcher
   // The elf snapshot built for Intel macs.
   String get _x64AotOutputPath =>
       p.join(shorebirdEnv.buildDirectory.path, 'out.x64.aot');
+
+  // The arm64 snapshot linked against the release, on releases that link it.
+  String get _arm64VmcodeOutputPath =>
+      p.join(shorebirdEnv.buildDirectory.path, 'out.arm64.vmcode');
+
+  /// A link supplement file that only a release whose arm64 engine runs
+  /// patches through the interpreter has in its `macos_supplement`.
+  ///
+  /// Flutter writes the link files for the macOS arm64 snapshot from the
+  /// version whose engine runs arm64 patches through the interpreter
+  /// (shorebirdtech/flutter#395 and #399, which land together). Earlier
+  /// versions wrote only `App.ct/ft/dt.link`, from whichever architecture's
+  /// build finished last, and never this file.
+  static const arm64LinkMarkerFileName = 'App.ref.link';
+
+  /// Whether the release whose supplement is [supplementDirectory] runs its
+  /// arm64 patches through the interpreter, so the arm64 patch must be linked
+  /// against it. Its engine and this patch's are the same: a patch builds
+  /// with its release's Flutter.
+  static bool releaseLinksArm64(Directory? supplementDirectory) =>
+      supplementDirectory != null &&
+      File(
+        p.join(supplementDirectory.path, arm64LinkMarkerFileName),
+      ).existsSync();
 
   @override
   ReleaseType get releaseType => ReleaseType.macos;
@@ -72,7 +103,12 @@ class MacosPatcher extends Patcher
   String? get supplementaryReleaseArtifactArch => 'macos_supplement';
 
   @override
-  List<Validator> get applePlatformValidators => doctor.macosCommandValidators;
+  List<Validator> get applePlatformValidators =>
+      // The executable memory entitlement depends on the release's Flutter,
+      // which isn't installed yet: buildPatchArtifact checks it.
+      MacosEntitlementsValidator.withoutExecutableMemoryCheck(
+        doctor.macosCommandValidators,
+      );
 
   @override
   String? get localPodfileLockHash => shorebirdEnv.macosPodfileLockHash;
@@ -97,6 +133,7 @@ class MacosPatcher extends Patcher
 
   @override
   Future<File> buildPatchArtifact({String? releaseVersion}) async {
+    await MacosEntitlementsValidator.assertBeforeBuild();
     final buildArgs = [
       ...argResults.forwardedArgs,
       ...extraBuildArgs,
@@ -198,11 +235,29 @@ class MacosPatcher extends Patcher
         outputDirectory: Directory(p.join(diffBaseDirectory.path, 'x64')),
       );
 
+      final linkArm64 = releaseLinksArm64(supplementDirectory);
+      if (linkArm64) {
+        await linkPatch(
+          releaseArtifactFile: releaseArtifactFile,
+          releaseSupplementDir: supplementDirectory!,
+          patchSupplementDir: shorebirdEnv.macosSupplementDirectory,
+          aotFile: File(_arm64AotOutputPath),
+          vmcodeFile: File(_arm64VmcodeOutputPath),
+          genSnapshotArgs: appleGenSnapshotArgsFor(
+            splitDebugInfoFileName: arm64SplitDebugInfoFileName,
+          ),
+          analyzeSnapshotArtifact: ShorebirdArtifact.analyzeSnapshotMacosArm64,
+          genSnapshotArtifact: ShorebirdArtifact.genSnapshotMacosArm64,
+        );
+      }
+
       final createDiffProgress = logger.progress('Creating patch artifacts');
       final arm64Bundle = await createDiffBundle(
         arch: Arch.arm64,
         releaseArtifactPath: arm64DiffBase.path,
-        patchArtifactPath: _arm64AotOutputPath,
+        patchArtifactPath: linkArm64
+            ? _arm64VmcodeOutputPath
+            : _arm64AotOutputPath,
         progress: createDiffProgress,
         podfileLockHash: shorebirdEnv.macosPodfileLockHash,
       );

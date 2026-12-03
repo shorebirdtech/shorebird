@@ -182,6 +182,15 @@ final libappStrippedByAgpConstraint = FlutterSupportConstraint(
   minVersion: Version(3, 44, 0),
 );
 
+/// Flutter versions whose macOS arm64 engine runs patches through the
+/// interpreter, as iOS does, rather than loading the patch's machine code
+/// (shorebirdtech/flutter#395). An Apple Silicon-only app on these versions
+/// doesn't need the `allow-unsigned-executable-memory` entitlement; an app
+/// that includes x86_64 still does, since x86_64 loads the patch directly.
+final macosArm64InterpreterConstraint = FlutterSupportConstraint(
+  minVersion: Version(3, 50, 2),
+);
+
 /// Flutter versions that build iOS snapshots with `aot_tools gen-snapshot`
 /// (shorebirdtech/flutter#245, shorebirdtech/dart-sdk#899), which runs the
 /// Dynamic Dispatch (DD) table pass by default with Dart's own cap. On these

@@ -1341,6 +1341,132 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         default:
           $ref: '#/components/responses/Error'
+  /apps/{appId}/releases/{releaseId}/production:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - $ref: '#/components/parameters/ReleaseId'
+    get:
+      tags:
+        - releases
+      summary: Get whether a release is production on each platform.
+      description: |
+        The release's production answer for each of its iOS and Android
+        platforms. Each of those platforms has an entry, Automatic and not
+        production included.
+
+        Requires the `releases.view` permission.
+      operationId: getReleaseProductionForRelease
+      responses:
+        '200':
+          description: The release's production answer per platform.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReleaseProduction'
+        '400':
+          description: |
+            The release id is not an integer
+            (`release_id_malformed`), or the release does not belong to
+            the app (`release_app_mismatch`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: The caller lacks the `releases.view` permission.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: The release does not exist (`release_not_found`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          description: |
+            A database read failed: looking up the release
+            (`release_lookup_error`) or its production answers
+            (`release_production_database_error`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /apps/{appId}/releases/{releaseId}/production/{platform}:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - $ref: '#/components/parameters/ReleaseId'
+      - name: platform
+        in: path
+        required: true
+        description: The release platform, `ios` or `android`.
+        schema:
+          type: string
+    put:
+      tags:
+        - releases
+      summary: Set whether a release platform is production.
+      description: |
+        Sets the platform's production setting. `production` and
+        `not_production` override what the store says; `automatic` lets the
+        store decide again. Answers the platform's production answer worked
+        out again with the new setting.
+
+        Requires the `releases.update` permission.
+      operationId: setReleasePlatformProduction
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetReleasePlatformProductionRequest'
+      responses:
+        '200':
+          description: The platform's production answer.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReleasePlatformProduction'
+        '400':
+          description: |
+            The release id is not an integer (`release_id_malformed`), the
+            release does not belong to the app (`release_app_mismatch`), the
+            platform is not `ios` or `android`
+            (`release_production_bad_platform`), or the body is not a
+            setting (`release_production_bad_request`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: The caller lacks the `releases.update` permission.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |
+            The release does not exist (`release_not_found`), or has no
+            row for the platform (`release_production_platform_not_found`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          description: |
+            Looking up the release failed (`release_lookup_error`), the
+            write failed (`release_production_write_error`), or it was saved
+            and reading the answer back failed
+            (`release_production_saved_read_error`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        default:
+          $ref: '#/components/responses/Error'
   /apps/{appId}/releases/{releaseId}/patches:
     parameters:
       - $ref: '#/components/parameters/AppId'
@@ -5733,6 +5859,47 @@ components:
         fixed_in_version:
           type: string
           description: The Flutter version of `fixed_in_revision`, when known.
+    ReleasePlatformProduction:
+      type: object
+      description: Whether one release platform is production, and why.
+      required:
+        - setting
+      properties:
+        setting:
+          type: string
+          description: |
+            The platform's production setting: `automatic` (the store
+            decides), `production` or `not_production`. A string rather than
+            an enum so that a client meeting a value added after it was built
+            does not fail to read it.
+        source:
+          type: string
+          description: |
+            Why the platform is production: `app_store` (the App Store said
+            the version went live), `google_play` (Google Play said the
+            version code was published) or `user` (someone in the
+            organization, or an API key, marked it production). Absent when
+            the platform is not production. A string rather than an enum for
+            the same reason as `setting`.
+    SetReleasePlatformProductionRequest:
+      type: object
+      description: A release platform's new production setting.
+      required:
+        - setting
+      properties:
+        setting:
+          type: string
+          description: |
+            `automatic` (the store decides), `production` or
+            `not_production`.
+    ReleaseProduction:
+      type: object
+      description: A release's production answer for its iOS and Android platforms.
+      properties:
+        ios:
+          $ref: '#/components/schemas/ReleasePlatformProduction'
+        android:
+          $ref: '#/components/schemas/ReleasePlatformProduction'
     ReleasePlatformDetails:
       type: object
       description: A release on one platform.

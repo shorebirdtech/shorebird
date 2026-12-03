@@ -58,6 +58,28 @@ void main() {
         expect(plan.totalBytes, 2);
       });
 
+      test('never uploads the bundled shorebird.yaml', () {
+        final plan = planner.plan(
+          releaseAssets: {'shorebird.yaml': bytesOf('app_id: a')},
+          patchAssets: {
+            'shorebird.yaml': bytesOf('app_id: a\nrelease_version: 1.0.0+1'),
+            'assets/shorebird.yaml': bytesOf('a project asset'),
+          },
+        );
+        expect(plan.poisonKeys, isEmpty);
+        expect(plan.entries.keys, ['assets/shorebird.yaml']);
+      });
+
+      test('returns no entries when shorebird.yaml is the only change', () {
+        final plan = planner.plan(
+          releaseAssets: {'a': bytesOf('1')},
+          patchAssets: {'a': bytesOf('1'), 'shorebird.yaml': bytesOf('new')},
+        );
+        expect(plan.entries, isEmpty);
+        expect(plan.blobs, isEmpty);
+        expect(plan.totalBytes, 0);
+      });
+
       test('deduplicates identical changed blobs against 5242880 cap', () {
         final shared = Uint8List(3 * 1024 * 1024)..fillRange(0, 8, 0xab);
         final sharedHash = sha256Of(shared);
