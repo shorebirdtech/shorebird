@@ -10,6 +10,7 @@ import 'package:shorebird_cli/src/artifact_manager.dart';
 import 'package:shorebird_cli/src/build_flags.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/code_signer.dart';
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/commands/release/releaser.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/config/config.dart';
@@ -472,6 +473,32 @@ void main() {
         final key = await runWithOverrides(releaser.resolvePatchSigningKey);
 
         expect(key, equals('spki-managed-key'));
+      });
+
+      test('exits with an error when the managed key is invalid', () async {
+        when(
+          () => argResults[CommonArguments.patchSigningArg.name],
+        ).thenReturn(true);
+        when(
+          () => codeSigner.base64PublicKeyFromPem(
+            managedPem,
+            encoding: PatchPublicKeyEncoding.pkcs1,
+          ),
+        ).thenThrow(
+          const InvalidPublicKeyException('is not a valid public key.'),
+        );
+
+        await expectLater(
+          runWithOverrides(releaser.resolvePatchSigningKey),
+          throwsA(
+            isA<CommandError>().having(
+              (e) => e.message,
+              'message',
+              'The Shorebird-managed patch signing key is not a valid '
+                  'public key.',
+            ),
+          ),
+        );
       });
 
       test('says how to release without a key when the fetch fails', () async {

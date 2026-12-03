@@ -11,6 +11,7 @@ import 'package:shorebird_cli/src/artifact_manager.dart';
 import 'package:shorebird_cli/src/asset_patching/asset_patch_planner.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/code_signer.dart';
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/commands/commands.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/deployment_track.dart';
@@ -1217,6 +1218,44 @@ void main() {
           () => codeSigner.base64PublicKeyFromPem(
             any(),
             encoding: PatchPublicKeyEncoding.pkcs1,
+          ),
+        );
+      });
+
+      test('exits with an error when the managed key is invalid', () async {
+        when(
+          () => codeSigner.base64PublicKeyFromPem(
+            any(),
+            encoding: PatchPublicKeyEncoding.pkcs1,
+          ),
+        ).thenThrow(
+          const InvalidPublicKeyException('is not a valid public key.'),
+        );
+        final argParser = ArgParser()
+          ..addOption(CommonArguments.publicKeyArg.name)
+          ..addOption(CommonArguments.publicKeyCmd.name);
+        final patcher = _TestPatcher(
+          argParser: argParser,
+          argResults: argParser.parse([]),
+          flavor: null,
+          target: null,
+        )..releaseManagedPublicKeyPem = 'managed-pem';
+
+        await expectLater(
+          runScoped(
+            patcher.getEncodedPublicKey,
+            values: {
+              codeSignerRef.overrideWith(() => codeSigner),
+              shorebirdFlutterRef.overrideWith(() => shorebirdFlutter),
+            },
+          ),
+          throwsA(
+            isA<CommandError>().having(
+              (e) => e.message,
+              'message',
+              "The release's Shorebird-managed patch signing key is not a "
+                  'valid public key.',
+            ),
           ),
         );
       });

@@ -88,22 +88,22 @@ class CodeSigner {
   /// The public key in [publicKeyPem] as base64 DER in [encoding], for a
   /// build's `SHOREBIRD_PUBLIC_KEY`.
   ///
-  /// [PatchPublicKeyEncoding.spki] is re-encoded from the parsed key by
-  /// [canonicalPublicKeyPem], so it throws an [InvalidPublicKeyException] for
-  /// anything but one RSA public key.
+  /// [PatchPublicKeyEncoding.spki] is re-encoded from the parsed key as
+  /// [canonicalPublicKeyPem] does, so it throws an
+  /// [InvalidPublicKeyException] for anything but one RSA public key.
   String base64PublicKeyFromPem(
     String publicKeyPem, {
     required PatchPublicKeyEncoding encoding,
   }) => switch (encoding) {
     PatchPublicKeyEncoding.pkcs1 => _base64Pkcs1PublicKeyFromPem(publicKeyPem),
     PatchPublicKeyEncoding.spki => base64.encode(
-      PemCodec(PemLabel.publicKey).decode(canonicalPublicKeyPem(publicKeyPem)),
+      _canonicalPublicKeyDer(publicKeyPem),
     ),
   };
 
   /// Decodes [base64Der], a base64 RSA public key in either
   /// [PatchPublicKeyEncoding], to its modulus and exponent, or returns null
-  /// when it is neither.
+  /// when it is neither, including when bytes follow the key.
   ///
   /// The same key reads the same in either encoding, so callers can tell
   /// whether two embedded keys are the same key.
@@ -123,6 +123,7 @@ class CodeSigner {
         final bits = elements[1] as ASN1BitString;
         final inner = ASN1Parser(Uint8List.fromList(bits.stringValues!));
         elements = (inner.nextObject() as ASN1Sequence).elements!;
+        if (inner.hasNext()) return null;
       }
       if (elements.length != 2) return null;
       return (
@@ -160,7 +161,11 @@ class CodeSigner {
   /// cannot put the private key in an app or send it to Shorebird. Throws an
   /// [InvalidPublicKeyException] whose message never quotes [pem], since
   /// [pem] may be a private key.
-  String canonicalPublicKeyPem(String pem) {
+  String canonicalPublicKeyPem(String pem) =>
+      PemCodec(PemLabel.publicKey).encode(_canonicalPublicKeyDer(pem));
+
+  /// The DER SubjectPublicKeyInfo of the key [canonicalPublicKeyPem] returns.
+  Uint8List _canonicalPublicKeyDer(String pem) {
     if (pem.contains('PRIVATE KEY')) {
       throw const InvalidPublicKeyException(
         'contains a private key. Never pass a private key here: pass the '
@@ -217,7 +222,7 @@ class CodeSigner {
       )
       ..add(ASN1BitString(stringValues: publicKey.encodedBytes))
       ..encode();
-    return PemCodec(PemLabel.publicKey).encode(info.encodedBytes!);
+    return info.encodedBytes!;
   }
 
   /// Runs a command and returns its stdout, expected to be a PEM public key.

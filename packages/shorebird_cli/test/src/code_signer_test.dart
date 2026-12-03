@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as p;
+import 'package:pointycastle/pointycastle.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/code_signer.dart';
 import 'package:shorebird_cli/src/shorebird_process.dart';
@@ -343,6 +344,39 @@ void main() {
           expect(fromPkcs1, isNotNull);
           expect(fromSpki, equals(fromPkcs1));
           expect(fromPkcs1!.exponent, equals(BigInt.from(65537)));
+        });
+
+        test('returns null when bytes follow the key', () {
+          final pkcs1 = base64Decode(
+            codeSigner.base64PublicKeyFromPem(
+              publicKeyFile.readAsStringSync(),
+              encoding: PatchPublicKeyEncoding.pkcs1,
+            ),
+          );
+          expect(
+            CodeSigner.rsaPublicKeyFromBase64Der(base64Encode([...pkcs1, 0])),
+            isNull,
+          );
+          // Bytes after the RSAPublicKey inside an SPKI's BIT STRING.
+          final info = ASN1Sequence()
+            ..add(
+              ASN1Sequence()
+                ..add(
+                  ASN1ObjectIdentifier.fromIdentifierString(
+                    '1.2.840.113549.1.1.1',
+                  ),
+                )
+                ..add(ASN1Null())
+                ..encode(),
+            )
+            ..add(ASN1BitString(stringValues: [...pkcs1, 5, 0]))
+            ..encode();
+          expect(
+            CodeSigner.rsaPublicKeyFromBase64Der(
+              base64Encode(info.encodedBytes!),
+            ),
+            isNull,
+          );
         });
 
         test('returns null for anything but an RSA public key', () {

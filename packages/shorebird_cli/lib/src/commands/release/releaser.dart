@@ -321,10 +321,21 @@ abstract class Releaser {
       mode: ReleaseSigningMode.managed,
       keyId: signingKey.id,
     );
-    return codeSigner.base64PublicKeyFromPem(
-      signingKey.publicKeyPem,
-      encoding: encoding,
-    );
+    try {
+      return codeSigner.base64PublicKeyFromPem(
+        signingKey.publicKeyPem,
+        encoding: encoding,
+      );
+    } on InvalidPublicKeyException catch (e) {
+      throw CommandError(
+        message: 'The Shorebird-managed patch signing key ${e.message}',
+        hint:
+            'Contact Shorebird support. To release without a key (patches '
+            'will be unsigned), pass '
+            '--no-${CommonArguments.patchSigningArg.name}.',
+        exitCode: ExitCode.software,
+      );
+    }
   }
 
   /// Whether the user is building with obfuscation. Checks for `--obfuscate`

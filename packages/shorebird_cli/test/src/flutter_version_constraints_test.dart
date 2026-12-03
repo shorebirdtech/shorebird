@@ -97,7 +97,7 @@ void main() {
         );
         expect(
           spkiPatchPublicKeyConstraint.isSatisfiedBy(
-            version: Version(floor.major, floor.minor + 1, 0),
+            version: floor.nextMinor,
             revision: revision,
           ),
           isTrue,
@@ -105,10 +105,9 @@ void main() {
       });
 
       test('is not satisfied below its minimum version', () {
-        final floor = spkiPatchPublicKeyConstraint.minVersion;
         expect(
           spkiPatchPublicKeyConstraint.isSatisfiedBy(
-            version: Version(floor.major, floor.minor - 1, 0),
+            version: Version(3, 24, 0),
             revision: revision,
           ),
           isFalse,

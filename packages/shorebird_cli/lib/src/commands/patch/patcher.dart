@@ -356,7 +356,16 @@ More info: ${linkPercentageUrl.toLink()}.
   Future<String?> getEncodedPublicKey() async {
     final encoding = await shorebirdFlutter.patchPublicKeyEncoding();
     if (releaseManagedPublicKeyPem case final pem?) {
-      return codeSigner.base64PublicKeyFromPem(pem, encoding: encoding);
+      try {
+        return codeSigner.base64PublicKeyFromPem(pem, encoding: encoding);
+      } on InvalidPublicKeyException catch (e) {
+        throw CommandError(
+          message:
+              "The release's Shorebird-managed patch signing key ${e.message}",
+          hint: 'Contact Shorebird support.',
+          exitCode: ExitCode.software,
+        );
+      }
     }
     return argResults.getEncodedPublicKey(encoding: encoding);
   }

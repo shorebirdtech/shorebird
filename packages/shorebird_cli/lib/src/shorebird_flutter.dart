@@ -10,6 +10,7 @@ import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/artifact_builder/shorebird_tracer.dart';
 import 'package:shorebird_cli/src/cache_pruning.dart';
 import 'package:shorebird_cli/src/code_signer.dart';
+import 'package:shorebird_cli/src/engine_config.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/extensions/version.dart';
 import 'package:shorebird_cli/src/flutter_version_constraints.dart';
@@ -942,20 +943,56 @@ class ShorebirdFlutter {
   }
 
   /// How a build on the Flutter in scope embeds its patch public key: as SPKI
-  /// when that Flutter meets [spkiPatchPublicKeyConstraint], else as PKCS#1.
+  /// only when that Flutter is known to carry the engine that reads it, else
+  /// as PKCS#1, which every engine reads.
   ///
-  /// A patch builds with its release's Flutter in scope, so a release and
-  /// its patches embed the key the same way. A revision whose version is
-  /// unknown (a pinned dev revision) gets PKCS#1, which every engine reads.
+  /// A key the engine can't read can't be fixed after release, so the
+  /// version a revision merely resolves to isn't enough: a development
+  /// revision can be contained in a release branch it predates. SPKI is used
+  /// only when the revision is one of [spkiPatchPublicKeyConstraint]'s
+  /// allowed revisions, or is exactly the head of a `flutter_release/*`
+  /// branch whose version meets the constraint. Any other revision, and any
+  /// build with a local engine, gets PKCS#1.
+  ///
+  /// A patch builds with its release's Flutter in scope. If that release
+  /// branch has moved on since, the patch embeds PKCS#1 where its release
+  /// embedded SPKI; the device verifies patches against the release's key,
+  /// and the asset diff compares the two as the same key.
   Future<PatchPublicKeyEncoding> patchPublicKeyEncoding() async {
+    if (engineConfig.localEngine != null) return PatchPublicKeyEncoding.pkcs1;
     final revision = shorebirdEnv.flutterRevision;
-    final version = await resolveFlutterVersion(revision);
-    return spkiPatchPublicKeyConstraint.isSatisfiedBy(
-          version: version ?? Version.none,
-          revision: revision,
-        )
+    if (spkiPatchPublicKeyConstraint.allowedRevisions.contains(revision)) {
+      return PatchPublicKeyEncoding.spki;
+    }
+    final List<Version> releaseVersions;
+    try {
+      releaseVersions = await _releaseVersionsAt(revision);
+    } on Exception {
+      return PatchPublicKeyEncoding.pkcs1;
+    }
+    final isKnownRelease = releaseVersions.any(
+      (version) => version.satisfiesFloor(
+        spkiPatchPublicKeyConstraint.minVersion,
+      ),
+    );
+    return isKnownRelease
         ? PatchPublicKeyEncoding.spki
         : PatchPublicKeyEncoding.pkcs1;
+  }
+
+  /// The versions of the `flutter_release/*` branches whose head is exactly
+  /// [revision].
+  Future<List<Version>> _releaseVersionsAt(String revision) async {
+    final result = await git.forEachRef(
+      pointsAt: revision,
+      format: '%(refname:short)',
+      pattern: 'refs/remotes/origin/flutter_release/*',
+      directory: await _gitDirectory(revision: revision),
+    );
+    return [
+      for (final line in LineSplitter.split(result))
+        ?tryParseVersion(line.replaceFirst('origin/flutter_release/', '')),
+    ];
   }
 
   /// Fetches the latest remote refs for the Flutter clone so that
