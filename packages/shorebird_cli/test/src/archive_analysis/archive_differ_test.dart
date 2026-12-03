@@ -1,8 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:archive/archive_io.dart';
 import 'package:path/path.dart' as p;
+import 'package:pointycastle/pointycastle.dart';
 import 'package:shorebird_cli/src/archive_analysis/archive_differ.dart';
 import 'package:shorebird_cli/src/archive_analysis/file_set_diff.dart';
 import 'package:test/test.dart';
@@ -62,6 +64,90 @@ void main() {
           ArchiveDiffer.shorebirdYamlHash(utf8.encode('a: [')),
           isNot(equals(ArchiveDiffer.shorebirdYamlHash(utf8.encode('a: [1')))),
         );
+      });
+
+      group('patch_public_key', () {
+        // RSA public keys built here so a test can hold two different ones.
+        Uint8List pkcs1(BigInt modulus) {
+          final key = ASN1Sequence()
+            ..add(ASN1Integer(modulus))
+            ..add(ASN1Integer(BigInt.from(65537)))
+            ..encode();
+          return key.encodedBytes!;
+        }
+
+        String spki(BigInt modulus) {
+          final info = ASN1Sequence()
+            ..add(
+              ASN1Sequence()
+                ..add(
+                  ASN1ObjectIdentifier.fromIdentifierString(
+                    '1.2.840.113549.1.1.1',
+                  ),
+                )
+                ..add(ASN1Null())
+                ..encode(),
+            )
+            ..add(ASN1BitString(stringValues: pkcs1(modulus)))
+            ..encode();
+          return base64.encode(info.encodedBytes!);
+        }
+
+        String withKey(String key) => 'app_id: abc\npatch_public_key: $key\n';
+        final modulus = BigInt.two.pow(2047) + BigInt.from(3);
+        final otherModulus = BigInt.two.pow(2047) + BigInt.from(5);
+
+        test('ignores the encoding of the same key', () {
+          expect(
+            ArchiveDiffer.shorebirdYamlHash(
+              utf8.encode(withKey(base64.encode(pkcs1(modulus)))),
+            ),
+            equals(
+              ArchiveDiffer.shorebirdYamlHash(
+                utf8.encode(withKey(spki(modulus))),
+              ),
+            ),
+          );
+        });
+
+        test('sees a different key', () {
+          expect(
+            ArchiveDiffer.shorebirdYamlHash(
+              utf8.encode(withKey(base64.encode(pkcs1(modulus)))),
+            ),
+            isNot(
+              equals(
+                ArchiveDiffer.shorebirdYamlHash(
+                  utf8.encode(withKey(spki(otherModulus))),
+                ),
+              ),
+            ),
+          );
+        });
+
+        test('sees a key added or removed', () {
+          expect(
+            ArchiveDiffer.shorebirdYamlHash(utf8.encode('app_id: abc\n')),
+            isNot(
+              equals(
+                ArchiveDiffer.shorebirdYamlHash(
+                  utf8.encode(withKey(spki(modulus))),
+                ),
+              ),
+            ),
+          );
+        });
+
+        test('compares a value that is not a key as is', () {
+          expect(
+            ArchiveDiffer.shorebirdYamlHash(utf8.encode(withKey('abc'))),
+            isNot(
+              equals(
+                ArchiveDiffer.shorebirdYamlHash(utf8.encode(withKey('xyz'))),
+              ),
+            ),
+          );
+        });
       });
 
       test('sees changes to other lines', () {

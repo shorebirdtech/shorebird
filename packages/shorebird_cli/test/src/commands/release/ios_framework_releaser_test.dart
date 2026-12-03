@@ -105,6 +105,9 @@ void main() {
       shorebirdProcess = MockShorebirdProcess();
       shorebirdEnv = MockShorebirdEnv();
       shorebirdFlutter = MockShorebirdFlutter();
+      when(
+        () => shorebirdFlutter.patchPublicKeyEncoding(),
+      ).thenAnswer((_) async => PatchPublicKeyEncoding.pkcs1);
       shorebirdValidator = MockShorebirdValidator();
       xcodeBuild = MockXcodeBuild();
 
@@ -327,7 +330,10 @@ void main() {
                 AppleBuildResult(kernelFile: File('/path/to/app.dill')),
           );
           when(
-            () => codeSigner.base64PublicKeyFromPem(any()),
+            () => codeSigner.base64PublicKeyFromPem(
+              any(),
+              encoding: PatchPublicKeyEncoding.pkcs1,
+            ),
           ).thenReturn(base64PublicKey);
         });
 

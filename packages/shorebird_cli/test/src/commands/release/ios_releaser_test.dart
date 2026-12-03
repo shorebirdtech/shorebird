@@ -109,6 +109,9 @@ void main() {
       shorebirdProcess = MockShorebirdProcess();
       shorebirdEnv = MockShorebirdEnv();
       shorebirdFlutter = MockShorebirdFlutter();
+      when(
+        () => shorebirdFlutter.patchPublicKeyEncoding(),
+      ).thenAnswer((_) async => PatchPublicKeyEncoding.pkcs1);
       shorebirdValidator = MockShorebirdValidator();
       xcodeBuild = MockXcodeBuild();
 
@@ -321,7 +324,10 @@ $body
         ).thenReturn(File(p.join(Directory.systemTemp.path, 'app.ipa')));
 
         when(
-          () => codeSigner.base64PublicKeyFromPem(any()),
+          () => codeSigner.base64PublicKeyFromPem(
+            any(),
+            encoding: PatchPublicKeyEncoding.pkcs1,
+          ),
         ).thenReturn(base64PublicKey);
 
         when(

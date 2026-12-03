@@ -21,6 +21,7 @@ import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/rollout_schedule.dart';
 import 'package:shorebird_cli/src/shorebird_documentation.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
+import 'package:shorebird_cli/src/shorebird_flutter.dart';
 import 'package:shorebird_cli/src/split_debug_info.dart';
 import 'package:shorebird_cli/src/symbols/sbsymbols.dart';
 import 'package:shorebird_cli/src/symbols/symbol_extractor.dart';
@@ -1193,11 +1194,19 @@ void main() {
 
     group('getEncodedPublicKey', () {
       late CodeSigner codeSigner;
+      late ShorebirdFlutter shorebirdFlutter;
 
       setUp(() {
+        shorebirdFlutter = MockShorebirdFlutter();
+        when(
+          shorebirdFlutter.patchPublicKeyEncoding,
+        ).thenAnswer((_) async => PatchPublicKeyEncoding.pkcs1);
         codeSigner = MockCodeSigner();
         when(
-          () => codeSigner.base64PublicKeyFromPem(any()),
+          () => codeSigner.base64PublicKeyFromPem(
+            any(),
+            encoding: PatchPublicKeyEncoding.pkcs1,
+          ),
         ).thenReturn('encoded-key');
       });
 
@@ -1214,13 +1223,56 @@ void main() {
 
         final key = await runScoped(
           patcher.getEncodedPublicKey,
-          values: {codeSignerRef.overrideWith(() => codeSigner)},
+          values: {
+            codeSignerRef.overrideWith(() => codeSigner),
+            shorebirdFlutterRef.overrideWith(() => shorebirdFlutter),
+          },
         );
 
         expect(key, equals('encoded-key'));
         verify(
-          () => codeSigner.base64PublicKeyFromPem('managed-pem'),
+          () => codeSigner.base64PublicKeyFromPem(
+            'managed-pem',
+            encoding: PatchPublicKeyEncoding.pkcs1,
+          ),
         ).called(1);
+      });
+
+      test('encodes the key as the Flutter in scope reads it', () async {
+        when(
+          shorebirdFlutter.patchPublicKeyEncoding,
+        ).thenAnswer((_) async => PatchPublicKeyEncoding.spki);
+        when(
+          () => codeSigner.base64PublicKeyFromPem(
+            any(),
+            encoding: PatchPublicKeyEncoding.spki,
+          ),
+        ).thenReturn('spki-key');
+        final argParser = ArgParser()
+          ..addOption(CommonArguments.publicKeyArg.name)
+          ..addOption(CommonArguments.publicKeyCmd.name);
+        final patcher = _TestPatcher(
+          argParser: argParser,
+          argResults: argParser.parse([]),
+          flavor: null,
+          target: null,
+        )..releaseManagedPublicKeyPem = 'managed-pem';
+
+        final key = await runScoped(
+          patcher.getEncodedPublicKey,
+          values: {
+            codeSignerRef.overrideWith(() => codeSigner),
+            shorebirdFlutterRef.overrideWith(() => shorebirdFlutter),
+          },
+        );
+
+        expect(key, equals('spki-key'));
+        verifyNever(
+          () => codeSigner.base64PublicKeyFromPem(
+            any(),
+            encoding: PatchPublicKeyEncoding.pkcs1,
+          ),
+        );
       });
 
       test('returns null when no key is configured', () async {
@@ -1236,7 +1288,10 @@ void main() {
 
         final key = await runScoped(
           patcher.getEncodedPublicKey,
-          values: {codeSignerRef.overrideWith(() => codeSigner)},
+          values: {
+            codeSignerRef.overrideWith(() => codeSigner),
+            shorebirdFlutterRef.overrideWith(() => shorebirdFlutter),
+          },
         );
 
         expect(key, isNull);
@@ -1445,7 +1500,10 @@ void main() {
             return 'pem-public-key-$keyRuns';
           });
           when(
-            () => codeSigner.base64PublicKeyFromPem(any()),
+            () => codeSigner.base64PublicKeyFromPem(
+              any(),
+              encoding: PatchPublicKeyEncoding.pkcs1,
+            ),
           ).thenReturn('encoded-key');
           when(
             () => codeSigner.verify(
@@ -1472,7 +1530,10 @@ void main() {
 
               verify(() => codeSigner.runPublicKeyCmd('get-key-cmd')).called(1);
               verify(
-                () => codeSigner.base64PublicKeyFromPem('pem-public-key-1'),
+                () => codeSigner.base64PublicKeyFromPem(
+                  'pem-public-key-1',
+                  encoding: PatchPublicKeyEncoding.pkcs1,
+                ),
               ).called(1);
               verify(
                 () => codeSigner.verify(
@@ -1482,7 +1543,16 @@ void main() {
                 ),
               ).called(3);
             },
-            values: {codeSignerRef.overrideWith(() => codeSigner)},
+            values: {
+              codeSignerRef.overrideWith(() => codeSigner),
+              shorebirdFlutterRef.overrideWith(() {
+                final shorebirdFlutter = MockShorebirdFlutter();
+                when(
+                  shorebirdFlutter.patchPublicKeyEncoding,
+                ).thenAnswer((_) async => PatchPublicKeyEncoding.pkcs1);
+                return shorebirdFlutter;
+              }),
+            },
           );
         },
       );
