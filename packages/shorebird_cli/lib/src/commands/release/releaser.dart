@@ -285,6 +285,7 @@ abstract class Releaser {
   Future<String?> resolvePatchSigningKey() async {
     final customerKey = await getEncodedPublicKey();
     if (customerKey != null) {
+      await argResults.warnIfPublicKeyBelowRecommended();
       signing = const ArtifactSigningRequest(
         mode: ReleaseSigningMode.customer,
       );

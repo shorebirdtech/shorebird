@@ -6,7 +6,7 @@
 // cspell:words nfat nindirectsyms nlist nlocalsym nreloc nsects nsyms nundefsym
 // cspell:words objc pext reexport reflstr reloff sectname segname sizeofcmds
 // cspell:words ptrs stab stroff strsize strx symoff symtab typeref uleb undf
-// cspell:words vmaddr vmsize zerofill
+// cspell:words userland vmaddr vmsize zerofill
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -104,6 +104,9 @@ abstract final class MachOLoadCommandType {
 
   /// Exports trie (`LC_DYLD_EXPORTS_TRIE`).
   static const int dyldExportsTrie = 0x80000033;
+
+  /// Chained fixups (`LC_DYLD_CHAINED_FIXUPS`).
+  static const int dyldChainedFixups = 0x80000034;
 }
 
 /// Mach-O symbol table `n_type` bit masks and stab constants.
@@ -551,6 +554,54 @@ class MachOCodeSignature {
   final Uint8List bytes;
 }
 
+/// {@template macho_chained_fixup}
+/// A single rebase or bind pointer fixup from `LC_DYLD_CHAINED_FIXUPS`.
+/// {@endtemplate}
+@immutable
+class MachOChainedFixup {
+  /// Creates a rebase fixup pointing to [target] at slot [address].
+  const MachOChainedFixup.rebase({
+    required this.address,
+    required int this.target,
+  }) : isBind = false,
+       symbolName = null,
+       addend = 0,
+       libOrdinal = 0,
+       isWeakImport = false;
+
+  /// Creates a bind fixup resolving [symbolName] at slot [address].
+  const MachOChainedFixup.bind({
+    required this.address,
+    required String this.symbolName,
+    this.addend = 0,
+    this.libOrdinal = 1,
+    this.isWeakImport = false,
+  }) : isBind = true,
+       target = null;
+
+  /// Virtual address of the 64-bit pointer slot.
+  final int address;
+
+  /// Whether this fixup binds an external symbol (`true`) or rebases an
+  /// internal pointer (`false`).
+  final bool isBind;
+
+  /// Target virtual address for rebase fixups, or `null` for bind fixups.
+  final int? target;
+
+  /// Imported symbol name for bind fixups, or `null` for rebase fixups.
+  final String? symbolName;
+
+  /// Signed addend for bind fixups (`0` for rebase fixups).
+  final int addend;
+
+  /// Library ordinal for bind fixups (`0` for rebase fixups).
+  final int libOrdinal;
+
+  /// Whether a bind fixup is a weak import (`false` for rebase fixups).
+  final bool isWeakImport;
+}
+
 /// {@template macho_canonical_instruction}
 /// A single canonicalized instruction within a Mach-O function.
 /// {@endtemplate}
@@ -717,6 +768,7 @@ class MachOSlice {
     required this.stubTargetNames,
     required this.referencedSymbols,
     this.gotSymbolNames = const {},
+    this.chainedFixups = const {},
   });
 
   /// The 64-bit Mach-O header.
@@ -790,6 +842,10 @@ class MachOSlice {
   /// code, so code and Swift metadata that load through a slot are compared
   /// by this name rather than by the slot's address.
   final Map<int, String> gotSymbolNames;
+
+  /// Decoded pointer fixups from `LC_DYLD_CHAINED_FIXUPS`, keyed by the
+  /// 64-bit pointer slot's virtual address.
+  final Map<int, MachOChainedFixup> chainedFixups;
 
   /// Returns the `__TEXT,__text` section, or `null` if absent.
   MachOSection? get textSection {
@@ -1298,6 +1354,15 @@ class MachOParser {
   static const int _dylibCmdMinSize = 24;
   static const int _dyldInfoCmdSize = 48;
   static const int _linkeditDataCmdSize = 16;
+  static const int _chainedFixupsHeaderSize = 28;
+  static const int _chainedSegmentHeaderSize = 22;
+  static const int _chainedPtrArm64e = 1;
+  static const int _chainedPtr64 = 2;
+  static const int _chainedPtr64Offset = 6;
+  static const int _chainedPtrArm64eUserland = 9;
+  static const int _chainedPtrArm64eUserland24 = 12;
+  static const int _chainedPtrStartNone = 0xffff;
+  static const int _chainedPtrStartMulti = 0x8000;
 
   /// Returns `true` if [bytes] begins with a recognized Mach-O thin or
   /// Universal fat magic number.
@@ -1459,6 +1524,8 @@ class MachOParser {
     int? exportTrieSize;
     int? funcStartsOff;
     int? funcStartsSize;
+    int? chainedFixupsOff;
+    int? chainedFixupsSize;
     MachOCodeSignature? codeSignature;
 
     final semanticLinkeditRanges = <(int, int)>[];
@@ -1566,6 +1633,21 @@ class MachOParser {
             semanticLinkeditRanges.add((off, off + size));
           }
 
+        case MachOLoadCommandType.dyldChainedFixups:
+          if (cmdsize < _linkeditDataCmdSize) {
+            throw const MachOFormatException(
+              'LC_DYLD_CHAINED_FIXUPS cmdsize < 16',
+            );
+          }
+          chainedFixupsOff = data.getUint32(cmdOffset + 8, Endian.little);
+          chainedFixupsSize = data.getUint32(cmdOffset + 12, Endian.little);
+          if (chainedFixupsSize > 0) {
+            semanticLinkeditRanges.add((
+              chainedFixupsOff,
+              chainedFixupsOff + chainedFixupsSize,
+            ));
+          }
+
         case MachOLoadCommandType.functionStarts:
           if (cmdsize < _linkeditDataCmdSize) {
             throw const MachOFormatException('LC_FUNCTION_STARTS cmdsize < 16');
@@ -1629,6 +1711,20 @@ class MachOParser {
         funcStartsOff != null && funcStartsSize != null && funcStartsSize > 0
         ? _parseFunctionStarts(bytes, funcStartsOff, funcStartsSize, textVmaddr)
         : const <int>[];
+
+    final chainedFixups =
+        chainedFixupsOff != null &&
+            chainedFixupsSize != null &&
+            chainedFixupsSize > 0
+        ? _parseChainedFixups(
+            bytes,
+            data,
+            dataOff: chainedFixupsOff,
+            dataSize: chainedFixupsSize,
+            segments: segments,
+            textVmaddr: textVmaddr,
+          )
+        : const <int, MachOChainedFixup>{};
 
     final objcClassNames = <String>[];
     final objcSelectors = <String>[];
@@ -1718,6 +1814,7 @@ class MachOParser {
       stubTargetNames: stubTargetNames,
       referencedSymbols: referencedSymbols,
       gotSymbolNames: gotSymbolNames,
+      chainedFixups: chainedFixups,
     );
   }
 
@@ -2106,6 +2203,380 @@ class MachOParser {
       starts.add(addr);
     }
     return starts;
+  }
+
+  Map<int, MachOChainedFixup> _parseChainedFixups(
+    Uint8List bytes,
+    ByteData data, {
+    required int dataOff,
+    required int dataSize,
+    required List<MachOSegment> segments,
+    required int textVmaddr,
+  }) {
+    final end = dataOff + dataSize;
+    if (end > bytes.length || end < dataOff) {
+      throw const MachOFormatException(
+        'LC_DYLD_CHAINED_FIXUPS extends past end of file',
+      );
+    }
+    if (dataSize < _chainedFixupsHeaderSize) {
+      throw const MachOFormatException(
+        'LC_DYLD_CHAINED_FIXUPS header truncated',
+      );
+    }
+
+    final version = data.getUint32(dataOff, Endian.little);
+    final startsOffset = data.getUint32(dataOff + 4, Endian.little);
+    final importsOffset = data.getUint32(dataOff + 8, Endian.little);
+    final symbolsOffset = data.getUint32(dataOff + 12, Endian.little);
+    final importsCount = data.getUint32(dataOff + 16, Endian.little);
+    final importsFormat = data.getUint32(dataOff + 20, Endian.little);
+    final symbolsFormat = data.getUint32(dataOff + 24, Endian.little);
+
+    if (version != 0 ||
+        symbolsFormat != 0 ||
+        importsFormat < 1 ||
+        importsFormat > 3 ||
+        importsCount > 1000000) {
+      throw MachOFormatException(
+        'Unsupported LC_DYLD_CHAINED_FIXUPS header '
+        '(version=$version, importsFormat=$importsFormat, '
+        'symbolsFormat=$symbolsFormat, importsCount=$importsCount)',
+      );
+    }
+    if (startsOffset < _chainedFixupsHeaderSize ||
+        startsOffset + 4 > dataSize) {
+      throw const MachOFormatException(
+        'LC_DYLD_CHAINED_FIXUPS starts_offset out of bounds',
+      );
+    }
+
+    final imports = _parseChainedImports(
+      bytes,
+      data,
+      dataOff: dataOff,
+      dataSize: dataSize,
+      importsOffset: importsOffset,
+      symbolsOffset: symbolsOffset,
+      importsCount: importsCount,
+      importsFormat: importsFormat,
+    );
+
+    final startsBase = dataOff + startsOffset;
+    final segCount = data.getUint32(startsBase, Endian.little);
+    final segOffsetsEnd = startsOffset + 4 + segCount * 4;
+    if (segCount > segments.length ||
+        segOffsetsEnd > dataSize ||
+        segOffsetsEnd < startsOffset) {
+      throw MachOFormatException(
+        'LC_DYLD_CHAINED_FIXUPS seg_count $segCount out of bounds',
+      );
+    }
+
+    final fixups = <int, MachOChainedFixup>{};
+    for (var segIndex = 0; segIndex < segCount; segIndex++) {
+      final segInfoRel = data.getUint32(
+        startsBase + 4 + segIndex * 4,
+        Endian.little,
+      );
+      if (segInfoRel == 0) continue;
+
+      final segInfoOff = startsBase + segInfoRel;
+      if (segInfoOff < startsBase ||
+          segInfoOff + _chainedSegmentHeaderSize > end) {
+        throw const MachOFormatException(
+          'LC_DYLD_CHAINED_FIXUPS segment starts out of bounds',
+        );
+      }
+
+      final segStructSize = data.getUint32(segInfoOff, Endian.little);
+      final pageSize = data.getUint16(segInfoOff + 4, Endian.little);
+      final pointerFormat = data.getUint16(segInfoOff + 6, Endian.little);
+      final pageCount = data.getUint16(segInfoOff + 20, Endian.little);
+
+      final minSegStructSize = _chainedSegmentHeaderSize + pageCount * 2;
+      if (segStructSize < minSegStructSize ||
+          segInfoOff + segStructSize > end ||
+          segInfoOff + segStructSize < segInfoOff) {
+        throw const MachOFormatException(
+          'LC_DYLD_CHAINED_FIXUPS segment starts size out of bounds',
+        );
+      }
+      if (pageSize < 8 || (pageSize & (pageSize - 1)) != 0) {
+        throw MachOFormatException(
+          'Invalid LC_DYLD_CHAINED_FIXUPS page_size: $pageSize',
+        );
+      }
+      final isPtr64 =
+          pointerFormat == _chainedPtr64 ||
+          pointerFormat == _chainedPtr64Offset;
+      final isArm64e =
+          pointerFormat == _chainedPtrArm64e ||
+          pointerFormat == _chainedPtrArm64eUserland ||
+          pointerFormat == _chainedPtrArm64eUserland24;
+      if (!isPtr64 && !isArm64e) {
+        throw MachOFormatException(
+          'Unsupported LC_DYLD_CHAINED_FIXUPS pointer_format: $pointerFormat',
+        );
+      }
+
+      final stride = isPtr64 ? 4 : 8;
+      final segment = segments[segIndex];
+      final pageStartsBase = segInfoOff + _chainedSegmentHeaderSize;
+      final maxEntries = (segStructSize - _chainedSegmentHeaderSize) ~/ 2;
+
+      void walkPageChain(int pageIdx, int startInPage) {
+        var offsetInPage = startInPage;
+        while (true) {
+          if (offsetInPage + 8 > pageSize) {
+            throw MachOFormatException(
+              'Chained fixup offset $offsetInPage exceeds page size $pageSize',
+            );
+          }
+          final segRelOff = pageIdx * pageSize + offsetInPage;
+          final fileOff = segment.fileoff + segRelOff;
+          if (segRelOff + 8 > segment.filesize ||
+              fileOff + 8 > bytes.length ||
+              fileOff < segment.fileoff) {
+            throw MachOFormatException(
+              'Chained fixup slot at segment offset $segRelOff out of bounds',
+            );
+          }
+          final address = segment.vmaddr + segRelOff;
+          if (fixups.containsKey(address)) {
+            throw MachOFormatException(
+              'Duplicate chained fixup slot at 0x${address.toRadixString(16)}',
+            );
+          }
+
+          final (fixup, nextUnits) = _decodeChainedPointer(
+            raw: data.getUint64(fileOff, Endian.little),
+            address: address,
+            pointerFormat: pointerFormat,
+            isPtr64: isPtr64,
+            textVmaddr: textVmaddr,
+            imports: imports,
+          );
+          fixups[address] = fixup;
+          if (nextUnits == 0) break;
+          final step = nextUnits * stride;
+          if (step < 8) {
+            throw MachOFormatException(
+              'Chained fixup step $step overlaps 64-bit pointer slot',
+            );
+          }
+          offsetInPage += step;
+        }
+      }
+
+      for (var pageIdx = 0; pageIdx < pageCount; pageIdx++) {
+        final pageStart = data.getUint16(
+          pageStartsBase + pageIdx * 2,
+          Endian.little,
+        );
+        if (pageStart == _chainedPtrStartNone) continue;
+        if ((pageStart & _chainedPtrStartMulti) == 0) {
+          walkPageChain(pageIdx, pageStart);
+          continue;
+        }
+        var multiIdx = pageStart & 0x7fff;
+        while (true) {
+          if (multiIdx < pageCount || multiIdx >= maxEntries) {
+            throw const MachOFormatException(
+              'LC_DYLD_CHAINED_FIXUPS multi-start index out of bounds',
+            );
+          }
+          final entry = data.getUint16(
+            pageStartsBase + multiIdx * 2,
+            Endian.little,
+          );
+          walkPageChain(pageIdx, entry & 0x7fff);
+          if ((entry & _chainedPtrStartMulti) != 0) break;
+          multiIdx++;
+        }
+      }
+    }
+
+    return fixups;
+  }
+
+  List<({String name, int libOrdinal, bool isWeakImport, int addend})>
+  _parseChainedImports(
+    Uint8List bytes,
+    ByteData data, {
+    required int dataOff,
+    required int dataSize,
+    required int importsOffset,
+    required int symbolsOffset,
+    required int importsCount,
+    required int importsFormat,
+  }) {
+    if (importsCount == 0) {
+      if (importsOffset > dataSize || symbolsOffset > dataSize) {
+        throw const MachOFormatException(
+          'LC_DYLD_CHAINED_FIXUPS imports or symbols offset out of bounds',
+        );
+      }
+      return const [];
+    }
+
+    final entrySize = importsFormat == 1 ? 4 : (importsFormat == 2 ? 8 : 16);
+    final importsEnd = importsOffset + importsCount * entrySize;
+    if (importsOffset < _chainedFixupsHeaderSize ||
+        importsEnd > dataSize ||
+        importsEnd < importsOffset ||
+        symbolsOffset < _chainedFixupsHeaderSize ||
+        symbolsOffset >= dataSize) {
+      throw const MachOFormatException(
+        'LC_DYLD_CHAINED_FIXUPS imports or symbols table out of bounds',
+      );
+    }
+
+    final end = dataOff + dataSize;
+    return [
+      for (var i = 0; i < importsCount; i++)
+        _readChainedImport(
+          bytes,
+          data,
+          dataOff: dataOff,
+          dataSize: dataSize,
+          end: end,
+          entryOff: dataOff + importsOffset + i * entrySize,
+          symbolsOffset: symbolsOffset,
+          importsFormat: importsFormat,
+        ),
+    ];
+  }
+
+  ({String name, int libOrdinal, bool isWeakImport, int addend})
+  _readChainedImport(
+    Uint8List bytes,
+    ByteData data, {
+    required int dataOff,
+    required int dataSize,
+    required int end,
+    required int entryOff,
+    required int symbolsOffset,
+    required int importsFormat,
+  }) {
+    final int libOrdinal;
+    final bool isWeakImport;
+    final int nameOffset;
+    final int addend;
+    if (importsFormat == 3) {
+      final packed = data.getUint64(entryOff, Endian.little);
+      libOrdinal = packed & 0xffff;
+      isWeakImport = ((packed >>> 16) & 1) != 0;
+      nameOffset = packed >>> 32;
+      addend = data.getInt64(entryOff + 8, Endian.little);
+    } else {
+      final packed = data.getUint32(entryOff, Endian.little);
+      libOrdinal = packed & 0xff;
+      isWeakImport = ((packed >>> 8) & 1) != 0;
+      nameOffset = packed >>> 9;
+      addend = importsFormat == 2
+          ? data.getInt32(entryOff + 4, Endian.little)
+          : 0;
+    }
+
+    final namePos = dataOff + symbolsOffset + nameOffset;
+    if (symbolsOffset + nameOffset >= dataSize || namePos < dataOff) {
+      throw MachOFormatException(
+        'Chained fixup symbol offset $nameOffset out of bounds',
+      );
+    }
+    final nulIndex = _findNullByte(bytes, namePos, end);
+    if (nulIndex < 0) {
+      throw const MachOFormatException(
+        'Unterminated chained fixup symbol name',
+      );
+    }
+    return (
+      name: utf8.decode(bytes.sublist(namePos, nulIndex), allowMalformed: true),
+      libOrdinal: libOrdinal,
+      isWeakImport: isWeakImport,
+      addend: addend,
+    );
+  }
+
+  static (MachOChainedFixup, int) _decodeChainedPointer({
+    required int raw,
+    required int address,
+    required int pointerFormat,
+    required bool isPtr64,
+    required int textVmaddr,
+    required List<
+      ({String name, int libOrdinal, bool isWeakImport, int addend})
+    >
+    imports,
+  }) {
+    final bool isBind;
+    final bool isAuth;
+    final int nextUnits;
+    if (isPtr64) {
+      isBind = ((raw >>> 63) & 1) != 0;
+      isAuth = false;
+      nextUnits = (raw >>> 51) & 0xfff;
+    } else {
+      isAuth = ((raw >>> 63) & 1) != 0;
+      isBind = ((raw >>> 62) & 1) != 0;
+      nextUnits = (raw >>> 51) & 0x7ff;
+    }
+
+    if (isBind) {
+      final ordinalMask =
+          isPtr64 || pointerFormat == _chainedPtrArm64eUserland24
+          ? 0xffffff
+          : 0xffff;
+      final ordinal = raw & ordinalMask;
+      if (ordinal >= imports.length) {
+        throw MachOFormatException(
+          'Chained fixup bind ordinal $ordinal out of bounds',
+        );
+      }
+      final inlineAddend = isPtr64
+          ? (raw >>> 24) & 0xff
+          : (isAuth ? 0 : _signExtend((raw >>> 32) & 0x7ffff, 19));
+      final imp = imports[ordinal];
+      return (
+        MachOChainedFixup.bind(
+          address: address,
+          symbolName: imp.name,
+          addend: imp.addend + inlineAddend,
+          libOrdinal: imp.libOrdinal,
+          isWeakImport: imp.isWeakImport,
+        ),
+        nextUnits,
+      );
+    }
+
+    final int target;
+    if (isPtr64) {
+      final rawTarget = raw & 0xfffffffff;
+      final high8 = (raw >>> 36) & 0xff;
+      final base = pointerFormat == _chainedPtr64Offset
+          ? textVmaddr + rawTarget
+          : rawTarget;
+      target = (high8 << 56) | base;
+    } else if (isAuth) {
+      target = textVmaddr + (raw & 0xffffffff);
+    } else {
+      final rawTarget = raw & 0x7ffffffffff;
+      final high8 = (raw >>> 43) & 0xff;
+      final base = pointerFormat == _chainedPtrArm64e
+          ? rawTarget
+          : textVmaddr + rawTarget;
+      target = (high8 << 56) | base;
+    }
+    return (
+      MachOChainedFixup.rebase(address: address, target: target),
+      nextUnits,
+    );
+  }
+
+  static int _signExtend(int value, int bits) {
+    final signBit = 1 << (bits - 1);
+    return (value & signBit) != 0 ? (value | ~(signBit - 1)) : value;
   }
 
   Map<int, String> _resolveStubTargets({

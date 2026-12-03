@@ -57,10 +57,20 @@ String? zizmorAssetFor(Abi abi) => switch (abi) {
   _ => null,
 };
 
-/// The arguments the generated `zizmor` job passes, so `generate`'s local
-/// run reports what that job will. `--offline` because the job gets no
-/// token: zizmor's online audits call the GitHub API.
+/// The base arguments the generated `zizmor` job passes, so `generate`'s
+/// local run reports what that job will. `--offline` because the job gets
+/// no token: zizmor's online audits call the GitHub API.
 const zizmorArgs = ['--offline', '.github/workflows'];
+
+/// Returns the arguments zizmor runs with in [repoRoot], appending
+/// `.github/actions` when that directory exists. Passing the two directories
+/// explicitly rather than `.github` keeps `.github/dependabot.yml` out of the
+/// offline audit.
+List<String> zizmorArgsFor(String repoRoot) => [
+  ...zizmorArgs,
+  if (Directory(p.join(repoRoot, '.github', 'actions')).existsSync())
+    '.github/actions',
+];
 
 /// The outcome of a zizmor run.
 typedef ZizmorResult = ({int exitCode, String stdout, String stderr});
@@ -174,12 +184,12 @@ class Zizmor {
     return installed;
   }
 
-  /// Runs zizmor [zizmorVersion] with [zizmorArgs] in [repoRoot].
+  /// Runs zizmor [zizmorVersion] with [zizmorArgsFor] in [repoRoot].
   Future<ZizmorResult> run(String repoRoot) async {
     final executable = await ensure();
     final result = await Process.run(
       executable,
-      [...zizmorArgs, '--color', 'never'],
+      [...zizmorArgsFor(repoRoot), '--color', 'never'],
       workingDirectory: repoRoot,
     );
     return (

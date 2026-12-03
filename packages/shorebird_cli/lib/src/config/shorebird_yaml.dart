@@ -25,6 +25,7 @@ class ShorebirdYaml {
     this.baseUrl,
     this.autoUpdate,
     this.patchVerification,
+    this.crashReporting,
   });
 
   /// Creates a [ShorebirdYaml] from a JSON map.
@@ -61,6 +62,9 @@ class ShorebirdYaml {
 
   /// The patch verification mode for the app.
   final PatchVerification? patchVerification;
+
+  /// Whether or not to enable crash reporting for the app.
+  final bool? crashReporting;
 }
 
 /// Extension on [ShorebirdYaml] to get the app id for a specific flavor.

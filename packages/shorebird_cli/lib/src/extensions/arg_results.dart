@@ -9,6 +9,7 @@ import 'package:shorebird_cli/src/flutter_build_options.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform/apple/apple.dart';
 import 'package:shorebird_cli/src/release_type.dart';
+import 'package:shorebird_cli/src/shorebird_documentation.dart';
 import 'package:shorebird_cli/src/third_party/flutter_tools/lib/flutter_tools.dart';
 
 /// Extension on [ArgResults] to make it easier to work with options.
@@ -78,6 +79,10 @@ extension OptionFinder on ArgResults {
 /// once per invocation and every caller sees the same key.
 final _publicKeyPemCache = Expando<Future<String?>>('publicKeyPem');
 
+/// Whether [CodeSign.warnIfPublicKeyBelowRecommended] has run for each
+/// parse, so a release of several platforms warns once.
+final _publicKeySizeWarned = Expando<Future<void>>('publicKeySizeWarned');
+
 /// Extension on [ArgResults] to provide code signing related extensions.
 extension CodeSign on ArgResults {
   /// Resolves the public key PEM string from the configured source, as
@@ -105,6 +110,28 @@ extension CodeSign on ArgResults {
       return null;
     }
     return codeSigner.canonicalPublicKeyPem(pem);
+  }
+
+  /// Warns, once per parse, when the customer's public key is smaller than
+  /// [recommendedPublicKeyBits].
+  ///
+  /// Only a release calls this: a patch must use the key its release was
+  /// built with, so warning there would repeat on every patch with nothing
+  /// the user could change.
+  Future<void> warnIfPublicKeyBelowRecommended() =>
+      _publicKeySizeWarned[this] ??= _warnIfPublicKeyBelowRecommended();
+
+  Future<void> _warnIfPublicKeyBelowRecommended() async {
+    final pem = await resolvePublicKeyPem();
+    if (pem == null) return;
+    final bits = codeSigner.publicKeyBits(pem);
+    if (bits == null || bits >= recommendedPublicKeyBits) return;
+    logger.warn(
+      'Your patch-signing key is $bits-bit RSA. We recommend RSA keys of at '
+      'least $recommendedPublicKeyBits bits. A release keeps the key it was '
+      'built with, so to change keys, make a new release with a new key: '
+      '$docsUrl/code-push/guides/patch-signing/',
+    );
   }
 
   /// Whether a release signs its patches (`--patch-signing`, on by default):
