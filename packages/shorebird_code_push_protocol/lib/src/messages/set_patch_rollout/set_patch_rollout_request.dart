@@ -82,7 +82,6 @@ final class SetPatchRolloutPercentageRequest extends SetPatchRolloutRequest {
 
   /// The platforms whose patches under the number to set the rollout
   /// of, at least one. Omit to set every platform's.
-  /// Unstable: this may change shape until patch linking ships.
   final List<ReleasePlatform>? platforms;
 
   /// Converts a [SetPatchRolloutPercentageRequest] to a `Map<String, dynamic>`.
@@ -167,7 +166,6 @@ final class SetPatchRolloutScheduleRequest extends SetPatchRolloutRequest {
 
   /// The platforms whose patches under the number to set the rollout
   /// of, at least one. Omit to set every platform's.
-  /// Unstable: this may change shape until patch linking ships.
   final List<ReleasePlatform>? platforms;
 
   /// Converts a [SetPatchRolloutScheduleRequest] to a `Map<String, dynamic>`.

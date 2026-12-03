@@ -37,7 +37,6 @@ class RollbackPatchRequest {
 
   /// The platforms whose patches under the number to roll back, at
   /// least one. Omit to roll back every platform's.
-  /// Unstable: this may change shape until patch linking ships.
   final List<ReleasePlatform>? platforms;
 
   /// Converts a [RollbackPatchRequest] to a `Map<String, dynamic>`.

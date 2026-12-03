@@ -4,7 +4,6 @@ import 'package:shorebird_code_push_protocol/model_helpers.dart';
 /// {@template patch_link}
 /// What linking did for a created patch. Absent from servers that
 /// predate linking.
-/// Unstable: this may change shape until patch linking ships.
 /// {@endtemplate}
 @immutable
 class PatchLink {
@@ -54,7 +53,6 @@ class PatchLink {
   ///   other patch on the release has the key.
   /// Clients should treat other values as a result they do not
   /// know; new ones may be added.
-  /// Unstable: this may change shape until patch linking ships.
   final String result;
 
   /// Why the patch was not linked, when `result` is `not_linked`.
@@ -65,7 +63,6 @@ class PatchLink {
   /// `number_rolled_back` (a patch under the key's newest number is
   /// rolled back). Clients should treat other values as a reason
   /// they do not know; new ones may be added.
-  /// Unstable: this may change shape until patch linking ships.
   final String? reason;
 
   /// When `result` is `linked` or `reused`, the other platforms that
@@ -73,17 +70,14 @@ class PatchLink {
   /// values. Strings rather than `ReleasePlatform`, so a platform this
   /// client does not know does not make the response unreadable after
   /// the patch was created.
-  /// Unstable: this may change shape until patch linking ships.
   final List<String>? platforms;
 
   /// When `result` is `not_linked`, the newest number on the release
   /// created with the same key, which the patch did not join.
-  /// Unstable: this may change shape until patch linking ships.
   final int? linkNumber;
 
   /// When `reason` is `platform_has_newer_patch`, the platform's
   /// newest patch number on the release.
-  /// Unstable: this may change shape until patch linking ships.
   final int? platformPatchNumber;
 
   /// Converts a [PatchLink] to a `Map<String, dynamic>`.
