@@ -97,8 +97,8 @@ jobs:
   zizmor:
     name: zizmor
     runs-on: ubuntu-latest
-    # Lints the workflows in .github/workflows for GitHub Actions
-    # security mistakes: https://docs.zizmor.sh/audits/
+    # Lints .github/workflows (and .github/actions when present) for
+    # GitHub Actions security mistakes: https://docs.zizmor.sh/audits/
     permissions:
       contents: read
     steps:
@@ -119,7 +119,12 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$asset" -C "$RUNNER_TEMP/zizmor"
           echo "$RUNNER_TEMP/zizmor" >> "$GITHUB_PATH"
       - name: Lint workflows
-        run: zizmor --offline .github/workflows
+        run: |
+          args=(--offline .github/workflows)
+          if [ -d .github/actions ]; then
+            args+=(.github/actions)
+          fi
+          zizmor "${args[@]}"
 
   required:
     name: required

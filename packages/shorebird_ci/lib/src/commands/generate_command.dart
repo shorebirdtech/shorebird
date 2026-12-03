@@ -95,10 +95,11 @@ or matrix strategies.''',
       ..addFlag(
         'no-zizmor',
         help: '''
-Skip running zizmor over .github/workflows once the workflows are
-written. That run prints what the generated `zizmor` job would fail
-on, so its first run isn't a surprise. It uses a `zizmor` on PATH at
-the version the job pins, or downloads that release.''',
+Skip running zizmor over .github/workflows (and .github/actions when
+present) once the workflows are written. That run prints what the
+generated `zizmor` job would fail on, so its first run isn't a surprise.
+It uses a `zizmor` on PATH at the version the job pins, or downloads that
+release.''',
         negatable: false,
       )
       ..addFlag(
@@ -253,11 +254,13 @@ root's `shorebird_ci:` block, which is where `verify` looks.''',
     return 0;
   }
 
-  /// Runs zizmor over the repository's workflows as the generated
-  /// `zizmor` job will, and prints what it finds. Informational: a finding
-  /// or a failed download never fails `generate`.
+  /// Runs zizmor over the repository's workflows (and `.github/actions`
+  /// when present) as the generated `zizmor` job will, and prints what it
+  /// finds. Informational: a finding or a failed download never fails
+  /// `generate`.
   Future<void> _runZizmor() async {
-    stderr.writeln('Running zizmor $zizmorVersion on .github/workflows...');
+    final targets = zizmorArgsFor(repoRoot).skip(1).join(' and ');
+    stderr.writeln('Running zizmor $zizmorVersion on $targets...');
     final ZizmorResult result;
     try {
       result = await (_zizmor ?? Zizmor()).run(repoRoot);
@@ -775,11 +778,11 @@ ${hasBlocLint ? _staticBlocLintStep : ''}      - name: Run Tests
           if [ -z "\$files" ]; then
             exit 0
           fi
-${_retryTestFunction(executable: 'dart', exported: true)}          if $collectCondition; then
+          if $collectCondition; then
             # Pinned until https://github.com/dart-lang/tools/issues/2667 is fixed.
             dart pub global activate coverage 1.15.1
             COVERAGE_DIR="\$(pwd -W 2>/dev/null || pwd)/coverage"
-            printf '%s\\n' "\$files" | xargs -n 50 bash -c 'retry_test "\$@"' _ --coverage="\$COVERAGE_DIR"
+            printf '%s\\n' "\$files" | xargs -n 50 dart test --coverage="\$COVERAGE_DIR"
             if [ -z "\$(find coverage -name '*.json' -print -quit)" ]; then
               echo "::error::dart test wrote no coverage files to coverage/"
               exit 1
@@ -800,7 +803,7 @@ ${_retryTestFunction(executable: 'dart', exported: true)}          if $collectCo
             jq --arg name "\$PACKAGE_NAME" '.packages |= map(select(.name == \$name))' "\$PACKAGE_CONFIG" > "\$SCOPED_CONFIG"
             dart pub global run coverage:format_coverage --lcov --in=coverage --out=coverage/lcov.info --packages="\$SCOPED_CONFIG" --report-on="\$REPORT_ON" --check-ignore
           else
-            printf '%s\\n' "\$files" | xargs -n 50 bash -c 'retry_test "\$@"' _
+            printf '%s\\n' "\$files" | xargs -n 50 dart test
           fi
       - name: Check Coverage
         if: inputs.has_unit_tests && inputs.min_coverage != '' && inputs.min_coverage != '0' && matrix.os == 'ubuntu-latest'
@@ -934,11 +937,11 @@ ${hasBlocLint ? _staticBlocLintStep : ''}      - name: Run Tests
           if [ -z "\$files" ]; then
             exit 0
           fi
-${_retryTestFunction(executable: 'flutter', exported: true)}          if $collectCondition; then
+          if $collectCondition; then
             COVERAGE_DIR="\$(pwd -W 2>/dev/null || pwd)/coverage"
-            printf '%s\\n' "\$files" | xargs -n 50 bash -c 'retry_test "\$@"' _ --coverage --merge-coverage --coverage-path="\$COVERAGE_DIR/lcov.info"
+            printf '%s\\n' "\$files" | xargs -n 50 flutter test --coverage --merge-coverage --coverage-path="\$COVERAGE_DIR/lcov.info"
           else
-            printf '%s\\n' "\$files" | xargs -n 50 bash -c 'retry_test "\$@"' _
+            printf '%s\\n' "\$files" | xargs -n 50 flutter test
           fi
       - name: Check Coverage
         if: inputs.has_unit_tests && inputs.min_coverage != '' && inputs.min_coverage != '0' && matrix.os == 'ubuntu-latest'
@@ -1015,38 +1018,6 @@ ${hasSubmodules ? '          submodules: recursive\n' : ''}          persist-cre
         working-directory: ${{ inputs.package_path }}
         run: bloc lint .
 ''';
-
-  /// Shell function a test step calls in place of `[executable] test`, which
-  /// runs the same arguments a second time when the first run died loading a
-  /// suite rather than failing a test. Only that one signature is retried: a
-  /// failing test, a compile error and every other load failure come back as
-  /// they are. [exported] hands the function to the `bash -c` that `xargs`
-  /// spawns per batch of suites.
-  static String _retryTestFunction({
-    required String executable,
-    required bool exported,
-  }) =>
-      '''
-          # A suite whose VM service connection drops as it loads fails every
-          # suite running alongside it:
-          # https://github.com/dart-lang/native/issues/3738
-          retry_test() {
-            set -o pipefail
-            local log attempt
-            log=\$(mktemp)
-            for attempt in 1 2; do
-              if [ "\$attempt" -gt 1 ]; then
-                echo "::warning::a suite died loading, so the tests run again"
-              fi
-              if $executable test "\$@" 2>&1 | tee "\$log"; then
-                return 0
-              fi
-              grep -q 'Failed to load' "\$log" || return 1
-              grep -q 'Connection closed before full header was received' "\$log" || return 1
-            done
-            return 1
-          }
-${exported ? '          export -f retry_test\n' : ''}''';
 
   // ── Dynamic (affected_packages + matrix) ─────────────────────────
 
@@ -1371,22 +1342,14 @@ ${_checkoutStep(hasSubmodules: hasSubmodules)}''';
     required bool hasCodecov,
     required String executable,
   }) {
-    // Left bare: without `--coverage` there is no VM service connection
-    // for a loading suite to drop, which is all the retry covers.
     if (!hasCodecov) return '      - run: $executable test\n';
-    if (isFlutter) {
-      return '''
-      - name: Run Tests
-        run: |
-${_retryTestFunction(executable: 'flutter', exported: false)}          retry_test --coverage
-''';
-    }
-    return '''
+    if (isFlutter) return '      - run: flutter test --coverage\n';
+    return r'''
       - name: Run Tests
         # Pinned until https://github.com/dart-lang/tools/issues/2667 is fixed.
         run: |
-${_retryTestFunction(executable: 'dart', exported: false)}          dart pub global activate coverage 1.15.1 && \\
-          retry_test --coverage=coverage && \\
+          dart pub global activate coverage 1.15.1 && \
+          dart test --coverage=coverage && \
           dart pub global run coverage:format_coverage --lcov --in=coverage --out=coverage/lcov.info --report-on=lib --check-ignore
 ''';
   }
@@ -1484,7 +1447,8 @@ ${repository.hasSubmodules ? '          submodules: recursive\n' : ''}          
   }
 
   /// Emits the `zizmor` job, which lints every workflow in
-  /// `.github/workflows/` for GitHub Actions security mistakes.
+  /// `.github/workflows/` (and composite actions in `.github/actions/` when
+  /// present) for GitHub Actions security mistakes.
   ///
   /// zizmor is installed from its GitHub release at [zizmorVersion],
   /// checked against [zizmorSha256], rather than through a third-party
@@ -1500,8 +1464,8 @@ ${repository.hasSubmodules ? '          submodules: recursive\n' : ''}          
   zizmor:
     name: zizmor
     runs-on: ubuntu-latest
-    # Lints the workflows in .github/workflows for GitHub Actions
-    # security mistakes: https://docs.zizmor.sh/audits/
+    # Lints .github/workflows (and .github/actions when present) for
+    # GitHub Actions security mistakes: https://docs.zizmor.sh/audits/
     permissions:
       contents: read
     steps:
@@ -1522,7 +1486,12 @@ ${repository.hasSubmodules ? '          submodules: recursive\n' : ''}          
           tar -xzf "\$RUNNER_TEMP/\$asset" -C "\$RUNNER_TEMP/zizmor"
           echo "\$RUNNER_TEMP/zizmor" >> "\$GITHUB_PATH"
       - name: Lint workflows
-        run: zizmor ${zizmorArgs.join(' ')}
+        run: |
+          args=(${zizmorArgs.join(' ')})
+          if [ -d .github/actions ]; then
+            args+=(.github/actions)
+          fi
+          zizmor "\${args[@]}"
 ''')
       ..writeln();
   }
