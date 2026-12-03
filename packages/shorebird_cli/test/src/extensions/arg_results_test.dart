@@ -13,6 +13,7 @@ import 'package:shorebird_cli/src/extensions/arg_results.dart';
 import 'package:shorebird_cli/src/flutter_build_options.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/release_type.dart';
+import 'package:shorebird_cli/src/shorebird_documentation.dart';
 import 'package:test/test.dart';
 
 import '../fakes.dart';
@@ -635,16 +636,17 @@ void main() {
         });
 
         Future<void> resolve() => runScoped(
-          result.resolvePublicKeyPem,
+          result.warnIfPublicKeyBelowRecommended,
           values: {
             codeSignerRef.overrideWith(() => codeSigner),
             loggerRef.overrideWith(() => logger),
           },
         );
 
-        test('warns about a key under 3072 bits', () async {
+        test('warns once about a key under 3072 bits', () async {
           when(() => codeSigner.publicKeyBits(any())).thenReturn(2048);
 
+          await resolve();
           await resolve();
 
           verify(
@@ -654,7 +656,7 @@ void main() {
                   contains('2048-bit RSA'),
                   contains('at least 3072 bits'),
                   contains(
-                    'https://docs.shorebird.dev/code-push/guides/patch-signing/',
+                    '$docsUrl/code-push/guides/patch-signing/',
                   ),
                 ),
               ),
@@ -666,6 +668,28 @@ void main() {
           when(() => codeSigner.publicKeyBits(any())).thenReturn(3072);
 
           await resolve();
+
+          verifyNever(() => logger.warn(any()));
+        });
+
+        test('says nothing when the size is unknown', () async {
+          when(() => codeSigner.publicKeyBits(any())).thenReturn(null);
+
+          await resolve();
+
+          verifyNever(() => logger.warn(any()));
+        });
+
+        test('says nothing when resolving the key for a patch', () async {
+          when(() => codeSigner.publicKeyBits(any())).thenReturn(2048);
+
+          await runScoped(
+            result.resolvePublicKeyPem,
+            values: {
+              codeSignerRef.overrideWith(() => codeSigner),
+              loggerRef.overrideWith(() => logger),
+            },
+          );
 
           verifyNever(() => logger.warn(any()));
         });
