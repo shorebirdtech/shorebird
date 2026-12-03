@@ -178,6 +178,9 @@ void main() {
       );
       expect(yaml, contains('persist-credentials: false'));
       expect(yaml, isNot(contains('cspell-action')));
+      // The job checks .github/ with --dot, and the generated workflows'
+      // own words (esac, mktemp, zizmor) are in no dictionary.
+      expect(yaml, contains('\n# cspell:disable\n'));
     });
 
     test('returns 1 when no packages discovered', () async {
@@ -652,6 +655,9 @@ void main() {
       );
       expect(yaml, contains('persist-credentials: false'));
       expect(yaml, isNot(contains('cspell-action')));
+      // The job checks .github/ with --dot, and the generated workflows'
+      // own words (esac, mktemp, zizmor) are in no dictionary.
+      expect(yaml, contains('\n# cspell:disable\n'));
     });
 
     test(
