@@ -248,12 +248,17 @@ final aotToolsGenSnapshotConstraint = FlutterSupportConstraint(
 /// RFC 5280) as well as a bare PKCS#1 RSAPublicKey
 /// (shorebirdtech/flutter#402). SPKI names the key's algorithm, so a later
 /// release can add signature algorithms without changing how the key is
-/// written. Builds on these versions embed the key as SPKI; earlier engines
-/// only read PKCS#1, so builds on them keep embedding that.
+/// written.
 ///
-/// #402 first shipped in 3.50.3 (54944fe49 on flutter_release/3.50.3, checked
-/// 2026-12-22) and in the 3.50.2-sb.1 re-cut (eb139ef25), which resolves to a
-/// version below the floor and so is named by its head revision.
+/// Builds embed SPKI only on a revision known to carry #402 (see
+/// `ShorebirdFlutter.patchPublicKeyEncoding`): one of `allowedRevisions`, or
+/// the head of a release branch whose version is at least `minVersion`.
+/// `minVersion` must be a version every cut of which carries #402; list the
+/// heads of an earlier version that carry it in `allowedRevisions`.
+///
+/// #402 first shipped in 3.50.3: all three of its cuts (ef45a25, 25b2484,
+/// 9b4e0da) carry it, checked 2026-12-22. The 3.50.2-sb.1 re-cut carries it
+/// too (eb139ef25) but resolves to a version below the floor.
 final spkiPatchPublicKeyConstraint = FlutterSupportConstraint(
   minVersion: Version(3, 50, 3),
   allowedRevisions: {
