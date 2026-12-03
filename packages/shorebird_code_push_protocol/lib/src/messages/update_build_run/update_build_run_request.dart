@@ -2,7 +2,7 @@ import 'package:meta/meta.dart';
 import 'package:shorebird_code_push_protocol/model_helpers.dart';
 
 /// {@template update_build_run_request}
-/// The request body for PATCH /apps/{appId}/runs/{runId}.
+/// The request body for PATCH /apps/{appId}/runs/{buildRunId}.
 /// {@endtemplate}
 @immutable
 class UpdateBuildRunRequest {
