@@ -15,6 +15,7 @@ import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/config/config.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
@@ -78,21 +79,21 @@ class _TestReleaser extends Releaser {
     required FileSystemEntity releaseArtifactRoot,
   }) async => '1.0.0';
 
-  /// What [prepareReleaseArtifacts] returns.
-  List<ReleaseArtifactUpload> artifacts = const [];
+  /// What [releaseArtifactSources] returns.
+  List<ReleaseArtifactSource> artifacts = const [];
 
-  /// What [prepareReleaseArtifacts] throws, if anything.
+  /// What [releaseArtifactSources] throws, if anything.
   Exception? prepareError;
 
-  /// The staging directory [prepareReleaseArtifacts] was last called with.
-  Directory? stagingDirectory;
+  /// The directory [releaseArtifactSources] was last called with.
+  Directory? extrasDirectory;
 
   @override
-  Future<List<ReleaseArtifactUpload>> prepareReleaseArtifacts({
-    required Directory stagingDirectory,
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources({
+    required Directory extrasDirectory,
   }) async {
-    this.stagingDirectory = stagingDirectory;
-    expect(stagingDirectory.existsSync(), isTrue);
+    this.extrasDirectory = extrasDirectory;
+    expect(extrasDirectory.existsSync(), isTrue);
     if (prepareError != null) throw prepareError!;
     return artifacts;
   }
@@ -144,6 +145,7 @@ void main() {
       registerFallbackValue(Directory(''));
       registerFallbackValue(ReleasePlatform.linux);
       registerFallbackValue(<ReleaseArtifactUpload>[]);
+      registerFallbackValue(<ReleaseArtifactSource>[]);
       registerFallbackValue(File(''));
       registerFallbackValue(SymbolImage.release);
       registerFallbackValue(SymbolsFormat.sbsymbols);
@@ -1277,11 +1279,22 @@ void main() {
     group('uploadReleaseArtifacts', () {
       const appId = 'test-app-id';
       late Release release;
+      late List<ReleaseArtifactSource> sources;
       late List<ReleaseArtifactUpload> artifacts;
 
       setUp(() {
         release = MockRelease();
         when(() => release.id).thenReturn(42);
+        sources = [
+          const ReleaseArtifactSource(
+            path: 'bundle',
+            packaging: ReleaseArtifactPackaging.zip,
+            name: 'bundle',
+            arch: 'bundle',
+            platform: ReleasePlatform.linux,
+            canSideload: true,
+          ),
+        ];
         artifacts = [
           ReleaseArtifactUpload(
             file: File('artifact.zip'),
@@ -1291,7 +1304,13 @@ void main() {
             canSideload: true,
           ),
         ];
-        releaser.artifacts = artifacts;
+        releaser.artifacts = sources;
+        when(
+          () => codePushClientWrapper.packageReleaseArtifacts(
+            sources: any(named: 'sources'),
+            stagingDirectory: any(named: 'stagingDirectory'),
+          ),
+        ).thenAnswer((_) async => artifacts);
         when(
           () => codePushClientWrapper.uploadReleaseArtifacts(
             appId: any(named: 'appId'),
@@ -1301,11 +1320,17 @@ void main() {
         ).thenAnswer((_) async {});
       });
 
-      test('uploads the prepared artifacts to the release', () async {
+      test('uploads the packaged artifacts to the release', () async {
         await runWithOverrides(
           () => releaser.uploadReleaseArtifacts(release: release, appId: appId),
         );
 
+        verify(
+          () => codePushClientWrapper.packageReleaseArtifacts(
+            sources: sources,
+            stagingDirectory: releaser.extrasDirectory!,
+          ),
+        ).called(1);
         verify(
           () => codePushClientWrapper.uploadReleaseArtifacts(
             appId: appId,
@@ -1349,8 +1374,8 @@ void main() {
           () => releaser.uploadReleaseArtifacts(release: release, appId: appId),
         );
 
-        expect(releaser.stagingDirectory, isNotNull);
-        expect(releaser.stagingDirectory!.existsSync(), isFalse);
+        expect(releaser.extrasDirectory, isNotNull);
+        expect(releaser.extrasDirectory!.existsSync(), isFalse);
       });
 
       test('deletes the staging directory when preparing fails', () async {
@@ -1364,7 +1389,7 @@ void main() {
           throwsA(isA<Exception>()),
         );
 
-        expect(releaser.stagingDirectory!.existsSync(), isFalse);
+        expect(releaser.extrasDirectory!.existsSync(), isFalse);
         verifyNever(
           () => codePushClientWrapper.uploadReleaseArtifacts(
             appId: any(named: 'appId'),
@@ -1391,18 +1416,18 @@ void main() {
           throwsA(isA<Exception>()),
         );
 
-        expect(releaser.stagingDirectory!.existsSync(), isFalse);
+        expect(releaser.extrasDirectory!.existsSync(), isFalse);
       });
     });
 
-    group('prepareSupplementArtifact', () {
-      late Directory stagingDirectory;
+    group('supplementArtifactSource', () {
+      late Directory extrasDirectory;
 
       setUp(() {
-        stagingDirectory = Directory.systemTemp.createTempSync();
+        extrasDirectory = Directory.systemTemp.createTempSync();
       });
 
-      test('returns null when there is no supplement', () async {
+      test('returns null when there is no supplement', () {
         when(
           () => artifactManager.getReleaseSupplementDirectory(
             platformSubdir: any(named: 'platformSubdir'),
@@ -1410,24 +1435,17 @@ void main() {
           ),
         ).thenReturn(null);
 
-        final result = await runWithOverrides(
-          () => releaser.prepareSupplementArtifact(
-            stagingDirectory: stagingDirectory,
+        final result = runWithOverrides(
+          () => releaser.supplementArtifactSource(
+            extrasDirectory: extrasDirectory,
           ),
         );
 
         expect(result, isNull);
-        verifyNever(
-          () => codePushClientWrapper.prepareSupplementReleaseArtifact(
-            platform: any(named: 'platform'),
-            supplementDirectoryPath: any(named: 'supplementDirectoryPath'),
-            arch: any(named: 'arch'),
-            stagingDirectory: any(named: 'stagingDirectory'),
-          ),
-        );
       });
 
-      test('prepares the supplement directory when there is one', () async {
+      test('copies the supplement directory into the extras directory, to be '
+          'zipped as its arch', () {
         setObfuscate(enabled: true);
         File(obfuscationMapPath()).createSync(recursive: true);
         final supplementDir = Directory(
@@ -1439,37 +1457,37 @@ void main() {
             create: any(named: 'create'),
           ),
         ).thenReturn(supplementDir);
-        final supplement = ReleaseArtifactUpload(
-          file: File(p.join(stagingDirectory.path, 'test_supplement.zip')),
-          name: 'supplement',
-          arch: 'test_supplement',
-          platform: ReleasePlatform.linux,
-          canSideload: false,
-        );
-        when(
-          () => codePushClientWrapper.prepareSupplementReleaseArtifact(
-            platform: any(named: 'platform'),
-            supplementDirectoryPath: any(named: 'supplementDirectoryPath'),
-            arch: any(named: 'arch'),
-            stagingDirectory: any(named: 'stagingDirectory'),
-          ),
-        ).thenAnswer((_) async => supplement);
+        // A file an earlier build left in the copy is not kept.
+        File(p.join(extrasDirectory.path, 'supplement', 'stale'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('stale');
 
-        final result = await runWithOverrides(
-          () => releaser.prepareSupplementArtifact(
-            stagingDirectory: stagingDirectory,
+        final result = runWithOverrides(
+          () => releaser.supplementArtifactSource(
+            extrasDirectory: extrasDirectory,
           ),
         );
 
-        expect(result, equals(supplement));
-        verify(
-          () => codePushClientWrapper.prepareSupplementReleaseArtifact(
-            platform: ReleasePlatform.linux,
-            supplementDirectoryPath: supplementDir.path,
-            arch: 'test_supplement',
-            stagingDirectory: stagingDirectory,
+        final copy = Directory(p.join(extrasDirectory.path, 'supplement'));
+        expect(
+          result,
+          equals(
+            ReleaseArtifactSource(
+              path: copy.absolute.path,
+              packaging: ReleaseArtifactPackaging.zip,
+              zipName: 'test_supplement',
+              name: 'supplement',
+              arch: 'test_supplement',
+              platform: ReleasePlatform.linux,
+              canSideload: false,
+            ),
           ),
-        ).called(1);
+        );
+        expect(
+          File(p.join(copy.path, 'obfuscation_map.json')).existsSync(),
+          isTrue,
+        );
+        expect(File(p.join(copy.path, 'stale')).existsSync(), isFalse);
       });
     });
 
@@ -1487,17 +1505,15 @@ void main() {
           canSideload: false,
         );
         when(
-          () => codePushClientWrapper.prepareSupplementReleaseArtifact(
-            platform: any(named: 'platform'),
-            supplementDirectoryPath: any(named: 'supplementDirectoryPath'),
-            arch: any(named: 'arch'),
+          () => codePushClientWrapper.packageReleaseArtifacts(
+            sources: any(named: 'sources'),
             stagingDirectory: any(named: 'stagingDirectory'),
           ),
         ).thenAnswer((invocation) async {
           stagingDirectory =
               invocation.namedArguments[#stagingDirectory] as Directory;
           expect(stagingDirectory!.existsSync(), isTrue);
-          return supplement;
+          return [supplement];
         });
         when(
           () => codePushClientWrapper.uploadReleaseArtifacts(
@@ -1548,16 +1564,24 @@ void main() {
           ).thenReturn(supplementDir);
         });
 
-        test('uploads the prepared supplement', () async {
+        test('uploads the packaged supplement', () async {
           await runWithOverrides(
             () => releaser.uploadSupplementArtifact(appId: 'app', releaseId: 1),
           );
 
           verify(
-            () => codePushClientWrapper.prepareSupplementReleaseArtifact(
-              platform: ReleasePlatform.linux,
-              supplementDirectoryPath: supplementDir.path,
-              arch: 'test_supplement',
+            () => codePushClientWrapper.packageReleaseArtifacts(
+              sources: [
+                ReleaseArtifactSource(
+                  path: p.join(stagingDirectory!.path, 'supplement'),
+                  packaging: ReleaseArtifactPackaging.zip,
+                  zipName: 'test_supplement',
+                  name: 'supplement',
+                  arch: 'test_supplement',
+                  platform: ReleasePlatform.linux,
+                  canSideload: false,
+                ),
+              ],
               stagingDirectory: any(named: 'stagingDirectory'),
             ),
           ).called(1);

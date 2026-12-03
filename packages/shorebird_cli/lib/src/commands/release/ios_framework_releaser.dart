@@ -5,14 +5,15 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:path/path.dart' as p;
 import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
-import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/commands/release/apple_releaser_mixin.dart';
 import 'package:shorebird_cli/src/commands/release/releaser.dart';
 import 'package:shorebird_cli/src/doctor.dart';
 import 'package:shorebird_cli/src/extensions/arg_results.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/validators/validators.dart';
+import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 
 /// {@template ios_framework_releaser}
 /// Functions to create an iOS framework release.
@@ -108,14 +109,18 @@ class IosFrameworkReleaser extends Releaser with AppleReleaserMixin {
       (argResults['release-version'] as String).trim();
 
   @override
-  Future<List<ReleaseArtifactUpload>> prepareReleaseArtifacts({
-    required Directory stagingDirectory,
-  }) {
-    return codePushClientWrapper.prepareIosFrameworkReleaseArtifacts(
-      appFrameworkPath: p.join(releaseDirectory.path, 'App.xcframework'),
-      stagingDirectory: stagingDirectory,
-    );
-  }
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources({
+    required Directory extrasDirectory,
+  }) async => [
+    ReleaseArtifactSource(
+      path: p.join(releaseDirectory.absolute.path, 'App.xcframework'),
+      packaging: ReleaseArtifactPackaging.zip,
+      name: 'xcframework',
+      arch: 'xcframework',
+      platform: ReleasePlatform.ios,
+      canSideload: false,
+    ),
+  ];
 
   @override
   String get postReleaseInstructions {

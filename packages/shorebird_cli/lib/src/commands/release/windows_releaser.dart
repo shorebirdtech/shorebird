@@ -11,6 +11,7 @@ import 'package:shorebird_cli/src/commands/release/releaser.dart';
 import 'package:shorebird_cli/src/doctor.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
@@ -90,9 +91,9 @@ class WindowsReleaser extends Releaser {
   }
 
   @override
-  Future<List<ReleaseArtifactUpload>> prepareReleaseArtifacts({
-    required Directory stagingDirectory,
-  }) {
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources({
+    required Directory extrasDirectory,
+  }) async {
     final releaseDir = artifactManager.getWindowsReleaseDirectory();
 
     if (!releaseDir.existsSync()) {
@@ -103,11 +104,16 @@ class WindowsReleaser extends Releaser {
       );
     }
 
-    return codePushClientWrapper.prepareWindowsReleaseArtifacts(
-      releaseDirectory: releaseDir,
-      stagingDirectory: stagingDirectory,
-      arch: windowsReleaseArtifactArch(windowsTargetArch),
-    );
+    return [
+      ReleaseArtifactSource(
+        path: releaseDir.absolute.path,
+        packaging: ReleaseArtifactPackaging.zip,
+        name: 'Windows release (exe)',
+        arch: windowsReleaseArtifactArch(windowsTargetArch),
+        platform: ReleasePlatform.windows,
+        canSideload: true,
+      ),
+    ];
   }
 
   @override

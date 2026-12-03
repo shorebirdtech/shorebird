@@ -22,6 +22,7 @@ import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/os/operating_system_interface.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
@@ -895,14 +896,13 @@ $body
       });
     });
 
-    group('prepareReleaseArtifacts', () {
+    group('releaseArtifactSources', () {
       const codesign = true;
       const podfileLockContent = 'podfile-lock';
 
       late Directory xcarchiveDirectory;
       late Directory iosAppDirectory;
       late Directory stagingDirectory;
-      late List<ReleaseArtifactUpload> artifacts;
 
       setUp(() {
         when(() => argResults['codesign']).thenReturn(codesign);
@@ -913,15 +913,7 @@ $body
         xcarchiveDirectory = Directory.systemTemp.createTempSync();
         iosAppDirectory = Directory.systemTemp.createTempSync();
         stagingDirectory = Directory.systemTemp.createTempSync();
-        artifacts = [
-          ReleaseArtifactUpload(
-            file: File(p.join(stagingDirectory.path, 'Runner.xcarchive.zip')),
-            name: 'xcarchive',
-            arch: 'xcarchive',
-            platform: ReleasePlatform.ios,
-            canSideload: false,
-          ),
-        ];
+
         when(
           artifactManager.getXcarchiveDirectory,
         ).thenReturn(xcarchiveDirectory);
@@ -931,37 +923,42 @@ $body
           ),
         ).thenReturn(iosAppDirectory);
         when(
-          () => codePushClientWrapper.prepareIosReleaseArtifacts(
-            xcarchivePath: any(named: 'xcarchivePath'),
-            runnerPath: any(named: 'runnerPath'),
-            isCodesigned: any(named: 'isCodesigned'),
-            podfileLockHash: any(named: 'podfileLockHash'),
-            stagingDirectory: any(named: 'stagingDirectory'),
-          ),
-        ).thenAnswer((_) async => artifacts);
-        when(
           () => shorebirdEnv.iosPodfileLockHash,
         ).thenReturn('${sha256.convert(utf8.encode(podfileLockContent))}');
       });
 
-      test('returns the prepared iOS artifacts', () async {
+      test('returns the xcarchive and the Runner.app', () async {
         final result = await runWithOverrides(
-          () => iosReleaser.prepareReleaseArtifacts(
-            stagingDirectory: stagingDirectory,
+          () => iosReleaser.releaseArtifactSources(
+            extrasDirectory: stagingDirectory,
           ),
         );
 
-        expect(result, equals(artifacts));
-        verify(
-          () => codePushClientWrapper.prepareIosReleaseArtifacts(
-            xcarchivePath: xcarchiveDirectory.path,
-            runnerPath: iosAppDirectory.path,
-            isCodesigned: codesign,
-            podfileLockHash:
-                '${sha256.convert(utf8.encode(podfileLockContent))}',
-            stagingDirectory: stagingDirectory,
-          ),
-        ).called(1);
+        final podfileLockHash =
+            '${sha256.convert(utf8.encode(podfileLockContent))}';
+        expect(
+          result,
+          equals([
+            ReleaseArtifactSource(
+              path: xcarchiveDirectory.absolute.path,
+              packaging: ReleaseArtifactPackaging.xcarchive,
+              name: 'xcarchive',
+              arch: 'xcarchive',
+              platform: ReleasePlatform.ios,
+              canSideload: false,
+              podfileLockHash: podfileLockHash,
+            ),
+            ReleaseArtifactSource(
+              path: iosAppDirectory.absolute.path,
+              packaging: ReleaseArtifactPackaging.zip,
+              name: 'runner.app',
+              arch: 'runner',
+              platform: ReleasePlatform.ios,
+              canSideload: codesign,
+              podfileLockHash: podfileLockHash,
+            ),
+          ]),
+        );
       });
     });
 

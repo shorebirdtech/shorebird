@@ -21,6 +21,7 @@ import 'package:shorebird_cli/src/flutter_version_constraints.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/os/operating_system_interface.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
@@ -636,47 +637,37 @@ void main() {
       });
     });
 
-    group('prepareReleaseArtifacts', () {
+    group('releaseArtifactSources', () {
       late Directory stagingDirectory;
-      late List<ReleaseArtifactUpload> artifacts;
 
       setUp(() {
         stagingDirectory = Directory.systemTemp.createTempSync();
-        artifacts = [
-          ReleaseArtifactUpload(
-            file: File(p.join(stagingDirectory.path, 'App.xcframework.zip')),
-            name: 'xcframework',
-            arch: 'xcframework',
-            platform: ReleasePlatform.ios,
-            canSideload: false,
-          ),
-        ];
-        when(
-          () => codePushClientWrapper.prepareIosFrameworkReleaseArtifacts(
-            appFrameworkPath: any(named: 'appFrameworkPath'),
-            stagingDirectory: any(named: 'stagingDirectory'),
-          ),
-        ).thenAnswer((_) async => artifacts);
       });
 
-      test('returns the prepared xcframework artifacts', () async {
+      test('returns the xcframework, to be zipped', () async {
         final result = await runWithOverrides(
-          () => iosFrameworkReleaser.prepareReleaseArtifacts(
-            stagingDirectory: stagingDirectory,
+          () => iosFrameworkReleaser.releaseArtifactSources(
+            extrasDirectory: stagingDirectory,
           ),
         );
 
-        expect(result, equals(artifacts));
-        verify(
-          () => codePushClientWrapper.prepareIosFrameworkReleaseArtifacts(
-            appFrameworkPath: p.join(
-              projectRoot.path,
-              'release',
-              ArtifactManager.appXcframeworkName,
+        expect(
+          result,
+          equals([
+            ReleaseArtifactSource(
+              path: p.join(
+                projectRoot.absolute.path,
+                'release',
+                ArtifactManager.appXcframeworkName,
+              ),
+              packaging: ReleaseArtifactPackaging.zip,
+              name: 'xcframework',
+              arch: 'xcframework',
+              platform: ReleasePlatform.ios,
+              canSideload: false,
             ),
-            stagingDirectory: stagingDirectory,
-          ),
-        ).called(1);
+          ]),
+        );
       });
     });
 

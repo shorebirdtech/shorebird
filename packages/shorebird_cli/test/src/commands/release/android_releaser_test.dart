@@ -19,6 +19,7 @@ import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/os/operating_system_interface.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_android_artifacts.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
@@ -734,24 +735,24 @@ void main() {
       });
     });
 
-    group('prepareReleaseArtifacts', () {
+    group('releaseArtifactSources', () {
       late File aabFile;
       late Directory stagingDirectory;
-      late List<ReleaseArtifactUpload> artifacts;
+      late List<ReleaseArtifactSource> artifacts;
 
       setUp(() {
         aabFile = File(p.join(projectRoot.path, 'app.aab'))..createSync();
         stagingDirectory = Directory.systemTemp.createTempSync();
         artifacts = [
-          ReleaseArtifactUpload(
-            file: File('libapp.so'),
+          ReleaseArtifactSource(
+            path: File('libapp.so').path,
             name: Arch.arm64.arch,
             arch: Arch.arm64.arch,
             platform: ReleasePlatform.android,
             canSideload: false,
           ),
-          ReleaseArtifactUpload(
-            file: aabFile,
+          ReleaseArtifactSource(
+            path: aabFile.path,
             name: 'aab',
             arch: 'aab',
             platform: ReleasePlatform.android,
@@ -760,12 +761,12 @@ void main() {
         ];
 
         when(
-          () => codePushClientWrapper.prepareAndroidReleaseArtifacts(
+          () => codePushClientWrapper.androidReleaseArtifactSources(
             projectRoot: any(named: 'projectRoot'),
             aabPath: any(named: 'aabPath'),
             platform: any(named: 'platform'),
             architectures: any(named: 'architectures'),
-            stagingDirectory: any(named: 'stagingDirectory'),
+            extrasDirectory: any(named: 'extrasDirectory'),
             flavor: any(named: 'flavor'),
           ),
         ).thenAnswer((_) async => artifacts);
@@ -777,21 +778,21 @@ void main() {
         ).thenReturn(aabFile);
       });
 
-      test('returns the prepared android artifacts', () async {
+      test('returns the android artifacts', () async {
         final result = await runWithOverrides(
-          () => androidReleaser.prepareReleaseArtifacts(
-            stagingDirectory: stagingDirectory,
+          () => androidReleaser.releaseArtifactSources(
+            extrasDirectory: stagingDirectory,
           ),
         );
 
         expect(result, equals(artifacts));
         verify(
-          () => codePushClientWrapper.prepareAndroidReleaseArtifacts(
+          () => codePushClientWrapper.androidReleaseArtifactSources(
             projectRoot: projectRoot.path,
             aabPath: aabFile.path,
             platform: ReleasePlatform.android,
             architectures: Arch.values,
-            stagingDirectory: stagingDirectory,
+            extrasDirectory: stagingDirectory,
             flavor: androidReleaser.flavor,
           ),
         ).called(1);
@@ -811,8 +812,8 @@ void main() {
           );
 
           await runWithOverrides(
-            () => androidReleaser.prepareReleaseArtifacts(
-              stagingDirectory: stagingDirectory,
+            () => androidReleaser.releaseArtifactSources(
+              extrasDirectory: stagingDirectory,
             ),
           );
 

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/args.dart';
+import 'package:io/io.dart' show copyPathSync;
 import 'package:mason_logger/mason_logger.dart';
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
@@ -18,6 +19,7 @@ import 'package:shorebird_cli/src/extensions/directory.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
@@ -234,17 +236,20 @@ abstract class Releaser {
     }
   }
 
-  /// Returns the artifacts to upload for the release that was built, writing
-  /// any file it has to create (e.g. a zip of a directory) into
-  /// [stagingDirectory].
+  /// Returns the artifacts of the release that was built: the files and
+  /// directories the build left, and any file Shorebird has to write for
+  /// them (e.g. each architecture's compiled Dart code, copied out of an
+  /// app bundle), written into [extrasDirectory].
   ///
-  /// The supplement artifact is prepared separately, by
-  /// [prepareSupplementArtifact].
-  Future<List<ReleaseArtifactUpload>> prepareReleaseArtifacts({
-    required Directory stagingDirectory,
+  /// The supplement artifact is described separately, by
+  /// [supplementArtifactSource].
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources({
+    required Directory extrasDirectory,
   });
 
-  /// Uploads the release artifacts to the CodePush server.
+  /// Uploads the release artifacts to the CodePush server: each of
+  /// [releaseArtifactSources], packaged as it is uploaded (see
+  /// [ReleaseArtifactPackaging]).
   ///
   /// The supplement artifact is uploaded separately, by
   /// [uploadSupplementArtifact].
@@ -254,7 +259,11 @@ abstract class Releaser {
   }) async {
     final stagingDirectory = Directory.systemTemp.createTempSync();
     try {
-      final artifacts = await prepareReleaseArtifacts(
+      final sources = await releaseArtifactSources(
+        extrasDirectory: stagingDirectory,
+      );
+      final artifacts = await codePushClientWrapper.packageReleaseArtifacts(
+        sources: sources,
         stagingDirectory: stagingDirectory,
       );
       await codePushClientWrapper.uploadReleaseArtifacts(
@@ -624,18 +633,30 @@ abstract class Releaser {
     return supplementDir;
   }
 
-  /// Returns the supplement artifact (e.g. obfuscation map), zipped into
-  /// [stagingDirectory], or null if the build has no supplement.
-  Future<ReleaseArtifactUpload?> prepareSupplementArtifact({
-    required Directory stagingDirectory,
-  }) async {
+  /// Returns the supplement artifact (e.g. obfuscation map), copied into
+  /// `<extrasDirectory>/supplement`, so a later patch build can't change it
+  /// before it is uploaded. Null if the build has no supplement.
+  ReleaseArtifactSource? supplementArtifactSource({
+    required Directory extrasDirectory,
+  }) {
     final supplementDir = assembleSupplementDirectory();
     if (supplementDir == null) return null;
-    return codePushClientWrapper.prepareSupplementReleaseArtifact(
-      platform: releaseType.releasePlatform,
-      supplementDirectoryPath: supplementDir.path,
+    final copy = Directory(p.join(extrasDirectory.path, 'supplement'));
+    if (copy.existsSync()) copy.deleteSync(recursive: true);
+    copyPathSync(supplementDir.path, copy.path);
+    return ReleaseArtifactSource(
+      path: copy.absolute.path,
+      packaging: ReleaseArtifactPackaging.zip,
+      zipName: supplementArtifactArch,
+      name: 'supplement',
       arch: supplementArtifactArch,
-      stagingDirectory: stagingDirectory,
+      platform: releaseType.releasePlatform,
+      // Supplements are auxiliary snapshot metadata used during patching and
+      // can't produce a working app on their own, so sideloading isn't
+      // applicable. They contain only Dart snapshot metadata (e.g. class
+      // tables, dispatch tables) and have no dependency on native pods, so
+      // no podfile lock hash is passed either.
+      canSideload: false,
     );
   }
 
@@ -679,14 +700,18 @@ abstract class Releaser {
   }) async {
     final stagingDirectory = Directory.systemTemp.createTempSync();
     try {
-      final supplement = await prepareSupplementArtifact(
-        stagingDirectory: stagingDirectory,
+      final supplement = supplementArtifactSource(
+        extrasDirectory: stagingDirectory,
       );
       if (supplement == null) return;
+      final artifacts = await codePushClientWrapper.packageReleaseArtifacts(
+        sources: [supplement],
+        stagingDirectory: stagingDirectory,
+      );
       await codePushClientWrapper.uploadReleaseArtifacts(
         appId: appId,
         releaseId: releaseId,
-        artifacts: [supplement],
+        artifacts: artifacts,
         signing: signing,
         message: 'Uploading supplement artifacts',
       );

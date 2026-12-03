@@ -24,6 +24,7 @@ import 'package:shorebird_cli/src/extensions/directory.dart';
 import 'package:shorebird_cli/src/formatters/formatters.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/rollout_percentage.dart';
 import 'package:shorebird_cli/src/rollout_schedule.dart';
 import 'package:shorebird_cli/src/server_notices.dart';
@@ -1188,13 +1189,14 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
 
   /// Returns the artifacts of an Android app bundle release: the libapp.so of
   /// each of [architectures] the build produced, copied into
-  /// [stagingDirectory], and the .aab at [aabPath].
-  Future<List<ReleaseArtifactUpload>> prepareAndroidReleaseArtifacts({
+  /// [extrasDirectory] (the .aab is unpacked into a temporary directory to
+  /// find them), and the .aab at [aabPath], where the build left it.
+  Future<List<ReleaseArtifactSource>> androidReleaseArtifactSources({
     required ReleasePlatform platform,
     required String projectRoot,
     required String aabPath,
     required Iterable<Arch> architectures,
-    required Directory stagingDirectory,
+    required Directory extrasDirectory,
     String? flavor,
   }) async {
     final progress = logger.progress('Preparing artifacts');
@@ -1237,80 +1239,51 @@ Looked in:
             }
 
             // archsDir may be a temporary directory deleted once this action
-            // returns, so copy each libapp.so into stagingDirectory.
-            return _androidArchArtifacts(
+            // returns, so copy each libapp.so out of it.
+            return _copyAndroidArchArtifacts(
               platform: platform,
               archsDir: archsDir.path,
               architectures: architectures,
+              extrasDirectory: extrasDirectory,
               progress: progress,
-            ).map((artifact) {
-              final staged = File(
-                p.join(stagingDirectory.path, artifact.arch, 'libapp.so'),
-              )..parent.createSync(recursive: true);
-              return ReleaseArtifactUpload(
-                file: artifact.file.copySync(staged.path),
-                name: artifact.name,
-                arch: artifact.arch,
-                platform: artifact.platform,
-                canSideload: artifact.canSideload,
-              );
-            }).toList();
+            );
           },
         );
 
-    final artifacts = [
+    progress.complete();
+    return [
       ...archArtifacts,
-      ReleaseArtifactUpload(
-        file: File(aabPath),
+      ReleaseArtifactSource(
+        path: File(aabPath).absolute.path,
         name: 'aab',
         arch: 'aab',
         platform: platform,
         canSideload: true,
       ),
     ];
-    progress.complete();
-    return artifacts;
-  }
-
-  /// Returns the artifact of a Windows release: [releaseDirectory], zipped
-  /// into [stagingDirectory].
-  Future<List<ReleaseArtifactUpload>> prepareWindowsReleaseArtifacts({
-    required Directory releaseDirectory,
-    required Directory stagingDirectory,
-    String arch = primaryWindowsReleaseArtifactArch,
-  }) async {
-    final progress = logger.progress('Preparing artifacts');
-    final zippedRelease = await releaseDirectory.zipInto(stagingDirectory);
-    progress.complete();
-    return [
-      ReleaseArtifactUpload(
-        file: zippedRelease,
-        name: 'Windows release (exe)',
-        arch: arch,
-        platform: ReleasePlatform.windows,
-        canSideload: true,
-      ),
-    ];
   }
 
   /// Returns the artifacts of an Android archive release: the libapp.so of
-  /// each of [architectures] in [extractedAarDir], and the .aar at [aarPath].
-  List<ReleaseArtifactUpload> prepareAndroidArchiveReleaseArtifacts({
+  /// each of [architectures] in [extractedAarDir], copied into
+  /// [extrasDirectory], and the .aar at [aarPath].
+  Future<List<ReleaseArtifactSource>> androidArchiveReleaseArtifactSources({
     required ReleasePlatform platform,
     required String aarPath,
     required String extractedAarDir,
     required Iterable<Arch> architectures,
-  }) {
+    required Directory extrasDirectory,
+  }) async {
     final progress = logger.progress('Preparing artifacts');
     final artifacts = [
-      ..._androidArchArtifacts(
+      ...await _copyAndroidArchArtifacts(
         platform: platform,
         archsDir: p.join(extractedAarDir, 'jni'),
         architectures: architectures,
+        extrasDirectory: extrasDirectory,
         progress: progress,
       ),
-      ReleaseArtifactUpload(
-        file: File(aarPath),
+      ReleaseArtifactSource(
+        path: File(aarPath).absolute.path,
         name: 'aar',
         arch: 'aar',
         platform: platform,
@@ -1321,17 +1294,19 @@ Looked in:
     return artifacts;
   }
 
-  /// Returns the libapp.so under [archsDir] for each of [architectures].
+  /// Copies the libapp.so under [archsDir] for each of [architectures] into
+  /// `<extrasDirectory>/<arch>/libapp.so`, and returns them.
   ///
   /// Architectures with no libapp.so are skipped, and the release fails only
   /// if none were found. Shared by the app bundle and archive releases so
   /// both handle ABI filtering the same way.
-  List<ReleaseArtifactUpload> _androidArchArtifacts({
+  Future<List<ReleaseArtifactSource>> _copyAndroidArchArtifacts({
     required ReleasePlatform platform,
     required String archsDir,
     required Iterable<Arch> architectures,
+    required Directory extrasDirectory,
     required Progress progress,
-  }) {
+  }) async {
     // Track which arch paths AGP didn't produce, so we can surface them at
     // the end if zero archs were found. AGP omits an arch directory whenever
     // the project filters it out via `ndk.abiFilters`, `splits.abi`, or
@@ -1339,7 +1314,7 @@ Looked in:
     // release succeed instead of crashing on the first missing arch
     // (https://github.com/shorebirdtech/shorebird/issues/3388).
     final missingArchs = <Arch>[];
-    final artifacts = <ReleaseArtifactUpload>[];
+    final artifacts = <ReleaseArtifactSource>[];
     for (final arch in architectures) {
       final artifactPath = p.join(
         archsDir,
@@ -1356,13 +1331,17 @@ Looked in:
         missingArchs.add(arch);
         continue;
       }
+      final copy = File(p.join(extrasDirectory.path, arch.arch, 'libapp.so'))
+        ..parent.createSync(recursive: true);
+      artifact.copySync(copy.path);
       artifacts.add(
-        ReleaseArtifactUpload(
-          file: artifact,
+        ReleaseArtifactSource(
+          path: copy.absolute.path,
           name: arch.arch,
           arch: arch.arch,
           platform: platform,
           canSideload: false,
+          sha256: await sha256OfFile(copy),
         ),
       );
     }
@@ -1385,6 +1364,57 @@ to the architectures your project actually builds.''',
       );
     }
     return artifacts;
+  }
+
+  /// Packages each of [sources] as it is uploaded (see
+  /// [ReleaseArtifactPackaging]), writing what it makes (a zip of a
+  /// directory) into [stagingDirectory].
+  Future<List<ReleaseArtifactUpload>> packageReleaseArtifacts({
+    required List<ReleaseArtifactSource> sources,
+    required Directory stagingDirectory,
+  }) async {
+    final needsPackaging = sources.any(
+      (source) => source.packaging != ReleaseArtifactPackaging.file,
+    );
+    final progress = needsPackaging
+        ? logger.progress('Preparing artifacts')
+        : null;
+    final uploads = <ReleaseArtifactUpload>[];
+    for (final source in sources) {
+      final File file;
+      switch (source.packaging) {
+        case ReleaseArtifactPackaging.file:
+          file = File(source.path);
+        case ReleaseArtifactPackaging.zip:
+          file = await Directory(
+            source.path,
+          ).zipInto(stagingDirectory, name: source.zipName);
+        case ReleaseArtifactPackaging.xcarchive:
+          final thinned = await _thinXcarchive(xcarchivePath: source.path);
+          try {
+            file = await thinned.zipInto(stagingDirectory);
+          } finally {
+            thinned.parent.deleteTemporarySync();
+          }
+        case ReleaseArtifactPackaging.ditto:
+          file = File(
+            p.join(stagingDirectory.path, '${p.basename(source.path)}.zip'),
+          );
+          await ditto.archive(source: source.path, destination: file.path);
+      }
+      uploads.add(
+        ReleaseArtifactUpload(
+          file: file,
+          name: source.name,
+          arch: source.arch,
+          platform: source.platform,
+          canSideload: source.canSideload,
+          podfileLockHash: source.podfileLockHash,
+        ),
+      );
+    }
+    progress?.complete();
+    return uploads;
   }
 
   /// Uploads [artifacts] to the release [releaseId], showing [message] while
@@ -1479,143 +1509,6 @@ $name artifact already exists, continuing...''');
         .where((file) => p.extension(file.path) == '.dylib')
         .forEach((file) => file.deleteSync());
     return thinnedArchiveDirectory;
-  }
-
-  /// Returns the artifact of a Linux release: [bundle], zipped into
-  /// [stagingDirectory].
-  Future<List<ReleaseArtifactUpload>> prepareLinuxReleaseArtifacts({
-    required Directory bundle,
-    required Directory stagingDirectory,
-  }) async {
-    final progress = logger.progress('Preparing artifacts');
-    final zippedBundle = await bundle.zipInto(stagingDirectory);
-    progress.complete();
-    return [
-      ReleaseArtifactUpload(
-        file: zippedBundle,
-        name: 'bundle',
-        arch: primaryLinuxReleaseArtifactArch,
-        platform: ReleasePlatform.linux,
-        canSideload: true,
-      ),
-    ];
-  }
-
-  /// Returns the artifact of a macOS release: the .app at [appPath], archived
-  /// with ditto into [stagingDirectory].
-  Future<List<ReleaseArtifactUpload>> prepareMacosReleaseArtifacts({
-    required String appPath,
-    required String? podfileLockHash,
-    required Directory stagingDirectory,
-  }) async {
-    final progress = logger.progress('Preparing artifacts');
-    final zippedApp = File(
-      p.join(stagingDirectory.path, '${p.basename(appPath)}.zip'),
-    );
-    await ditto.archive(source: appPath, destination: zippedApp.path);
-    progress.complete();
-    return [
-      ReleaseArtifactUpload(
-        file: zippedApp,
-        name: 'app',
-        arch: 'app',
-        platform: ReleasePlatform.macos,
-        canSideload: true,
-        podfileLockHash: podfileLockHash,
-      ),
-    ];
-  }
-
-  /// Returns the artifacts of an iOS release, zipped into [stagingDirectory]:
-  /// the .xcarchive at [xcarchivePath] without its .dylib files, and the
-  /// Runner.app at [runnerPath].
-  Future<List<ReleaseArtifactUpload>> prepareIosReleaseArtifacts({
-    required String xcarchivePath,
-    required String runnerPath,
-    required bool isCodesigned,
-    required String? podfileLockHash,
-    required Directory stagingDirectory,
-  }) async {
-    final progress = logger.progress('Preparing artifacts');
-    final thinnedArchiveDirectory = await _thinXcarchive(
-      xcarchivePath: xcarchivePath,
-    );
-    final File zippedArchive;
-    try {
-      zippedArchive = await thinnedArchiveDirectory.zipInto(stagingDirectory);
-    } finally {
-      thinnedArchiveDirectory.parent.deleteTemporarySync();
-    }
-
-    final zippedRunner = await Directory(runnerPath).zipInto(stagingDirectory);
-    logger.detail('[archive] zipped runner.app');
-    progress.complete();
-
-    return [
-      ReleaseArtifactUpload(
-        file: zippedArchive,
-        name: 'xcarchive',
-        arch: 'xcarchive',
-        platform: ReleasePlatform.ios,
-        canSideload: false,
-        podfileLockHash: podfileLockHash,
-      ),
-      ReleaseArtifactUpload(
-        file: zippedRunner,
-        name: 'runner.app',
-        arch: 'runner',
-        platform: ReleasePlatform.ios,
-        canSideload: isCodesigned,
-        podfileLockHash: podfileLockHash,
-      ),
-    ];
-  }
-
-  /// Returns the artifact of an iOS framework release: the xcframework at
-  /// [appFrameworkPath], zipped into [stagingDirectory].
-  Future<List<ReleaseArtifactUpload>> prepareIosFrameworkReleaseArtifacts({
-    required String appFrameworkPath,
-    required Directory stagingDirectory,
-  }) async {
-    final progress = logger.progress('Preparing artifacts');
-    final zippedAppFramework = await Directory(
-      appFrameworkPath,
-    ).zipInto(stagingDirectory);
-    progress.complete();
-    return [
-      ReleaseArtifactUpload(
-        file: zippedAppFramework,
-        name: 'xcframework',
-        arch: 'xcframework',
-        platform: ReleasePlatform.ios,
-        canSideload: false,
-      ),
-    ];
-  }
-
-  /// Returns the supplement directory at [supplementDirectoryPath] as the
-  /// [arch] artifact, zipped into [stagingDirectory].
-  Future<ReleaseArtifactUpload> prepareSupplementReleaseArtifact({
-    required ReleasePlatform platform,
-    required String supplementDirectoryPath,
-    required String arch,
-    required Directory stagingDirectory,
-  }) async {
-    final zippedSupplement = await Directory(
-      supplementDirectoryPath,
-    ).zipInto(stagingDirectory, name: arch);
-    return ReleaseArtifactUpload(
-      file: zippedSupplement,
-      name: 'supplement',
-      arch: arch,
-      platform: platform,
-      // Supplements are auxiliary snapshot metadata used during patching and
-      // can't produce a working app on their own, so sideloading isn't
-      // applicable. They contain only Dart snapshot metadata (e.g. class
-      // tables, dispatch tables) and have no dependency on native pods, so
-      // no podfile lock hash is passed either.
-      canSideload: false,
-    );
   }
 
   /// Uploads one architecture's [format] symbol file for [releaseId].

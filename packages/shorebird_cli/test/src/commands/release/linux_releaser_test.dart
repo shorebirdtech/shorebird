@@ -15,6 +15,7 @@ import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/doctor.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
@@ -385,43 +386,33 @@ void main() {
       });
     });
 
-    group('prepareReleaseArtifacts', () {
+    group('releaseArtifactSources', () {
       late Directory stagingDirectory;
-      late List<ReleaseArtifactUpload> artifacts;
 
       setUp(() {
         stagingDirectory = Directory.systemTemp.createTempSync();
-        artifacts = [
-          ReleaseArtifactUpload(
-            file: File(p.join(stagingDirectory.path, 'bundle.zip')),
-            name: 'bundle',
-            arch: 'bundle',
-            platform: ReleasePlatform.linux,
-            canSideload: true,
-          ),
-        ];
-        when(
-          () => codePushClientWrapper.prepareLinuxReleaseArtifacts(
-            bundle: any(named: 'bundle'),
-            stagingDirectory: any(named: 'stagingDirectory'),
-          ),
-        ).thenAnswer((_) async => artifacts);
       });
 
-      test('returns the prepared bundle artifacts', () async {
+      test('returns the bundle, to be zipped', () async {
         final result = await runWithOverrides(
-          () => releaser.prepareReleaseArtifacts(
-            stagingDirectory: stagingDirectory,
+          () => releaser.releaseArtifactSources(
+            extrasDirectory: stagingDirectory,
           ),
         );
 
-        expect(result, equals(artifacts));
-        verify(
-          () => codePushClientWrapper.prepareLinuxReleaseArtifacts(
-            bundle: releaseDirectory,
-            stagingDirectory: stagingDirectory,
-          ),
-        ).called(1);
+        expect(
+          result,
+          equals([
+            ReleaseArtifactSource(
+              path: releaseDirectory.absolute.path,
+              packaging: ReleaseArtifactPackaging.zip,
+              name: 'bundle',
+              arch: primaryLinuxReleaseArtifactArch,
+              platform: ReleasePlatform.linux,
+              canSideload: true,
+            ),
+          ]),
+        );
       });
     });
 

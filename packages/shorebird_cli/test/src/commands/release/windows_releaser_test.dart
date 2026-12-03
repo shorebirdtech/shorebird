@@ -18,6 +18,7 @@ import 'package:shorebird_cli/src/doctor.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
@@ -522,7 +523,7 @@ void main() {
       });
     });
 
-    group('prepareReleaseArtifacts', () {
+    group('releaseArtifactSources', () {
       late Directory stagingDirectory;
 
       setUp(() {
@@ -537,8 +538,8 @@ void main() {
         test('fails progress, exits', () async {
           await expectLater(
             () => runWithOverrides(
-              () => releaser.prepareReleaseArtifacts(
-                stagingDirectory: stagingDirectory,
+              () => releaser.releaseArtifactSources(
+                extrasDirectory: stagingDirectory,
               ),
             ),
             exitsWithError(
@@ -551,64 +552,36 @@ void main() {
       });
 
       group('when release directory exists', () {
-        late List<ReleaseArtifactUpload> artifacts;
-
-        setUp(() {
-          artifacts = [
-            ReleaseArtifactUpload(
-              file: File(p.join(stagingDirectory.path, 'Release.zip')),
-              name: 'Windows release (exe)',
-              arch: 'win_archive',
-              platform: ReleasePlatform.windows,
-              canSideload: true,
-            ),
-          ];
-          when(
-            () => codePushClientWrapper.prepareWindowsReleaseArtifacts(
-              releaseDirectory: any(named: 'releaseDirectory'),
-              stagingDirectory: any(named: 'stagingDirectory'),
-              arch: any(named: 'arch'),
-            ),
-          ).thenAnswer((_) async => artifacts);
-        });
-
-        test('returns the prepared release directory artifacts', () async {
+        test('returns the release directory, to be zipped', () async {
           final result = await runWithOverrides(
-            () => releaser.prepareReleaseArtifacts(
-              stagingDirectory: stagingDirectory,
+            () => releaser.releaseArtifactSources(
+              extrasDirectory: stagingDirectory,
             ),
           );
 
-          expect(result, equals(artifacts));
-          verify(
-            () => codePushClientWrapper.prepareWindowsReleaseArtifacts(
-              releaseDirectory: any(
-                named: 'releaseDirectory',
-                that: isA<Directory>().having(
-                  (d) => d.path,
-                  'path',
-                  releaseDirectory.path,
-                ),
+          expect(
+            result,
+            equals([
+              ReleaseArtifactSource(
+                path: releaseDirectory.absolute.path,
+                packaging: ReleaseArtifactPackaging.zip,
+                name: 'Windows release (exe)',
+                arch: 'win_archive',
+                platform: ReleasePlatform.windows,
+                canSideload: true,
               ),
-              stagingDirectory: stagingDirectory,
-            ),
-          ).called(1);
+            ]),
+          );
         });
 
-        test('prepares under the arm64 name on an arm64 machine', () async {
+        test('uses the arm64 name on an arm64 machine', () async {
           when(() => abi.hostArchitecture).thenReturn('arm64');
-          await runWithOverrides(
-            () => releaser.prepareReleaseArtifacts(
-              stagingDirectory: stagingDirectory,
+          final result = await runWithOverrides(
+            () => releaser.releaseArtifactSources(
+              extrasDirectory: stagingDirectory,
             ),
           );
-          verify(
-            () => codePushClientWrapper.prepareWindowsReleaseArtifacts(
-              releaseDirectory: any(named: 'releaseDirectory'),
-              stagingDirectory: stagingDirectory,
-              arch: 'win_archive_arm64',
-            ),
-          ).called(1);
+          expect(result.single.arch, equals('win_archive_arm64'));
         });
       });
     });
