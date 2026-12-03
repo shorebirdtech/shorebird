@@ -108,6 +108,9 @@ void main() {
         () => shorebirdEnv.flutterDirectory,
       ).thenReturn(Directory.systemTemp.createTempSync());
       shorebirdFlutter = MockShorebirdFlutter();
+      when(
+        () => shorebirdFlutter.patchPublicKeyEncoding(),
+      ).thenAnswer((_) async => PatchPublicKeyEncoding.pkcs1);
       shorebirdValidator = MockShorebirdValidator();
       windows = MockWindows();
 
@@ -372,7 +375,10 @@ void main() {
             () => argResults[CommonArguments.publicKeyArg.name],
           ).thenReturn(publicKeyFile.path);
           when(
-            () => codeSigner.base64PublicKeyFromPem(any()),
+            () => codeSigner.base64PublicKeyFromPem(
+              any(),
+              encoding: PatchPublicKeyEncoding.pkcs1,
+            ),
           ).thenReturn('encoded_public_key');
         });
 

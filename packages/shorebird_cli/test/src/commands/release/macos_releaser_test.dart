@@ -101,6 +101,9 @@ void main() {
       shorebirdArtifacts = MockShorebirdArtifacts();
       shorebirdEnv = MockShorebirdEnv();
       shorebirdFlutter = MockShorebirdFlutter();
+      when(
+        () => shorebirdFlutter.patchPublicKeyEncoding(),
+      ).thenAnswer((_) async => PatchPublicKeyEncoding.pkcs1);
       shorebirdValidator = MockShorebirdValidator();
       xcodeBuild = MockXcodeBuild();
 
@@ -547,7 +550,10 @@ void main() {
             () => codeSigner.runPublicKeyCmd(any()),
           ).thenAnswer((_) async => 'pem-public-key');
           when(
-            () => codeSigner.base64PublicKeyFromPem(any()),
+            () => codeSigner.base64PublicKeyFromPem(
+              any(),
+              encoding: PatchPublicKeyEncoding.pkcs1,
+            ),
           ).thenReturn('base64PublicKeyFromCmd');
         });
 
@@ -558,7 +564,10 @@ void main() {
             () => codeSigner.runPublicKeyCmd('get-key-cmd'),
           ).called(1);
           verify(
-            () => codeSigner.base64PublicKeyFromPem('pem-public-key'),
+            () => codeSigner.base64PublicKeyFromPem(
+              'pem-public-key',
+              encoding: PatchPublicKeyEncoding.pkcs1,
+            ),
           ).called(1);
           verify(
             () => artifactBuilder.buildMacos(

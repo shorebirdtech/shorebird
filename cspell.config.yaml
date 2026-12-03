@@ -161,6 +161,7 @@ words:
   - sbsymbols # the SBSY v1 symbol index a release uploads
   - securityscorecards # Domain of the OpenSSF Scorecard API
   - spawnee
+  - SPKI # SubjectPublicKeyInfo (RFC 5280), the standard public key encoding
   - Retryable
   - RSAPKCS
   - rustup

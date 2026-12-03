@@ -112,14 +112,17 @@ extension CodeSign on ArgResults {
   bool get patchSigningEnabled =>
       this[CommonArguments.patchSigningArg.name] == true;
 
-  /// Get base64-encoded public key from either file or command.
+  /// Get the public key from either file or command, base64-encoded in
+  /// [encoding].
   ///
   /// Returns null if no public key is configured.
-  Future<String?> getEncodedPublicKey() async {
+  Future<String?> getEncodedPublicKey({
+    required PatchPublicKeyEncoding encoding,
+  }) async {
     try {
       final pem = await resolvePublicKeyPem();
       if (pem == null) return null;
-      return codeSigner.base64PublicKeyFromPem(pem);
+      return codeSigner.base64PublicKeyFromPem(pem, encoding: encoding);
     } on ProcessException catch (e) {
       logger
         ..err(

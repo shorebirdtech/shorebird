@@ -526,13 +526,26 @@ void main() {
           () => codeSigner.runPublicKeyCmd(any()),
         ).thenAnswer((_) async => 'pem');
         when(
-          () => codeSigner.base64PublicKeyFromPem(any()),
+          () => codeSigner.base64PublicKeyFromPem(
+            any(),
+            encoding: PatchPublicKeyEncoding.pkcs1,
+          ),
         ).thenReturn('encoded-key');
 
         await runScoped(
           () async {
-            expect(await result.getEncodedPublicKey(), equals('encoded-key'));
-            expect(await result.getEncodedPublicKey(), equals('encoded-key'));
+            expect(
+              await result.getEncodedPublicKey(
+                encoding: PatchPublicKeyEncoding.pkcs1,
+              ),
+              equals('encoded-key'),
+            );
+            expect(
+              await result.getEncodedPublicKey(
+                encoding: PatchPublicKeyEncoding.pkcs1,
+              ),
+              equals('encoded-key'),
+            );
             expect(await result.resolvePublicKeyPem(), equals('pem'));
             verify(() => codeSigner.runPublicKeyCmd('print-key')).called(1);
           },
@@ -567,7 +580,9 @@ void main() {
 
         await runScoped(
           () async {
-            final encoded = await result.getEncodedPublicKey();
+            final encoded = await result.getEncodedPublicKey(
+              encoding: PatchPublicKeyEncoding.pkcs1,
+            );
             expect(encoded, isNull);
           },
           values: {codeSignerRef.overrideWith(() => codeSigner)},
@@ -583,12 +598,17 @@ void main() {
           final result = parser.parse(args);
 
           when(
-            () => codeSigner.base64PublicKeyFromPem(any()),
+            () => codeSigner.base64PublicKeyFromPem(
+              any(),
+              encoding: PatchPublicKeyEncoding.pkcs1,
+            ),
           ).thenReturn('encoded-key');
 
           await runScoped(
             () async {
-              final encoded = await result.getEncodedPublicKey();
+              final encoded = await result.getEncodedPublicKey(
+                encoding: PatchPublicKeyEncoding.pkcs1,
+              );
               expect(encoded, equals('encoded-key'));
             },
             values: {codeSignerRef.overrideWith(() => codeSigner)},
@@ -606,16 +626,24 @@ void main() {
             () => codeSigner.runPublicKeyCmd(any()),
           ).thenAnswer((_) async => 'pem-key');
           when(
-            () => codeSigner.base64PublicKeyFromPem(any()),
+            () => codeSigner.base64PublicKeyFromPem(
+              any(),
+              encoding: PatchPublicKeyEncoding.pkcs1,
+            ),
           ).thenReturn('encoded-key');
 
           await runScoped(
             () async {
-              final encoded = await result.getEncodedPublicKey();
+              final encoded = await result.getEncodedPublicKey(
+                encoding: PatchPublicKeyEncoding.pkcs1,
+              );
               expect(encoded, equals('encoded-key'));
               verify(() => codeSigner.runPublicKeyCmd('get-key-cmd')).called(1);
               verify(
-                () => codeSigner.base64PublicKeyFromPem('pem-key'),
+                () => codeSigner.base64PublicKeyFromPem(
+                  'pem-key',
+                  encoding: PatchPublicKeyEncoding.pkcs1,
+                ),
               ).called(1);
             },
             values: {codeSignerRef.overrideWith(() => codeSigner)},
@@ -629,13 +657,18 @@ void main() {
         setUp(() {
           logger = MockShorebirdLogger();
           when(
-            () => codeSigner.base64PublicKeyFromPem(any()),
+            () => codeSigner.base64PublicKeyFromPem(
+              any(),
+              encoding: PatchPublicKeyEncoding.pkcs1,
+            ),
           ).thenThrow(RangeError('bad key'));
         });
 
         Future<void> expectInvalidKey(ArgResults result) => runScoped(
           () => expectLater(
-            result.getEncodedPublicKey,
+            () => result.getEncodedPublicKey(
+              encoding: PatchPublicKeyEncoding.pkcs1,
+            ),
             exitsWithCode(ExitCode.software),
           ),
           values: {
@@ -679,7 +712,9 @@ void main() {
 
               await runScoped(
                 () => expectLater(
-                  result.getEncodedPublicKey,
+                  () => result.getEncodedPublicKey(
+                    encoding: PatchPublicKeyEncoding.pkcs1,
+                  ),
                   exitsWithCode(ExitCode.software),
                 ),
                 // The real signer, so the key is checked, not stubbed.

@@ -17,6 +17,7 @@ import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/patch_diff_checker.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/release_type.dart';
+import 'package:shorebird_cli/src/shorebird_flutter.dart';
 import 'package:shorebird_cli/src/shorebird_validator.dart';
 import 'package:shorebird_cli/src/third_party/flutter_tools/lib/flutter_tools.dart';
 import 'package:shorebird_cli/src/validators/validators.dart';
@@ -97,6 +98,7 @@ void main() {
     late CodeSigner codeSigner;
     late Directory appDirectory;
     late Directory builtDirectory;
+    late ShorebirdFlutter shorebirdFlutter;
     late ShorebirdLogger logger;
     late PatchDiffChecker patchDiffChecker;
     late Progress progress;
@@ -112,6 +114,7 @@ void main() {
           codeSignerRef.overrideWith(() => codeSigner),
           loggerRef.overrideWith(() => logger),
           patchDiffCheckerRef.overrideWith(() => patchDiffChecker),
+          shorebirdFlutterRef.overrideWith(() => shorebirdFlutter),
           shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
         },
       );
@@ -135,6 +138,10 @@ void main() {
       );
       logger = MockShorebirdLogger();
       patchDiffChecker = MockPatchDiffChecker();
+      shorebirdFlutter = MockShorebirdFlutter();
+      when(
+        () => shorebirdFlutter.patchPublicKeyEncoding(),
+      ).thenAnswer((_) async => PatchPublicKeyEncoding.pkcs1);
       progress = MockProgress();
       shorebirdValidator = MockShorebirdValidator();
       validator = MockValidator();
@@ -292,14 +299,20 @@ void main() {
             () => argResults[CommonArguments.publicKeyArg.name],
           ).thenReturn(publicKeyFile.path);
           when(
-            () => codeSigner.base64PublicKeyFromPem(any()),
+            () => codeSigner.base64PublicKeyFromPem(
+              any(),
+              encoding: PatchPublicKeyEncoding.pkcs1,
+            ),
           ).thenReturn('encoded-public-key');
 
           await runWithOverrides(() => patcher.buildPatchArtifact());
 
           expect(patcher.builtWithPublicKey, equals('encoded-public-key'));
           verify(
-            () => codeSigner.base64PublicKeyFromPem('pem-from-file'),
+            () => codeSigner.base64PublicKeyFromPem(
+              'pem-from-file',
+              encoding: PatchPublicKeyEncoding.pkcs1,
+            ),
           ).called(1);
         });
 
@@ -316,7 +329,10 @@ void main() {
               () => codeSigner.runPublicKeyCmd('print-key'),
             ).thenAnswer((_) async => 'pem-from-cmd');
             when(
-              () => codeSigner.base64PublicKeyFromPem('pem-from-cmd'),
+              () => codeSigner.base64PublicKeyFromPem(
+                'pem-from-cmd',
+                encoding: PatchPublicKeyEncoding.pkcs1,
+              ),
             ).thenReturn('encoded-from-cmd');
 
             await runWithOverrides(() => patcher.buildPatchArtifact());

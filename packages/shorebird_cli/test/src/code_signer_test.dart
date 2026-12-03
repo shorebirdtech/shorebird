@@ -1,4 +1,4 @@
-// cspell:words pubin dgst outform
+// cspell:words pubin dgst outform pubout
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -144,8 +144,14 @@ void main() {
 
           expect(canonical, startsWith('-----BEGIN PUBLIC KEY-----'));
           expect(
-            codeSigner.base64PublicKeyFromPem(canonical),
-            codeSigner.base64PublicKeyFromPem(publicKey),
+            codeSigner.base64PublicKeyFromPem(
+              canonical,
+              encoding: PatchPublicKeyEncoding.pkcs1,
+            ),
+            codeSigner.base64PublicKeyFromPem(
+              publicKey,
+              encoding: PatchPublicKeyEncoding.pkcs1,
+            ),
           );
           // Wrapping and line endings do not change it.
           expect(
@@ -270,11 +276,98 @@ void main() {
       });
 
       group('base64PublicKeyFromPem', () {
-        test('output matches base64PublicKey from file', () {
-          final publicKeyPem = publicKeyFile.readAsStringSync();
+        group('with pkcs1', () {
+          test('output matches base64PublicKey from file', () {
+            final publicKeyPem = publicKeyFile.readAsStringSync();
+            expect(
+              codeSigner.base64PublicKeyFromPem(
+                publicKeyPem,
+                encoding: PatchPublicKeyEncoding.pkcs1,
+              ),
+              equals(codeSigner.base64PublicKey(publicKeyFile)),
+            );
+          });
+        });
+
+        group('with spki', () {
+          test('output matches equivalent openssl command', () async {
+            final tempDir = Directory.systemTemp.createTempSync();
+            final expectedDerFile = File(p.join(tempDir.path, 'public.der'));
+            await Process.run('openssl', [
+              'rsa',
+              '-pubin',
+              '-in',
+              publicKeyFile.path,
+              '-pubout',
+              '-outform',
+              'DER',
+              '-out',
+              expectedDerFile.path,
+            ]);
+            expect(
+              codeSigner.base64PublicKeyFromPem(
+                publicKeyFile.readAsStringSync(),
+                encoding: PatchPublicKeyEncoding.spki,
+              ),
+              equals(base64Encode(expectedDerFile.readAsBytesSync())),
+            );
+          });
+
+          test('refuses a private key', () {
+            expect(
+              () => codeSigner.base64PublicKeyFromPem(
+                privateKeyFile.readAsStringSync(),
+                encoding: PatchPublicKeyEncoding.spki,
+              ),
+              throwsA(isA<InvalidPublicKeyException>()),
+            );
+          });
+        });
+      });
+
+      group('rsaPublicKeyFromBase64Der', () {
+        test('reads the same key from pkcs1 and spki', () {
+          final pem = publicKeyFile.readAsStringSync();
+          final fromPkcs1 = CodeSigner.rsaPublicKeyFromBase64Der(
+            codeSigner.base64PublicKeyFromPem(
+              pem,
+              encoding: PatchPublicKeyEncoding.pkcs1,
+            ),
+          );
+          final fromSpki = CodeSigner.rsaPublicKeyFromBase64Der(
+            codeSigner.base64PublicKeyFromPem(
+              pem,
+              encoding: PatchPublicKeyEncoding.spki,
+            ),
+          );
+          expect(fromPkcs1, isNotNull);
+          expect(fromSpki, equals(fromPkcs1));
+          expect(fromPkcs1!.exponent, equals(BigInt.from(65537)));
+        });
+
+        test('returns null for anything but an RSA public key', () {
+          expect(CodeSigner.rsaPublicKeyFromBase64Der('not base64!'), isNull);
           expect(
-            codeSigner.base64PublicKeyFromPem(publicKeyPem),
-            equals(codeSigner.base64PublicKey(publicKeyFile)),
+            CodeSigner.rsaPublicKeyFromBase64Der(base64Encode([1, 2, 3])),
+            isNull,
+          );
+          // An SPKI naming another algorithm (id-ecPublicKey) is not read as
+          // RSA.
+          final spki = base64Decode(
+            codeSigner.base64PublicKeyFromPem(
+              publicKeyFile.readAsStringSync(),
+              encoding: PatchPublicKeyEncoding.spki,
+            ),
+          );
+          final rsaOid = [0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01];
+          final ecOid = [0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x00, 0x00];
+          final at = _indexOf(spki, rsaOid);
+          expect(at, isNonNegative);
+          final otherAlgorithm = [...spki]
+            ..setRange(at, at + rsaOid.length, ecOid);
+          expect(
+            CodeSigner.rsaPublicKeyFromBase64Der(base64Encode(otherAlgorithm)),
+            isNull,
           );
         });
       });
@@ -557,4 +650,18 @@ MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA
       });
     });
   });
+}
+
+int _indexOf(List<int> haystack, List<int> needle) {
+  for (var i = 0; i + needle.length <= haystack.length; i++) {
+    var found = true;
+    for (var j = 0; j < needle.length; j++) {
+      if (haystack[i + j] != needle[j]) {
+        found = false;
+        break;
+      }
+    }
+    if (found) return i;
+  }
+  return -1;
 }

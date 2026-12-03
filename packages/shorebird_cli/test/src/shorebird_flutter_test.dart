@@ -10,7 +10,9 @@ import 'package:pub_semver/pub_semver.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/artifact_builder/shorebird_tracer.dart';
 import 'package:shorebird_cli/src/cache_pruning.dart';
+import 'package:shorebird_cli/src/code_signer.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
+import 'package:shorebird_cli/src/flutter_version_constraints.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
@@ -790,6 +792,45 @@ Tools • Dart 3.0.6 • DevTools 2.23.1''';
           expect(result, isFalse);
         },
       );
+    });
+
+    group('patchPublicKeyEncoding', () {
+      void stubReleaseBranch(String branch) => when(
+        () => git.forEachRef(
+          directory: any(named: 'directory'),
+          contains: any(named: 'contains'),
+          format: any(named: 'format'),
+          pattern: any(named: 'pattern'),
+        ),
+      ).thenAnswer((_) async => branch);
+
+      test('is spki when Flutter meets the SPKI constraint', () async {
+        final floor = spkiPatchPublicKeyConstraint.minVersion;
+        stubReleaseBranch('origin/flutter_release/$floor');
+        expect(
+          await runWithOverrides(shorebirdFlutter.patchPublicKeyEncoding),
+          equals(PatchPublicKeyEncoding.spki),
+        );
+      });
+
+      test('is pkcs1 when Flutter is older', () async {
+        final floor = spkiPatchPublicKeyConstraint.minVersion;
+        stubReleaseBranch(
+          'origin/flutter_release/${floor.major}.${floor.minor - 1}.0',
+        );
+        expect(
+          await runWithOverrides(shorebirdFlutter.patchPublicKeyEncoding),
+          equals(PatchPublicKeyEncoding.pkcs1),
+        );
+      });
+
+      test('is pkcs1 when the version cannot be resolved', () async {
+        stubReleaseBranch('');
+        expect(
+          await runWithOverrides(shorebirdFlutter.patchPublicKeyEncoding),
+          equals(PatchPublicKeyEncoding.pkcs1),
+        );
+      });
     });
 
     group('fetchRemoteRefs', () {

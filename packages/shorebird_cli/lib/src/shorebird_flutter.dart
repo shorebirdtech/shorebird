@@ -9,6 +9,7 @@ import 'package:pub_semver/pub_semver.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/artifact_builder/shorebird_tracer.dart';
 import 'package:shorebird_cli/src/cache_pruning.dart';
+import 'package:shorebird_cli/src/code_signer.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/extensions/version.dart';
 import 'package:shorebird_cli/src/flutter_version_constraints.dart';
@@ -938,6 +939,23 @@ class ShorebirdFlutter {
       version: version ?? libappStrippedByAgpConstraint.minVersion,
       revision: flutterRevision,
     );
+  }
+
+  /// How a build on the Flutter in scope embeds its patch public key: as SPKI
+  /// when that Flutter meets [spkiPatchPublicKeyConstraint], else as PKCS#1.
+  ///
+  /// A patch builds with its release's Flutter in scope, so a release and
+  /// its patches embed the key the same way. A revision whose version is
+  /// unknown (a pinned dev revision) gets PKCS#1, which every engine reads.
+  Future<PatchPublicKeyEncoding> patchPublicKeyEncoding() async {
+    final revision = shorebirdEnv.flutterRevision;
+    final version = await resolveFlutterVersion(revision);
+    return spkiPatchPublicKeyConstraint.isSatisfiedBy(
+          version: version ?? Version.none,
+          revision: revision,
+        )
+        ? PatchPublicKeyEncoding.spki
+        : PatchPublicKeyEncoding.pkcs1;
   }
 
   /// Fetches the latest remote refs for the Flutter clone so that

@@ -7,6 +7,7 @@ import 'package:collection/collection.dart';
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 import 'package:shorebird_cli/src/archive_analysis/archive_analysis.dart';
+import 'package:shorebird_cli/src/code_signer.dart';
 import 'package:yaml/yaml.dart';
 
 /// {@template archive_differ}
@@ -94,6 +95,11 @@ abstract class ArchiveDiffer {
   /// other didn't), so it is not a change worth warning about. The YAML is
   /// compared parsed, so quoting, line endings and a trailing newline don't
   /// count as changes either.
+  ///
+  /// `patch_public_key` is compared as the RSA key it holds, not as its
+  /// bytes: a CLI embeds it as PKCS#1 or SPKI depending on the CLI and
+  /// Flutter versions (see [PatchPublicKeyEncoding]), and the same key in
+  /// either encoding is not a change. A different key still is.
   @visibleForTesting
   static String shorebirdYamlHash(List<int> content) {
     Object? parsed;
@@ -105,9 +111,23 @@ abstract class ArchiveDiffer {
     if (parsed is! Map) return getCrc32(content).toString();
     final canonical = jsonEncode({
       for (final key in parsed.keys.map((k) => '$k').toList()..sort())
-        if (key != 'release_version') key: parsed[key],
+        if (key != 'release_version')
+          key: key == 'patch_public_key'
+              ? _canonicalPatchPublicKey(parsed[key])
+              : parsed[key],
     });
     return getCrc32(utf8.encode(canonical)).toString();
+  }
+
+  /// The RSA key in a generated (bundled) shorebird.yaml's [value] for
+  /// `patch_public_key`, the same for either [PatchPublicKeyEncoding], or
+  /// [value] itself when it holds no RSA key.
+  static Object? _canonicalPatchPublicKey(Object? value) {
+    if (value is! String) return value;
+    final key = CodeSigner.rsaPublicKeyFromBase64Der(value);
+    if (key == null) return value;
+    return 'rsa:${key.modulus.toRadixString(16)}:'
+        '${key.exponent.toRadixString(16)}';
   }
 
   /// Whether [path] is the generated (bundled) shorebird.yaml, which sits
