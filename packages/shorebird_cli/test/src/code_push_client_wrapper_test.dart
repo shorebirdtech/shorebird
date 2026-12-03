@@ -220,6 +220,7 @@ void main() {
 
     setUpAll(() {
       registerFallbackValue(ReleasePlatform.android);
+      registerFallbackValue(ReleaseProductionSetting.automatic);
       registerFallbackValue(
         const SetPatchRolloutPercentageRequest(rolloutPercentage: 100),
       );
@@ -1912,6 +1913,119 @@ void main() {
 
           verify(
             () => logger.progress('Deleting ios release artifacts'),
+          ).called(1);
+          verify(() => progress.complete()).called(1);
+        });
+      });
+
+      group('getReleaseProduction', () {
+        const releaseId = 42;
+
+        test('exits with code 70 when fetching fails', () async {
+          final error = CodePushForbiddenException(message: 'Forbidden');
+          when(
+            () => codePushClient.getReleaseProduction(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+            ),
+          ).thenThrow(error);
+
+          await expectLater(
+            () async => runWithOverrides(
+              () => codePushClientWrapper.getReleaseProduction(
+                appId: appId,
+                releaseId: releaseId,
+              ),
+            ),
+            exitsWithCode(ExitCode.software),
+          );
+          verify(() => progress.fail('$error')).called(1);
+        });
+
+        test('returns the production answer', () async {
+          const production = ReleaseProduction(
+            ios: ReleasePlatformProduction(setting: 'automatic'),
+          );
+          when(
+            () => codePushClient.getReleaseProduction(
+              appId: appId,
+              releaseId: releaseId,
+            ),
+          ).thenAnswer((_) async => production);
+
+          await expectLater(
+            runWithOverrides(
+              () => codePushClientWrapper.getReleaseProduction(
+                appId: appId,
+                releaseId: releaseId,
+              ),
+            ),
+            completion(equals(production)),
+          );
+          verify(
+            () => logger.progress('Fetching release production'),
+          ).called(1);
+          verify(() => progress.complete()).called(1);
+        });
+      });
+
+      group('setReleasePlatformProduction', () {
+        const releaseId = 42;
+
+        test('exits with code 70 when setting fails', () async {
+          final error = CodePushForbiddenException(message: 'Forbidden');
+          when(
+            () => codePushClient.setReleasePlatformProduction(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              platform: any(named: 'platform'),
+              setting: any(named: 'setting'),
+            ),
+          ).thenThrow(error);
+
+          await expectLater(
+            () async => runWithOverrides(
+              () => codePushClientWrapper.setReleasePlatformProduction(
+                appId: appId,
+                releaseId: releaseId,
+                platform: ReleasePlatform.ios,
+                setting: ReleaseProductionSetting.production,
+              ),
+            ),
+            exitsWithCode(ExitCode.software),
+          );
+          verify(() => progress.fail('$error')).called(1);
+        });
+
+        test('returns the platform answer', () async {
+          const answer = ReleasePlatformProduction(
+            setting: 'production',
+            source: 'user',
+          );
+          when(
+            () => codePushClient.setReleasePlatformProduction(
+              appId: appId,
+              releaseId: releaseId,
+              platform: ReleasePlatform.ios,
+              setting: ReleaseProductionSetting.production,
+            ),
+          ).thenAnswer((_) async => answer);
+
+          await expectLater(
+            runWithOverrides(
+              () => codePushClientWrapper.setReleasePlatformProduction(
+                appId: appId,
+                releaseId: releaseId,
+                platform: ReleasePlatform.ios,
+                setting: ReleaseProductionSetting.production,
+              ),
+            ),
+            completion(equals(answer)),
+          );
+          verify(
+            () => logger.progress(
+              'Setting the ios production setting to production',
+            ),
           ).called(1);
           verify(() => progress.complete()).called(1);
         });
