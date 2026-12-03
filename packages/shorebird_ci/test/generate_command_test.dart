@@ -178,6 +178,9 @@ void main() {
       );
       expect(yaml, contains('persist-credentials: false'));
       expect(yaml, isNot(contains('cspell-action')));
+      // The job checks .github/ with --dot, and the generated workflows'
+      // own words (esac, mktemp, zizmor) are in no dictionary.
+      expect(yaml, contains('\n# cspell:disable\n'));
     });
 
     test('returns 1 when no packages discovered', () async {
@@ -485,6 +488,19 @@ void main() {
         File(p.join(workflows, '_shorebird_ci_flutter.yaml')).existsSync(),
         isTrue,
       );
+      // The reusables hold the shell words (esac, mktemp) cspell's --dot
+      // run would otherwise flag.
+      for (final name in [
+        'shorebird_ci.yaml',
+        '_shorebird_ci_dart.yaml',
+        '_shorebird_ci_flutter.yaml',
+      ]) {
+        expect(
+          File(p.join(workflows, name)).readAsLinesSync()[1],
+          '# cspell:disable',
+          reason: name,
+        );
+      }
     });
 
     test(
@@ -652,6 +668,9 @@ void main() {
       );
       expect(yaml, contains('persist-credentials: false'));
       expect(yaml, isNot(contains('cspell-action')));
+      // The job checks .github/ with --dot, and the generated workflows'
+      // own words (esac, mktemp, zizmor) are in no dictionary.
+      expect(yaml, contains('\n# cspell:disable\n'));
     });
 
     test(
