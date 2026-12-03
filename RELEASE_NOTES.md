@@ -4,6 +4,41 @@
 cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkishan appbundle proto tlsv kingdomseed Peetee Aditya serde bipatch GLES lipo impellerc cmdline symbolicate VoiceOver OverlayPortal Reorderable XCUITest rustls webpki xcconfig boringssl NSURLSession HttpURLConnection DWARF dSYM notarization ContextMenuButtonKind monorepos symlinked GHSA
  -->
 
+## 1.6.153 (December 4, 2026)
+
+- ❓ Fix(shorebird_cli): honor --verbose under --json
+- ❓ Ci: add OpenSSF Scorecard workflow
+- ❓ Feat(shorebird_code_push_protocol): add overage settings and the billing
+  portal
+- ❓ Ci: add zizmor and fix its findings
+- ❓ Feat(shorebird_cli): add shorebird account billing show, update and portal
+- ❓ Test(e2e): Linux rollback e2e checks a truncated patch falls back and a
+  bundled asset loads
+- ❓ Chore: prepare for release 1.6.152
+- ❓ Feat(macho): align __const and __DATA,__data bytes by content
+- ❓ Feat(shorebird_cli): upload SBSY v1 symbols on default builds
+- ❓ Feat(shorebird_cli): link macOS arm64 patches for interpreter releases
+- ❓ Feat(shorebird_cli): Apple Silicon-only macOS apps on Flutter 3.50.2+ may
+  omit allow-unsigned-executable-memory
+- ❓ Feat(shorebird_ci): install Flutter in generated jobs with setup-shorebird
+- ❓ Fix(shorebird_ci): keep the cspell job off shorebird_ci's own generated
+  workflows
+- ❓ Chore(shorebird_ci): prepare for release 0.3.5
+- ❓ Chore: bump shorebird_ci to 0.3.5 and regenerate CI workflows
+- ❓ Feat(signing): warn when a patch-signing key is under 3072 bits
+- ❓ Fix(cli): never upload the bundled shorebird.yaml as a patch asset
+- ❓ Feat(cli): verify per-engine tools against checksums pinned in Flutter
+- ❓ Feat(shorebird_cli): allow crash_reporting in shorebird.yaml
+- ❓ Feat(shorebird_ci): drop retry_test and audit .github/actions
+- ❓ Feat(macho): add MachOChainedFixup model and builder encoding
+- ❓ Feat(macho): parse LC_DYLD_CHAINED_FIXUPS into MachOSlice
+- ❓ Feat(macho): compare chained-fixup pointer slots by resolved target
+- ❓ Feat(shorebird_cli): add releases production command
+- ❓ Docs(shorebird_code_push_protocol): drop the 'unstable until patch linking
+  ships' caveats
+
+Flutter 3.50.1 and Dart 3.14.0 are unchanged from 1.6.152.
+
 ## 1.6.152 (December 1, 2026)
 
 - ✨ iOS and macOS patches that remove a call, branch, class or tear-off keep
