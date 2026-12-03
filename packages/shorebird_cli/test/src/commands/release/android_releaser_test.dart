@@ -109,6 +109,9 @@ void main() {
       shorebirdProcess = MockShorebirdProcess();
       shorebirdEnv = MockShorebirdEnv();
       shorebirdFlutter = MockShorebirdFlutter();
+      when(
+        () => shorebirdFlutter.patchPublicKeyEncoding(),
+      ).thenAnswer((_) async => PatchPublicKeyEncoding.pkcs1);
       shorebirdValidator = MockShorebirdValidator();
       shorebirdAndroidArtifacts = MockShorebirdAndroidArtifacts();
 
@@ -554,7 +557,10 @@ void main() {
           ).thenAnswer((_) async => File(''));
 
           when(
-            () => codeSigner.base64PublicKeyFromPem(any()),
+            () => codeSigner.base64PublicKeyFromPem(
+              any(),
+              encoding: PatchPublicKeyEncoding.pkcs1,
+            ),
           ).thenReturn(base64PublicKey);
         });
 

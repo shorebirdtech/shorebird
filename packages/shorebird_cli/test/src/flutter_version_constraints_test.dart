@@ -85,6 +85,43 @@ void main() {
       );
     });
 
+    group('spkiPatchPublicKeyConstraint', () {
+      test('is satisfied from its minimum version on', () {
+        final floor = spkiPatchPublicKeyConstraint.minVersion;
+        expect(
+          spkiPatchPublicKeyConstraint.isSatisfiedBy(
+            version: floor,
+            revision: revision,
+          ),
+          isTrue,
+        );
+        expect(
+          spkiPatchPublicKeyConstraint.isSatisfiedBy(
+            version: floor.nextMinor,
+            revision: revision,
+          ),
+          isTrue,
+        );
+      });
+
+      test('is not satisfied below its minimum version', () {
+        expect(
+          spkiPatchPublicKeyConstraint.isSatisfiedBy(
+            version: Version(3, 24, 0),
+            revision: revision,
+          ),
+          isFalse,
+        );
+        expect(
+          spkiPatchPublicKeyConstraint.isSatisfiedBy(
+            version: Version.none,
+            revision: revision,
+          ),
+          isFalse,
+        );
+      });
+    });
+
     test('an allowed revision below the floor still satisfies', () {
       expect(
         updaterPatchErrorFixConstraint.isSatisfiedBy(

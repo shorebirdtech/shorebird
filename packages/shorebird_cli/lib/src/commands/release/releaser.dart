@@ -264,10 +264,13 @@ abstract class Releaser {
     required FileSystemEntity releaseArtifactRoot,
   });
 
-  /// Gets the base64-encoded public key from either file or command.
+  /// Gets the public key from either file or command, base64-encoded in
+  /// [encoding].
   ///
   /// Returns null if no public key is configured.
-  Future<String?> getEncodedPublicKey() => argResults.getEncodedPublicKey();
+  Future<String?> getEncodedPublicKey({
+    required PatchPublicKeyEncoding encoding,
+  }) => argResults.getEncodedPublicKey(encoding: encoding);
 
   /// How this platform's build is signed for patch signing. Set by
   /// [resolvePatchSigningKey]; null until the build runs.
@@ -282,8 +285,12 @@ abstract class Releaser {
   /// managed key the server returns for the app, and Shorebird signs every
   /// patch; a failed fetch fails the release, so it never silently goes
   /// unsigned. With --no-patch-signing the build embeds no key.
+  ///
+  /// The key is encoded as the Flutter in scope reads it (see
+  /// [ShorebirdFlutter.patchPublicKeyEncoding]).
   Future<String?> resolvePatchSigningKey() async {
-    final customerKey = await getEncodedPublicKey();
+    final encoding = await shorebirdFlutter.patchPublicKeyEncoding();
+    final customerKey = await getEncodedPublicKey(encoding: encoding);
     if (customerKey != null) {
       await argResults.warnIfPublicKeyBelowRecommended();
       signing = const ArtifactSigningRequest(
@@ -315,7 +322,21 @@ abstract class Releaser {
       mode: ReleaseSigningMode.managed,
       keyId: signingKey.id,
     );
-    return codeSigner.base64PublicKeyFromPem(signingKey.publicKeyPem);
+    try {
+      return codeSigner.base64PublicKeyFromPem(
+        signingKey.publicKeyPem,
+        encoding: encoding,
+      );
+    } on InvalidPublicKeyException catch (e) {
+      throw CommandError(
+        message: 'The Shorebird-managed patch signing key ${e.message}',
+        hint:
+            'Contact Shorebird support. To release without a key (patches '
+            'will be unsigned), pass '
+            '--no-${CommonArguments.patchSigningArg.name}.',
+        exitCode: ExitCode.software,
+      );
+    }
   }
 
   /// Whether the user is building with obfuscation. Checks for `--obfuscate`

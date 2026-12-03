@@ -139,6 +139,9 @@ void main() {
       shorebirdProcess = MockShorebirdProcess();
       shorebirdEnv = MockShorebirdEnv();
       shorebirdFlutter = MockShorebirdFlutter();
+      when(
+        () => shorebirdFlutter.patchPublicKeyEncoding(),
+      ).thenAnswer((_) async => PatchPublicKeyEncoding.pkcs1);
       shorebirdValidator = MockShorebirdValidator();
       shorebirdAndroidArtifacts = MockShorebirdAndroidArtifacts();
 
@@ -702,7 +705,10 @@ void main() {
         group('when the key pair is provided', () {
           setUp(() {
             when(
-              () => codeSigner.base64PublicKeyFromPem(any()),
+              () => codeSigner.base64PublicKeyFromPem(
+                any(),
+                encoding: PatchPublicKeyEncoding.pkcs1,
+              ),
             ).thenReturn('public_key_encoded');
           });
 
@@ -747,7 +753,10 @@ void main() {
               await runWithOverrides(patcher.buildPatchArtifact);
 
               verify(
-                () => codeSigner.base64PublicKeyFromPem('pem-from-cmd'),
+                () => codeSigner.base64PublicKeyFromPem(
+                  'pem-from-cmd',
+                  encoding: PatchPublicKeyEncoding.pkcs1,
+                ),
               ).called(1);
 
               verify(

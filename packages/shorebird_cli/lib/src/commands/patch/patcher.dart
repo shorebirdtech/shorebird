@@ -25,6 +25,7 @@ import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/rollout_schedule.dart';
 import 'package:shorebird_cli/src/shorebird_documentation.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
+import 'package:shorebird_cli/src/shorebird_flutter.dart';
 import 'package:shorebird_cli/src/split_debug_info.dart';
 import 'package:shorebird_cli/src/symbols/sbsymbols.dart';
 import 'package:shorebird_cli/src/symbols/symbol_extractor.dart';
@@ -348,14 +349,25 @@ More info: ${linkPercentageUrl.toLink()}.
   /// A patch builds against the key its release embeds, so its build matches
   /// the release's. For a managed release that is the release's managed key;
   /// otherwise the key from --public-key-path or --public-key-cmd, the same
-  /// way releases do.
+  /// way releases do. It is encoded as the Flutter in scope, the release's,
+  /// reads it (see [ShorebirdFlutter.patchPublicKeyEncoding]).
   ///
   /// Returns null if no public key is configured.
   Future<String?> getEncodedPublicKey() async {
+    final encoding = await shorebirdFlutter.patchPublicKeyEncoding();
     if (releaseManagedPublicKeyPem case final pem?) {
-      return codeSigner.base64PublicKeyFromPem(pem);
+      try {
+        return codeSigner.base64PublicKeyFromPem(pem, encoding: encoding);
+      } on InvalidPublicKeyException catch (e) {
+        throw CommandError(
+          message:
+              "The release's Shorebird-managed patch signing key ${e.message}",
+          hint: 'Contact Shorebird support.',
+          exitCode: ExitCode.software,
+        );
+      }
     }
-    return argResults.getEncodedPublicKey();
+    return argResults.getEncodedPublicKey(encoding: encoding);
   }
 
   /// Returns the public key PEM from the configured source, or null.

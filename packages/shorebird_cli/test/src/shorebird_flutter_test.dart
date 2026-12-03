@@ -10,7 +10,10 @@ import 'package:pub_semver/pub_semver.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/artifact_builder/shorebird_tracer.dart';
 import 'package:shorebird_cli/src/cache_pruning.dart';
+import 'package:shorebird_cli/src/code_signer.dart';
+import 'package:shorebird_cli/src/engine_config.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
+import 'package:shorebird_cli/src/flutter_version_constraints.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
@@ -790,6 +793,84 @@ Tools • Dart 3.0.6 • DevTools 2.23.1''';
           expect(result, isFalse);
         },
       );
+    });
+
+    group('patchPublicKeyEncoding', () {
+      // The release branches whose head is the revision in scope.
+      void stubReleaseHeads(String branches) => when(
+        () => git.forEachRef(
+          directory: any(named: 'directory'),
+          pointsAt: flutterRevision,
+          format: any(named: 'format'),
+          pattern: any(named: 'pattern'),
+        ),
+      ).thenAnswer((_) async => branches);
+
+      Future<PatchPublicKeyEncoding> encoding({
+        EngineConfig engine = const EngineConfig.empty(),
+      }) => runScoped(
+        () => runWithOverrides(shorebirdFlutter.patchPublicKeyEncoding),
+        values: {engineConfigRef.overrideWith(() => engine)},
+      );
+
+      test('is spki on the head of a release that reads SPKI', () async {
+        stubReleaseHeads(
+          'origin/flutter_release/${spkiPatchPublicKeyConstraint.minVersion}',
+        );
+        expect(await encoding(), equals(PatchPublicKeyEncoding.spki));
+      });
+
+      test('is pkcs1 on the head of an older release', () async {
+        stubReleaseHeads('origin/flutter_release/3.24.0');
+        expect(await encoding(), equals(PatchPublicKeyEncoding.pkcs1));
+      });
+
+      test('is pkcs1 on a revision that is no release head', () async {
+        // A development revision from before the change can still be
+        // contained in a release branch that reads SPKI.
+        when(
+          () => git.forEachRef(
+            directory: any(named: 'directory'),
+            contains: flutterRevision,
+            format: any(named: 'format'),
+            pattern: any(named: 'pattern'),
+          ),
+        ).thenAnswer(
+          (_) async =>
+              'origin/flutter_release/'
+              '${spkiPatchPublicKeyConstraint.minVersion}',
+        );
+        stubReleaseHeads('');
+        expect(await encoding(), equals(PatchPublicKeyEncoding.pkcs1));
+      });
+
+      test('is pkcs1 with a local engine', () async {
+        stubReleaseHeads(
+          'origin/flutter_release/${spkiPatchPublicKeyConstraint.minVersion}',
+        );
+        expect(
+          await encoding(
+            engine: const EngineConfig(
+              localEngineSrcPath: 'engine/src',
+              localEngine: 'android_release_arm64',
+              localEngineHost: 'host_release',
+            ),
+          ),
+          equals(PatchPublicKeyEncoding.pkcs1),
+        );
+      });
+
+      test('is pkcs1 when the release branches cannot be read', () async {
+        when(
+          () => git.forEachRef(
+            directory: any(named: 'directory'),
+            pointsAt: flutterRevision,
+            format: any(named: 'format'),
+            pattern: any(named: 'pattern'),
+          ),
+        ).thenThrow(const ProcessException('git', []));
+        expect(await encoding(), equals(PatchPublicKeyEncoding.pkcs1));
+      });
     });
 
     group('fetchRemoteRefs', () {

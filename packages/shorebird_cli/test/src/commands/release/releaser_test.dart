@@ -10,6 +10,7 @@ import 'package:shorebird_cli/src/artifact_manager.dart';
 import 'package:shorebird_cli/src/build_flags.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/code_signer.dart';
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/commands/release/releaser.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/config/config.dart';
@@ -142,6 +143,9 @@ void main() {
       projectRoot = Directory.systemTemp.createTempSync();
       shorebirdEnv = MockShorebirdEnv();
       shorebirdFlutter = MockShorebirdFlutter();
+      when(
+        () => shorebirdFlutter.patchPublicKeyEncoding(),
+      ).thenAnswer((_) async => PatchPublicKeyEncoding.pkcs1);
       logger = MockShorebirdLogger();
       symbolExtractor = MockSymbolExtractor();
 
@@ -159,7 +163,10 @@ void main() {
         () => codePushClientWrapper.getSigningKey(appId: any(named: 'appId')),
       ).thenAnswer((_) async => signingKey);
       when(
-        () => codeSigner.base64PublicKeyFromPem(managedPem),
+        () => codeSigner.base64PublicKeyFromPem(
+          managedPem,
+          encoding: PatchPublicKeyEncoding.pkcs1,
+        ),
       ).thenReturn(managedKeyBase64);
 
       when(
@@ -449,6 +456,51 @@ void main() {
         ).called(1);
       });
 
+      test('embeds the managed key as SPKI when Flutter reads SPKI', () async {
+        when(
+          () => argResults[CommonArguments.patchSigningArg.name],
+        ).thenReturn(true);
+        when(
+          () => shorebirdFlutter.patchPublicKeyEncoding(),
+        ).thenAnswer((_) async => PatchPublicKeyEncoding.spki);
+        when(
+          () => codeSigner.base64PublicKeyFromPem(
+            managedPem,
+            encoding: PatchPublicKeyEncoding.spki,
+          ),
+        ).thenReturn('spki-managed-key');
+
+        final key = await runWithOverrides(releaser.resolvePatchSigningKey);
+
+        expect(key, equals('spki-managed-key'));
+      });
+
+      test('exits with an error when the managed key is invalid', () async {
+        when(
+          () => argResults[CommonArguments.patchSigningArg.name],
+        ).thenReturn(true);
+        when(
+          () => codeSigner.base64PublicKeyFromPem(
+            managedPem,
+            encoding: PatchPublicKeyEncoding.pkcs1,
+          ),
+        ).thenThrow(
+          const InvalidPublicKeyException('is not a valid public key.'),
+        );
+
+        await expectLater(
+          runWithOverrides(releaser.resolvePatchSigningKey),
+          throwsA(
+            isA<CommandError>().having(
+              (e) => e.message,
+              'message',
+              'The Shorebird-managed patch signing key is not a valid '
+                  'public key.',
+            ),
+          ),
+        );
+      });
+
       test('says how to release without a key when the fetch fails', () async {
         when(
           () => argResults[CommonArguments.patchSigningArg.name],
@@ -498,7 +550,10 @@ void main() {
           () => codeSigner.canonicalPublicKeyPem('customer-pem'),
         ).thenReturn('customer-pem');
         when(
-          () => codeSigner.base64PublicKeyFromPem('customer-pem'),
+          () => codeSigner.base64PublicKeyFromPem(
+            'customer-pem',
+            encoding: PatchPublicKeyEncoding.pkcs1,
+          ),
         ).thenReturn('Y3VzdG9tZXI=');
 
         when(() => codeSigner.publicKeyBits('customer-pem')).thenReturn(2048);
@@ -518,6 +573,30 @@ void main() {
         verifyNever(
           () => codePushClientWrapper.getSigningKey(appId: any(named: 'appId')),
         );
+      });
+
+      test('embeds the customer key as SPKI when Flutter reads SPKI', () async {
+        final publicKeyFile = File(p.join(projectRoot.path, 'public.pem'))
+          ..writeAsStringSync('customer-pem');
+        when(
+          () => argResults[CommonArguments.publicKeyArg.name],
+        ).thenReturn(publicKeyFile.path);
+        when(
+          () => codeSigner.canonicalPublicKeyPem('customer-pem'),
+        ).thenReturn('customer-pem');
+        when(
+          () => shorebirdFlutter.patchPublicKeyEncoding(),
+        ).thenAnswer((_) async => PatchPublicKeyEncoding.spki);
+        when(
+          () => codeSigner.base64PublicKeyFromPem(
+            'customer-pem',
+            encoding: PatchPublicKeyEncoding.spki,
+          ),
+        ).thenReturn('spki-customer-key');
+
+        final key = await runWithOverrides(releaser.resolvePatchSigningKey);
+
+        expect(key, equals('spki-customer-key'));
       });
     });
 
