@@ -28,6 +28,10 @@ final _sha256sumLine = RegExp(r'^([0-9a-fA-F]{64}) [ *](.+)$');
 ///
 /// The path is [url] relative to [ShorebirdEnv.downloadUrl], so the lookup
 /// works for a custom `SHOREBIRD_DOWNLOAD_URL` too.
+///
+/// Throws a [FormatException] naming the file if a non-blank line isn't a
+/// `sha256sum` line: a damaged list stops the download rather than letting
+/// unchecked bytes through.
 PinnedChecksum? pinnedChecksumFor(String url) {
   final base = '${shorebirdEnv.downloadUrl}/';
   if (!url.startsWith(base)) return null;
@@ -35,9 +39,16 @@ PinnedChecksum? pinnedChecksumFor(String url) {
 
   final file = pinnedChecksumsFile(shorebirdEnv.flutterDirectory);
   if (!file.existsSync()) return null;
-  for (final line in file.readAsLinesSync()) {
+  for (final (index, line) in file.readAsLinesSync().indexed) {
+    if (line.trim().isEmpty) continue;
     final match = _sha256sumLine.firstMatch(line.trimRight());
-    if (match != null && match.group(2) == path) {
+    if (match == null) {
+      throw FormatException(
+        '''Line ${index + 1} of ${file.path} is not a sha256sum line''',
+        line,
+      );
+    }
+    if (match.group(2) == path) {
       // Group 1 always participates in a match.
       return (sha256: match.group(1)!.toLowerCase(), path: path, source: file);
     }

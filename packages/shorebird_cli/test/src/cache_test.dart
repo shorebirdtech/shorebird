@@ -1055,10 +1055,9 @@ void main() {
             expect(aotTools.readAsBytesSync(), equals(served));
           });
 
-          test('accepts upper-case hex and the binary marker', () async {
+          test('parses upper-case hex, binary markers, blank lines', () async {
             pinnedFile.writeAsStringSync(
-              'not a checksum line\n'
-              '${servedSha256.toUpperCase()} *$perEngine/aot-tools.dill\n',
+              '\n${servedSha256.toUpperCase()} *$perEngine/aot-tools.dill\n',
             );
 
             await expectLater(
@@ -1083,6 +1082,34 @@ void main() {
             verify(
               () => checksumChecker.checkFile(any(), servedSha256),
             ).called(1);
+          });
+
+          test('fails when a line is not a sha256sum line', () async {
+            pinnedFile.writeAsStringSync(
+              '$servedSha256  $perEngine/aot-tools.dill\n'
+              'web  $perEngine/patch-linux-x64.zip\n',
+            );
+
+            await expectLater(
+              runWithOverrides(() => cache.updateAll(Duration.zero)),
+              throwsA(
+                isA<FormatException>().having(
+                  (e) => e.message,
+                  'message',
+                  equals(
+                    'Line 2 of ${pinnedFile.path} is not a sha256sum line',
+                  ),
+                ),
+              ),
+            );
+
+            verifyNever(
+              () => artifactManager.extractZip(
+                zipFile: any(named: 'zipFile'),
+                outputDirectory: any(named: 'outputDirectory'),
+              ),
+            );
+            verify(() => progress.fail()).called(3);
           });
 
           test('fails without extracting when a download mismatches', () async {

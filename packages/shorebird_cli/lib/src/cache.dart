@@ -463,9 +463,9 @@ allowed to access $url.''');
 
     final extractProgress = logger.progress('Extracting $fileName...');
     final artifactDirectory = Directory(p.dirname(file.path));
-    final pinned = pinnedChecksumFor(url);
     Directory? downloadDirectory;
     try {
+      final pinned = pinnedChecksumFor(url);
       var stream = response.stream;
       if (pinned != null) {
         // Check the bytes as served (for the patch tool, the zip) before
