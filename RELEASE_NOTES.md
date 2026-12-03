@@ -6,36 +6,21 @@ cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkisha
 
 ## 1.6.153 (December 4, 2026)
 
-- ❓ Fix(shorebird_cli): honor --verbose under --json
-- ❓ Ci: add OpenSSF Scorecard workflow
-- ❓ Feat(shorebird_code_push_protocol): add overage settings and the billing
+- ✨ `shorebird account billing` shows your plan and overage settings, `shorebird
+  account billing update` changes patch overage, app overage and the monthly
+  spend cap, and `shorebird account billing portal` opens Stripe's billing
   portal
-- ❓ Ci: add zizmor and fix its findings
-- ❓ Feat(shorebird_cli): add shorebird account billing show, update and portal
-- ❓ Test(e2e): Linux rollback e2e checks a truncated patch falls back and a
-  bundled asset loads
-- ❓ Chore: prepare for release 1.6.152
-- ❓ Feat(macho): align __const and __DATA,__data bytes by content
-- ❓ Feat(shorebird_cli): upload SBSY v1 symbols on default builds
-- ❓ Feat(shorebird_cli): link macOS arm64 patches for interpreter releases
-- ❓ Feat(shorebird_cli): Apple Silicon-only macOS apps on Flutter 3.50.2+ may
-  omit allow-unsigned-executable-memory
-- ❓ Feat(shorebird_ci): install Flutter in generated jobs with setup-shorebird
-- ❓ Fix(shorebird_ci): keep the cspell job off shorebird_ci's own generated
-  workflows
-- ❓ Chore(shorebird_ci): prepare for release 0.3.5
-- ❓ Chore: bump shorebird_ci to 0.3.5 and regenerate CI workflows
-- ❓ Feat(signing): warn when a patch-signing key is under 3072 bits
-- ❓ Fix(cli): never upload the bundled shorebird.yaml as a patch asset
-- ❓ Feat(cli): verify per-engine tools against checksums pinned in Flutter
-- ❓ Feat(shorebird_cli): allow crash_reporting in shorebird.yaml
-- ❓ Feat(shorebird_ci): drop retry_test and audit .github/actions
-- ❓ Feat(macho): add MachOChainedFixup model and builder encoding
-- ❓ Feat(macho): parse LC_DYLD_CHAINED_FIXUPS into MachOSlice
-- ❓ Feat(macho): compare chained-fixup pointer slots by resolved target
-- ❓ Feat(shorebird_cli): add releases production command
-- ❓ Docs(shorebird_code_push_protocol): drop the 'unstable until patch linking
-  ships' caveats
+- ✨ `shorebird releases production` shows whether a release is production on
+  Android and iOS, and `--set` marks it production, not production or automatic
+- ✨ `shorebird release` and `shorebird patch` upload a symbol index for crash
+  symbolication without needing `--split-debug-info`
+- 🐛 `--verbose` works with `--json`, with verbose logs on stderr and only the
+  JSON on stdout
+- 🐛 `shorebird patch ios` and `shorebird patch macos` no longer flag native
+  changes when a rebuild moves or reorders constants and data pointers
+- 🔧 `shorebird release` warns when the patch-signing key is under 3072-bit RSA
+- 🔧 `shorebird usage` at the install limit points plan owners to `shorebird
+  account billing update` instead of the console
 
 Flutter 3.50.1 and Dart 3.14.0 are unchanged from 1.6.152.
 
