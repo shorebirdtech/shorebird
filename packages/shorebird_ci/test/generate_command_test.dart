@@ -488,6 +488,19 @@ void main() {
         File(p.join(workflows, '_shorebird_ci_flutter.yaml')).existsSync(),
         isTrue,
       );
+      // The reusables hold the shell words (esac, mktemp) cspell's --dot
+      // run would otherwise flag.
+      for (final name in [
+        'shorebird_ci.yaml',
+        '_shorebird_ci_dart.yaml',
+        '_shorebird_ci_flutter.yaml',
+      ]) {
+        expect(
+          File(p.join(workflows, name)).readAsLinesSync()[1],
+          '# cspell:disable',
+          reason: name,
+        );
+      }
     });
 
     test(
