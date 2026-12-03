@@ -119,6 +119,7 @@ words:
   - Oltman
   - oneline # git log --oneline
   - orri # Arm64 instruction, Or Register with Immediate
+  - ossf # Open Source Security Foundation (OpenSSF Scorecard)
   - parseable
   - patchability
   - pana
@@ -155,8 +156,10 @@ words:
   - rhysd # rhysd/actionlint, the workflow linter
   - rollforward # POST /.../patches/<id>/rollforward — un-rolls-back a patch
   - rollouts # percentage rollouts of a patch on its track
+  - sarif # Static Analysis Results Interchange Format
   - SBSY # magic of Shorebird's own symbol index format
   - sbsymbols # the SBSY v1 symbol index a release uploads
+  - securityscorecards # Domain of the OpenSSF Scorecard API
   - spawnee
   - Retryable
   - RSAPKCS
