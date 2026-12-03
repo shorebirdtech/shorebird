@@ -46,7 +46,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
-      - run: dart pub global activate shorebird_ci 0.3.4
+      - run: dart pub global activate shorebird_ci 0.3.5
       # Verify first so we fail fast if CI coverage is broken and
       # don't waste time computing affected packages.
       - name: Verify CI coverage
