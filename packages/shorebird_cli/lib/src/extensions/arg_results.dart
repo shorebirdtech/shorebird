@@ -104,7 +104,17 @@ extension CodeSign on ArgResults {
     } else {
       return null;
     }
-    return codeSigner.canonicalPublicKeyPem(pem);
+    final canonical = codeSigner.canonicalPublicKeyPem(pem);
+    final bits = codeSigner.publicKeyBits(canonical);
+    if (bits != null && bits < recommendedPublicKeyBits) {
+      logger.warn(
+        'Your patch-signing key is $bits-bit RSA. We recommend RSA keys of '
+        'at least $recommendedPublicKeyBits bits. Patches still sign and '
+        'install with this key. To change keys, make a new release with a '
+        'new key: https://docs.shorebird.dev/code-push/guides/patch-signing/',
+      );
+    }
+    return canonical;
   }
 
   /// Whether a release signs its patches (`--patch-signing`, on by default):

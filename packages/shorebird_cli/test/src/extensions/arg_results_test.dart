@@ -623,6 +623,54 @@ void main() {
         },
       );
 
+      group('key size', () {
+        late ShorebirdLogger logger;
+        late ArgResults result;
+
+        setUp(() {
+          logger = MockShorebirdLogger();
+          result = parser.parse([
+            '--${CommonArguments.publicKeyArg.name}=${publicKeyFile.path}',
+          ]);
+        });
+
+        Future<void> resolve() => runScoped(
+          result.resolvePublicKeyPem,
+          values: {
+            codeSignerRef.overrideWith(() => codeSigner),
+            loggerRef.overrideWith(() => logger),
+          },
+        );
+
+        test('warns about a key under 3072 bits', () async {
+          when(() => codeSigner.publicKeyBits(any())).thenReturn(2048);
+
+          await resolve();
+
+          verify(
+            () => logger.warn(
+              any(
+                that: allOf(
+                  contains('2048-bit RSA'),
+                  contains('at least 3072 bits'),
+                  contains(
+                    'https://docs.shorebird.dev/code-push/guides/patch-signing/',
+                  ),
+                ),
+              ),
+            ),
+          ).called(1);
+        });
+
+        test('says nothing about a 3072-bit key', () async {
+          when(() => codeSigner.publicKeyBits(any())).thenReturn(3072);
+
+          await resolve();
+
+          verifyNever(() => logger.warn(any()));
+        });
+      });
+
       group('when the public key is malformed', () {
         late ShorebirdLogger logger;
 
