@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/args.dart';
+import 'package:io/io.dart' show copyPathSync;
 import 'package:mason_logger/mason_logger.dart';
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
@@ -18,6 +19,8 @@ import 'package:shorebird_cli/src/extensions/directory.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
+import 'package:shorebird_cli/src/release_manifest.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
@@ -66,11 +69,11 @@ abstract class Releaser {
   /// one architecture per machine and adds the other to the same release.
   Future<bool> addsToActiveRelease(Release release) async => false;
 
-  /// What sets this run's release bundle (`--no-upload`) apart from another
-  /// of the same version and platform, added to its file name. Null on
-  /// platforms that build every architecture in one run; Windows names the
-  /// architecture, so an x64 and an arm64 bundle don't replace each other.
-  String? get bundleNameSuffix => null;
+  /// What sets this run's release manifest apart from another of the same
+  /// platform, added to its file name (see [ReleaseManifest.fileFor]). Null
+  /// on platforms that build every architecture in one run; Windows names
+  /// the architecture, so an x64 and an arm64 build each keep their own.
+  String? get manifestNameSuffix => null;
 
   /// The root directory of the current project.
   Directory get projectRoot => shorebirdEnv.getShorebirdProjectRoot()!;
@@ -240,39 +243,16 @@ abstract class Releaser {
     }
   }
 
-  /// Returns the artifacts to upload for the release that was built, writing
-  /// any file it has to create (e.g. a zip of a directory) into
-  /// [stagingDirectory].
+  /// Returns the artifacts of the release that was built: the files and
+  /// directories the build left, and any file Shorebird has to write for
+  /// them (e.g. each architecture's compiled Dart code, copied out of an
+  /// app bundle), written into [extrasDirectory].
   ///
-  /// The supplement artifact is prepared separately, by
-  /// [prepareSupplementArtifact].
-  Future<List<ReleaseArtifactUpload>> prepareReleaseArtifacts({
-    required Directory stagingDirectory,
+  /// The supplement artifact is described separately, by
+  /// [supplementArtifactSource].
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources({
+    required Directory extrasDirectory,
   });
-
-  /// Uploads the release artifacts to the CodePush server.
-  ///
-  /// The supplement artifact is uploaded separately, by
-  /// [uploadSupplementArtifact].
-  Future<void> uploadReleaseArtifacts({
-    required Release release,
-    required String appId,
-  }) async {
-    final stagingDirectory = Directory.systemTemp.createTempSync();
-    try {
-      final artifacts = await prepareReleaseArtifacts(
-        stagingDirectory: stagingDirectory,
-      );
-      await codePushClientWrapper.uploadReleaseArtifacts(
-        appId: appId,
-        releaseId: release.id,
-        artifacts: artifacts,
-        signing: signing,
-      );
-    } finally {
-      stagingDirectory.deleteTemporarySync();
-    }
-  }
 
   /// Creates a copy of [metadata] with releaser-specific fields updated.
   Future<UpdateReleaseMetadata> updatedReleaseMetadata(
@@ -490,7 +470,8 @@ abstract class Releaser {
 
   /// Temporary `--split-debug-info` directory created when
   /// [crashReportingEnabled] is true on a build that did not pass one.
-  /// Deleted once [uploadSymbolArtifacts] finishes or [runReleaseBuild] fails.
+  /// Deleted once the release is built (its indexes are copied out by
+  /// [copySymbolIndexes]) or [runReleaseBuild] fails.
   Directory? _tempSplitDebugInfoDirectory;
 
   /// Deletes the temporary `--split-debug-info` directory, if this run made
@@ -572,7 +553,7 @@ abstract class Releaser {
   Map<Arch, File> _symbolIndexes = const {};
 
   /// The SBSY v1 indexes [extractSymbolIndexes] wrote, by architecture: what
-  /// [uploadSymbolArtifacts] uploads.
+  /// [copySymbolIndexes] copies for the release manifest.
   Map<Arch, File> get symbolIndexes => _symbolIndexes;
 
   /// Platform subdirectory for the supplement directory (e.g. 'android',
@@ -637,20 +618,52 @@ abstract class Releaser {
     return supplementDir;
   }
 
-  /// Returns the supplement artifact (e.g. obfuscation map), zipped into
-  /// [stagingDirectory], or null if the build has no supplement.
-  Future<ReleaseArtifactUpload?> prepareSupplementArtifact({
-    required Directory stagingDirectory,
-  }) async {
+  /// Returns the supplement artifact (e.g. obfuscation map), copied into
+  /// `<extrasDirectory>/supplement`, so a later patch build can't change it
+  /// before it is published. Null if the build has no supplement.
+  ReleaseArtifactSource? supplementArtifactSource({
+    required Directory extrasDirectory,
+  }) {
     final supplementDir = assembleSupplementDirectory();
     if (supplementDir == null) return null;
-    return codePushClientWrapper.prepareSupplementReleaseArtifact(
-      platform: releaseType.releasePlatform,
-      supplementDirectoryPath: supplementDir.path,
+    final copy = Directory(p.join(extrasDirectory.path, 'supplement'));
+    if (copy.existsSync()) copy.deleteSync(recursive: true);
+    copyPathSync(supplementDir.path, copy.path);
+    return ReleaseArtifactSource(
+      path: copy.absolute.path,
+      packaging: ReleaseArtifactPackaging.zip,
+      zipName: supplementArtifactArch,
+      name: 'supplement',
       arch: supplementArtifactArch,
-      stagingDirectory: stagingDirectory,
+      platform: releaseType.releasePlatform,
+      // Supplements are auxiliary snapshot metadata used during patching and
+      // can't produce a working app on their own, so sideloading isn't
+      // applicable. They contain only Dart snapshot metadata (e.g. class
+      // tables, dispatch tables) and have no dependency on native pods, so
+      // no podfile lock hash is passed either.
+      canSideload: false,
     );
   }
+
+  /// Copies each symbol index [extractSymbolIndexes] wrote into
+  /// `<extrasDirectory>/symbols/`, and returns them, so they outlive the
+  /// temporary `--split-debug-info` directory and a later patch build.
+  Future<List<ReleaseManifestSymbols>> copySymbolIndexes({
+    required Directory extrasDirectory,
+  }) async => [
+    for (final MapEntry(key: arch, value: index) in _symbolIndexes.entries)
+      await () async {
+        final copy = File(
+          p.join(extrasDirectory.path, 'symbols', '${arch.arch}.sbsymbols'),
+        )..parent.createSync(recursive: true);
+        index.copySync(copy.path);
+        return (
+          arch: arch.arch,
+          path: copy.absolute.path,
+          sha256: await sha256OfFile(copy),
+        );
+      }(),
+  ];
 
   /// Extracts a SBSY v1 index from each architecture's debug info when
   /// [crashReportingEnabled] is true, so a crash report's program counter
@@ -676,64 +689,6 @@ abstract class Releaser {
       indexes[arch] = index;
     }
     _symbolIndexes = indexes;
-  }
-
-  /// Uploads the supplement artifact (e.g. obfuscation map) if one was
-  /// assembled. `shorebird release` calls this right after
-  /// [uploadReleaseArtifacts].
-  ///
-  /// Both uploads run while the release is a draft on this platform, and
-  /// `shorebird patch` refuses a release that is not active on its platform.
-  /// A run stopped between them leaves a release nothing can patch until it
-  /// is released again.
-  Future<void> uploadSupplementArtifact({
-    required String appId,
-    required int releaseId,
-  }) async {
-    final stagingDirectory = Directory.systemTemp.createTempSync();
-    try {
-      final supplement = await prepareSupplementArtifact(
-        stagingDirectory: stagingDirectory,
-      );
-      if (supplement == null) return;
-      await codePushClientWrapper.uploadReleaseArtifacts(
-        appId: appId,
-        releaseId: releaseId,
-        artifacts: [supplement],
-        signing: signing,
-        message: 'Uploading supplement artifacts',
-      );
-    } finally {
-      stagingDirectory.deleteTemporarySync();
-    }
-  }
-
-  /// Uploads each architecture's SBSY v1 symbol index when
-  /// [crashReportingEnabled] is true, which crash symbolication reads to name
-  /// a crash report's frames.
-  ///
-  /// Only the indexes [extractSymbolIndexes] wrote go up, so this runs after
-  /// [uploadSupplementArtifact], which is what assembles the supplement and
-  /// extracts them.
-  Future<void> uploadSymbolArtifacts({
-    required String appId,
-    required int releaseId,
-  }) async {
-    try {
-      if (!crashReportingEnabled) return;
-      for (final MapEntry(key: arch, value: index) in _symbolIndexes.entries) {
-        await codePushClientWrapper.createReleaseSymbols(
-          appId: appId,
-          releaseId: releaseId,
-          platform: releaseType.releasePlatform,
-          arch: arch.arch,
-          format: SymbolsFormat.sbsymbols,
-          symbols: index,
-        );
-      }
-    } finally {
-      deleteTempSplitDebugInfoDirectory();
-    }
   }
 
   /// Verifies the obfuscation map was generated after build.

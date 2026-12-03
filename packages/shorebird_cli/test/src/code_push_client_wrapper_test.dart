@@ -19,6 +19,7 @@ import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/rollout_schedule.dart';
 import 'package:shorebird_cli/src/server_notices.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
@@ -2796,7 +2797,7 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
         });
       });
 
-      group('prepareAndroidReleaseArtifacts', () {
+      group('androidReleaseArtifactSources', () {
         final aabPath = p.join('path', 'to', 'app.aab');
 
         String libappPath(Arch arch, {String? flavor}) => p.join(
@@ -2812,13 +2813,13 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
           'libapp.so',
         );
 
-        late Directory stagingDirectory;
+        late Directory extrasDirectory;
 
-        String stagedLibappPath(Arch arch) =>
-            p.join(stagingDirectory.path, arch.arch, 'libapp.so');
+        String copiedLibappPath(Arch arch) =>
+            p.join(extrasDirectory.path, arch.arch, 'libapp.so');
 
         setUp(() {
-          stagingDirectory = Directory.systemTemp.createTempSync();
+          extrasDirectory = Directory.systemTemp.createTempSync();
         });
 
         void setUpProjectRoot({String? flavor}) {
@@ -2830,16 +2831,16 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
           }
         }
 
-        Future<List<ReleaseArtifactUpload>> prepare({
+        Future<List<ReleaseArtifactSource>> prepare({
           String? aab,
           String? flavor,
         }) => runWithOverrides(
-          () => codePushClientWrapper.prepareAndroidReleaseArtifacts(
+          () => codePushClientWrapper.androidReleaseArtifactSources(
             platform: ReleasePlatform.android,
             projectRoot: projectRoot.path,
             aabPath: aab ?? p.join(projectRoot.path, aabPath),
             architectures: Arch.values,
-            stagingDirectory: stagingDirectory,
+            extrasDirectory: extrasDirectory,
             flavor: flavor,
           ),
         );
@@ -2854,7 +2855,8 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
           ).called(1);
         });
 
-        test('returns the libapp.so of each arch, copied into staging, and '
+        test('returns the libapp.so of each arch, copied into the extras '
+            'directory, and '
             'the aab', () async {
           setUpProjectRoot();
 
@@ -2862,7 +2864,7 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
 
           for (final arch in Arch.values) {
             expect(
-              File(stagedLibappPath(arch)).readAsStringSync(),
+              File(copiedLibappPath(arch)).readAsStringSync(),
               equals(arch.arch),
             );
           }
@@ -2870,15 +2872,18 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
             artifacts,
             equals([
               for (final arch in Arch.values)
-                ReleaseArtifactUpload(
-                  file: File(stagedLibappPath(arch)),
+                ReleaseArtifactSource(
+                  path: copiedLibappPath(arch),
                   name: arch.arch,
                   arch: arch.arch,
                   platform: ReleasePlatform.android,
                   canSideload: false,
+                  sha256: crypto.sha256
+                      .convert(utf8.encode(arch.arch))
+                      .toString(),
                 ),
-              ReleaseArtifactUpload(
-                file: File(p.join(projectRoot.path, aabPath)),
+              ReleaseArtifactSource(
+                path: p.join(projectRoot.path, aabPath),
                 name: 'aab',
                 arch: 'aab',
                 platform: ReleasePlatform.android,
@@ -2913,7 +2918,7 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
           expect(
             artifacts
                 .take(Arch.values.length)
-                .map((a) => a.file.readAsStringSync()),
+                .map((a) => File(a.path).readAsStringSync()),
             equals([for (final arch in Arch.values) '$flavorName${arch.arch}']),
           );
           verify(() => progress.complete()).called(1);
@@ -2982,23 +2987,25 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
             );
 
             final systemTemp = createSystemTemp();
-            late final List<ReleaseArtifactUpload> artifacts;
+            late final List<ReleaseArtifactSource> artifacts;
             await runWithSystemTemp(
               systemTemp,
               () async => artifacts = await prepare(aab: aab.path),
             );
 
             // The directory the aab was extracted into is deleted afterwards,
-            // and each per-arch artifact was copied out of it into staging,
+            // and each per-arch artifact was copied out of it into the extras
+            // directory,
             // not taken from the empty strip output.
             expect(systemTemp.listSync(), isEmpty);
             final archArtifacts = artifacts.where((a) => a.arch != 'aab');
             expect(archArtifacts, hasLength(3));
             for (final artifact in archArtifacts) {
-              expect(artifact.file.path, startsWith(stagingDirectory.path));
-              expect(artifact.file.lengthSync(), isPositive);
+              expect(artifact.path, startsWith(extrasDirectory.path));
+              expect(File(artifact.path).lengthSync(), isPositive);
+              expect(artifact.sha256, isNotNull);
             }
-            expect(artifacts.last.file.path, equals(aab.path));
+            expect(artifacts.last.path, equals(aab.absolute.path));
             verify(() => progress.complete()).called(1);
             verifyNever(() => progress.fail(any()));
           },
@@ -3036,7 +3043,7 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
         );
       });
 
-      group('prepareAndroidArchiveReleaseArtifacts', () {
+      group('androidArchiveReleaseArtifactSources', () {
         const buildNumber = '1.0';
 
         final aarDir = p.join(
@@ -3068,33 +3075,42 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
           File(p.join(projectRoot.path, aarPath)).createSync(recursive: true);
         }
 
-        List<ReleaseArtifactUpload> prepare() => runWithOverrides(
-          () => codePushClientWrapper.prepareAndroidArchiveReleaseArtifacts(
+        late Directory extrasDirectory;
+
+        setUp(() {
+          extrasDirectory = Directory.systemTemp.createTempSync();
+        });
+
+        Future<List<ReleaseArtifactSource>> prepare() => runWithOverrides(
+          () => codePushClientWrapper.androidArchiveReleaseArtifactSources(
             platform: ReleasePlatform.android,
             aarPath: p.join(projectRoot.path, aarPath),
             extractedAarDir: p.join(projectRoot.path, extractedAarPath),
             architectures: Arch.values,
+            extrasDirectory: extrasDirectory,
           ),
         );
 
-        test('returns the libapp.so of each arch and the aar', () {
+        test('returns the libapp.so of each arch, copied into the extras '
+            'directory, and the aar', () async {
           setUpProjectRoot();
 
-          final artifacts = prepare();
+          final artifacts = await prepare();
 
           expect(
             artifacts,
             equals([
               for (final arch in Arch.values)
-                ReleaseArtifactUpload(
-                  file: File(libappPath(arch)),
+                ReleaseArtifactSource(
+                  path: p.join(extrasDirectory.path, arch.arch, 'libapp.so'),
                   name: arch.arch,
                   arch: arch.arch,
                   platform: ReleasePlatform.android,
                   canSideload: false,
+                  sha256: crypto.sha256.convert(<int>[]).toString(),
                 ),
-              ReleaseArtifactUpload(
-                file: File(p.join(projectRoot.path, aarPath)),
+              ReleaseArtifactSource(
+                path: p.join(projectRoot.path, aarPath),
                 name: 'aar',
                 arch: 'aar',
                 platform: ReleasePlatform.android,
@@ -3107,12 +3123,12 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
           verifyNever(() => progress.fail(any()));
         });
 
-        test('skips archs with no libapp.so and returns the rest', () {
+        test('skips archs with no libapp.so and returns the rest', () async {
           setUpProjectRoot();
           const missingArch = Arch.x86_64;
           File(libappPath(missingArch)).deleteSync();
 
-          final artifacts = prepare();
+          final artifacts = await prepare();
 
           // One artifact per surviving arch, plus one for the aar.
           expect(artifacts, hasLength(Arch.values.length));
@@ -3124,235 +3140,35 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
           verifyNever(() => progress.fail(any()));
         });
 
-        test('exits with code 70 when every requested arch is missing', () {
-          File(p.join(projectRoot.path, aarPath)).createSync(recursive: true);
+        test(
+          'exits with code 70 when every requested arch is missing',
+          () async {
+            File(p.join(projectRoot.path, aarPath)).createSync(recursive: true);
 
-          expect(prepare, exitsWithCode(ExitCode.software));
+            await expectLater(prepare, exitsWithCode(ExitCode.software));
 
-          verify(
-            () => progress.fail(
-              any(
-                that: allOf(
-                  contains('No architecture artifacts found to upload'),
-                  // ABI names, not paths: the directory searched may be
-                  // a temporary one deleted before the command exits.
-                  contains('  - ${Arch.arm64.androidBuildPath}\n'),
+            verify(
+              () => progress.fail(
+                any(
+                  that: allOf(
+                    contains('No architecture artifacts found to upload'),
+                    // ABI names, not paths: the directory searched may be
+                    // a temporary one deleted before the command exits.
+                    contains('  - ${Arch.arm64.androidBuildPath}\n'),
+                  ),
                 ),
               ),
-            ),
-          ).called(1);
-          verifyNever(() => progress.complete());
-        });
-      });
-
-      group('prepareWindowsReleaseArtifacts', () {
-        late Directory releaseDirectory;
-        late Directory stagingDirectory;
-
-        setUp(() {
-          releaseDirectory = Directory(
-            p.join(projectRoot.path, 'path', 'to', 'Release'),
-          )..createSync(recursive: true);
-          File(
-            p.join(releaseDirectory.path, 'app.exe'),
-          ).writeAsStringSync('exe');
-          stagingDirectory = Directory.systemTemp.createTempSync();
-        });
-
-        Future<List<ReleaseArtifactUpload>> prepare() => runWithOverrides(
-          () => codePushClientWrapper.prepareWindowsReleaseArtifacts(
-            releaseDirectory: releaseDirectory,
-            stagingDirectory: stagingDirectory,
-          ),
-        );
-
-        test('returns the release directory zipped into staging', () async {
-          final artifacts = await prepare();
-
-          final zip = File(p.join(stagingDirectory.path, 'Release.zip'));
-          expect(
-            artifacts,
-            equals([
-              ReleaseArtifactUpload(
-                file: zip,
-                name: 'Windows release (exe)',
-                arch: primaryWindowsReleaseArtifactArch,
-                platform: ReleasePlatform.windows,
-                canSideload: true,
-              ),
-            ]),
-          );
-          expect(zip.existsSync(), isTrue);
-          verify(() => progress.complete()).called(1);
-          verifyNever(() => progress.fail(any()));
-        });
-
-        test('writes nothing outside the staging directory', () async {
-          final systemTemp = createSystemTemp();
-          await runWithSystemTemp(systemTemp, prepare);
-
-          expect(systemTemp.listSync(), isEmpty);
-        });
-      });
-
-      group('prepareIosReleaseArtifacts', () {
-        const podfileLockHash = 'podfile-lock-hash';
-        final xcarchivePath = p.join('path', 'to', 'app.xcarchive');
-        final runnerPath = p.join('path', 'to', 'runner.app');
-
-        late Directory stagingDirectory;
-
-        setUp(() {
-          Directory(
-            p.join(projectRoot.path, xcarchivePath),
-          ).createSync(recursive: true);
-          Directory(
-            p.join(projectRoot.path, runnerPath),
-          ).createSync(recursive: true);
-          stagingDirectory = Directory.systemTemp.createTempSync();
-        });
-
-        Future<List<ReleaseArtifactUpload>> prepare({
-          bool isCodesigned = true,
-        }) => runWithOverrides(
-          () => codePushClientWrapper.prepareIosReleaseArtifacts(
-            xcarchivePath: p.join(projectRoot.path, xcarchivePath),
-            runnerPath: p.join(projectRoot.path, runnerPath),
-            isCodesigned: isCodesigned,
-            podfileLockHash: podfileLockHash,
-            stagingDirectory: stagingDirectory,
-          ),
-        );
-
-        test('returns the xcarchive and runner zipped into staging', () async {
-          final artifacts = await prepare();
-
-          expect(
-            artifacts,
-            equals([
-              ReleaseArtifactUpload(
-                file: File(p.join(stagingDirectory.path, 'app.xcarchive.zip')),
-                name: 'xcarchive',
-                arch: 'xcarchive',
-                platform: ReleasePlatform.ios,
-                canSideload: false,
-                podfileLockHash: podfileLockHash,
-              ),
-              ReleaseArtifactUpload(
-                file: File(p.join(stagingDirectory.path, 'runner.app.zip')),
-                name: 'runner.app',
-                arch: 'runner',
-                platform: ReleasePlatform.ios,
-                canSideload: true,
-                podfileLockHash: podfileLockHash,
-              ),
-            ]),
-          );
-          for (final artifact in artifacts) {
-            expect(artifact.file.existsSync(), isTrue);
-          }
-          verify(() => progress.complete()).called(1);
-          verifyNever(() => progress.fail(any()));
-        });
-
-        test('removes .dylib files from the zipped xcarchive', () async {
-          File(
-            p.join(projectRoot.path, xcarchivePath, 'Info.plist'),
-          ).writeAsStringSync('plist');
-          File(
-              p.join(projectRoot.path, xcarchivePath, 'Products', 'a.dylib'),
-            )
-            ..createSync(recursive: true)
-            ..writeAsStringSync('dylib');
-
-          final artifacts = await prepare();
-
-          final archive = ZipDecoder().decodeBytes(
-            artifacts.first.file.readAsBytesSync(),
-          );
-          final names = archive.files.map((f) => f.name);
-          expect(names, contains(endsWith('Info.plist')));
-          expect(names, isNot(contains(endsWith('.dylib'))));
-          // The original xcarchive is left alone.
-          expect(
-            File(
-              p.join(projectRoot.path, xcarchivePath, 'Products', 'a.dylib'),
-            ).existsSync(),
-            isTrue,
-          );
-        });
-
-        test('deletes the thinned archive it creates', () async {
-          final systemTemp = createSystemTemp();
-          await runWithSystemTemp(systemTemp, prepare);
-
-          expect(systemTemp.listSync(), isEmpty);
-        });
-
-        test(
-          'marks the runner as not sideloadable when not codesigned',
-          () async {
-            final artifacts = await prepare(isCodesigned: false);
-
-            final runner = artifacts.singleWhere((a) => a.arch == 'runner');
-            expect(runner.canSideload, isFalse);
+            ).called(1);
+            verifyNever(() => progress.complete());
           },
         );
       });
 
-      group('prepareLinuxReleaseArtifacts', () {
-        late Directory releaseBundle;
+      group('packageReleaseArtifacts', () {
         late Directory stagingDirectory;
 
         setUp(() {
-          releaseBundle = Directory(
-            p.join(projectRoot.path, 'path', 'to', 'bundle'),
-          )..createSync(recursive: true);
           stagingDirectory = Directory.systemTemp.createTempSync();
-        });
-
-        Future<List<ReleaseArtifactUpload>> prepare() => runWithOverrides(
-          () => codePushClientWrapper.prepareLinuxReleaseArtifacts(
-            bundle: releaseBundle,
-            stagingDirectory: stagingDirectory,
-          ),
-        );
-
-        test('returns the bundle zipped into staging', () async {
-          final artifacts = await prepare();
-
-          final zip = File(p.join(stagingDirectory.path, 'bundle.zip'));
-          expect(
-            artifacts,
-            equals([
-              ReleaseArtifactUpload(
-                file: zip,
-                name: 'bundle',
-                arch: primaryLinuxReleaseArtifactArch,
-                platform: ReleasePlatform.linux,
-                canSideload: true,
-              ),
-            ]),
-          );
-          expect(zip.existsSync(), isTrue);
-          verify(() => progress.complete()).called(1);
-          verifyNever(() => progress.fail(any()));
-        });
-
-        test('writes nothing outside the staging directory', () async {
-          final systemTemp = createSystemTemp();
-          await runWithSystemTemp(systemTemp, prepare);
-
-          expect(systemTemp.listSync(), isEmpty);
-        });
-      });
-
-      group('prepareMacosReleaseArtifacts', () {
-        final appPath = p.join('path', 'to', 'Runner.app');
-
-        late Directory stagingDirectory;
-
-        setUp(() {
           when(
             () => ditto.archive(
               source: any(named: 'source'),
@@ -3363,152 +3179,184 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
                 invocation.namedArguments[#destination] as String;
             File(destination).createSync(recursive: true);
           });
-          Directory(
-            p.join(projectRoot.path, appPath),
-          ).createSync(recursive: true);
-          stagingDirectory = Directory.systemTemp.createTempSync();
         });
 
-        Future<List<ReleaseArtifactUpload>> prepare() => runWithOverrides(
-          () => codePushClientWrapper.prepareMacosReleaseArtifacts(
-            appPath: p.join(projectRoot.path, appPath),
-            podfileLockHash: 'podfile-lock-hash',
+        Future<List<ReleaseArtifactUpload>> package(
+          List<ReleaseArtifactSource> sources,
+        ) => runWithOverrides(
+          () => codePushClientWrapper.packageReleaseArtifacts(
+            sources: sources,
             stagingDirectory: stagingDirectory,
           ),
         );
 
-        test('returns the app archived into staging', () async {
-          final artifacts = await prepare();
+        Directory directory(String path) =>
+            Directory(p.join(projectRoot.path, path))
+              ..createSync(recursive: true);
 
-          final zip = File(p.join(stagingDirectory.path, 'Runner.app.zip'));
+        test('uploads a file as is, without a progress', () async {
+          final file = File(p.join(projectRoot.path, 'app.aab'))
+            ..writeAsStringSync('aab');
+
+          final uploads = await package([
+            ReleaseArtifactSource(
+              path: file.path,
+              name: 'aab',
+              arch: 'aab',
+              platform: ReleasePlatform.android,
+              canSideload: true,
+            ),
+          ]);
+
           expect(
-            artifacts,
+            uploads,
             equals([
               ReleaseArtifactUpload(
-                file: zip,
-                name: 'app',
-                arch: 'app',
-                platform: ReleasePlatform.macos,
+                file: file,
+                name: 'aab',
+                arch: 'aab',
+                platform: ReleasePlatform.android,
                 canSideload: true,
-                podfileLockHash: 'podfile-lock-hash',
               ),
             ]),
           );
-          verify(
-            () => ditto.archive(
-              source: p.join(projectRoot.path, appPath),
-              destination: zip.path,
+          verifyNever(() => logger.progress(any()));
+        });
+
+        test('zips a directory into staging, under its zip name', () async {
+          final release = directory(p.join('build', 'Release'));
+          File(p.join(release.path, 'app.exe')).writeAsStringSync('exe');
+          final supplement = directory(p.join('build', 'supplement'));
+
+          final uploads = await package([
+            ReleaseArtifactSource(
+              path: release.path,
+              packaging: ReleaseArtifactPackaging.zip,
+              name: 'Windows release (exe)',
+              arch: primaryWindowsReleaseArtifactArch,
+              platform: ReleasePlatform.windows,
+              canSideload: true,
             ),
-          ).called(1);
+            ReleaseArtifactSource(
+              path: supplement.path,
+              packaging: ReleaseArtifactPackaging.zip,
+              zipName: 'windows_supplement',
+              name: 'supplement',
+              arch: 'windows_supplement',
+              platform: ReleasePlatform.windows,
+              canSideload: false,
+            ),
+          ]);
+
+          expect(
+            uploads,
+            equals([
+              ReleaseArtifactUpload(
+                file: File(p.join(stagingDirectory.path, 'Release.zip')),
+                name: 'Windows release (exe)',
+                arch: primaryWindowsReleaseArtifactArch,
+                platform: ReleasePlatform.windows,
+                canSideload: true,
+              ),
+              ReleaseArtifactUpload(
+                file: File(
+                  p.join(stagingDirectory.path, 'windows_supplement.zip'),
+                ),
+                name: 'supplement',
+                arch: 'windows_supplement',
+                platform: ReleasePlatform.windows,
+                canSideload: false,
+              ),
+            ]),
+          );
+          for (final upload in uploads) {
+            expect(upload.file.existsSync(), isTrue);
+          }
+          verify(() => logger.progress('Preparing artifacts')).called(1);
           verify(() => progress.complete()).called(1);
-          verifyNever(() => progress.fail(any()));
+        });
+
+        test('zips an xcarchive without its .dylib files', () async {
+          final xcarchive = directory(p.join('build', 'app.xcarchive'));
+          File(p.join(xcarchive.path, 'Info.plist')).writeAsStringSync('plist');
+          final dylib = File(p.join(xcarchive.path, 'Products', 'a.dylib'))
+            ..createSync(recursive: true)
+            ..writeAsStringSync('dylib');
+
+          final uploads = await package([
+            ReleaseArtifactSource(
+              path: xcarchive.path,
+              packaging: ReleaseArtifactPackaging.xcarchive,
+              name: 'xcarchive',
+              arch: 'xcarchive',
+              platform: ReleasePlatform.ios,
+              canSideload: false,
+              podfileLockHash: 'podfile-lock-hash',
+            ),
+          ]);
+
+          final zip = File(p.join(stagingDirectory.path, 'app.xcarchive.zip'));
+          expect(
+            uploads.single,
+            equals(
+              ReleaseArtifactUpload(
+                file: zip,
+                name: 'xcarchive',
+                arch: 'xcarchive',
+                platform: ReleasePlatform.ios,
+                canSideload: false,
+                podfileLockHash: 'podfile-lock-hash',
+              ),
+            ),
+          );
+          final names = ZipDecoder()
+              .decodeBytes(zip.readAsBytesSync())
+              .files
+              .map((f) => f.name);
+          expect(names, contains(endsWith('Info.plist')));
+          expect(names, isNot(contains(endsWith('.dylib'))));
+          // The build's own xcarchive is left alone.
+          expect(dylib.existsSync(), isTrue);
+        });
+
+        test('archives a macOS app with ditto', () async {
+          final app = directory(p.join('build', 'Runner.app'));
+
+          final uploads = await package([
+            ReleaseArtifactSource(
+              path: app.path,
+              packaging: ReleaseArtifactPackaging.ditto,
+              name: 'app',
+              arch: 'app',
+              platform: ReleasePlatform.macos,
+              canSideload: true,
+            ),
+          ]);
+
+          final zip = File(p.join(stagingDirectory.path, 'Runner.app.zip'));
+          expect(uploads.single.file.path, equals(zip.path));
+          verify(
+            () => ditto.archive(source: app.path, destination: zip.path),
+          ).called(1);
         });
 
         test('writes nothing outside the staging directory', () async {
+          final xcarchive = directory(p.join('build', 'app.xcarchive'));
           final systemTemp = createSystemTemp();
-          await runWithSystemTemp(systemTemp, prepare);
 
-          expect(systemTemp.listSync(), isEmpty);
-        });
-      });
-
-      group('prepareIosFrameworkReleaseArtifacts', () {
-        final frameworkPath = p.join('path', 'to', 'App.xcframework');
-
-        late Directory stagingDirectory;
-
-        setUp(() {
-          Directory(
-            p.join(projectRoot.path, frameworkPath),
-          ).createSync(recursive: true);
-          stagingDirectory = Directory.systemTemp.createTempSync();
-        });
-
-        Future<List<ReleaseArtifactUpload>> prepare() => runWithOverrides(
-          () => codePushClientWrapper.prepareIosFrameworkReleaseArtifacts(
-            appFrameworkPath: p.join(projectRoot.path, frameworkPath),
-            stagingDirectory: stagingDirectory,
-          ),
-        );
-
-        test('returns the xcframework zipped into staging', () async {
-          final artifacts = await prepare();
-
-          final zip = File(
-            p.join(stagingDirectory.path, 'App.xcframework.zip'),
-          );
-          expect(
-            artifacts,
-            equals([
-              ReleaseArtifactUpload(
-                file: zip,
-                name: 'xcframework',
-                arch: 'xcframework',
+          await runWithSystemTemp(
+            systemTemp,
+            () => package([
+              ReleaseArtifactSource(
+                path: xcarchive.path,
+                packaging: ReleaseArtifactPackaging.xcarchive,
+                name: 'xcarchive',
+                arch: 'xcarchive',
                 platform: ReleasePlatform.ios,
                 canSideload: false,
               ),
             ]),
           );
-          expect(zip.existsSync(), isTrue);
-          verify(() => progress.complete()).called(1);
-          verifyNever(() => progress.fail(any()));
-        });
-
-        test('writes nothing outside the staging directory', () async {
-          final systemTemp = createSystemTemp();
-          await runWithSystemTemp(systemTemp, prepare);
-
-          expect(systemTemp.listSync(), isEmpty);
-        });
-      });
-
-      group('prepareSupplementReleaseArtifact', () {
-        late Directory supplementDirectory;
-        late Directory stagingDirectory;
-
-        setUp(() {
-          supplementDirectory = Directory(
-            p.join(projectRoot.path, 'path', 'to', 'supplement'),
-          )..createSync(recursive: true);
-          stagingDirectory = Directory.systemTemp.createTempSync();
-        });
-
-        Future<ReleaseArtifactUpload> prepare() => runWithOverrides(
-          () => codePushClientWrapper.prepareSupplementReleaseArtifact(
-            platform: ReleasePlatform.ios,
-            supplementDirectoryPath: supplementDirectory.path,
-            arch: 'ios_supplement',
-            stagingDirectory: stagingDirectory,
-          ),
-        );
-
-        test(
-          'returns the supplement zipped into staging as its arch',
-          () async {
-            final artifact = await prepare();
-
-            final zip = File(
-              p.join(stagingDirectory.path, 'ios_supplement.zip'),
-            );
-            expect(
-              artifact,
-              equals(
-                ReleaseArtifactUpload(
-                  file: zip,
-                  name: 'supplement',
-                  arch: 'ios_supplement',
-                  platform: ReleasePlatform.ios,
-                  canSideload: false,
-                ),
-              ),
-            );
-            expect(zip.existsSync(), isTrue);
-          },
-        );
-
-        test('writes nothing outside the staging directory', () async {
-          final systemTemp = createSystemTemp();
-          await runWithSystemTemp(systemTemp, prepare);
 
           expect(systemTemp.listSync(), isEmpty);
         });

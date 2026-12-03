@@ -19,6 +19,7 @@ import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/os/operating_system_interface.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_android_artifacts.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
@@ -762,22 +763,22 @@ void main() {
       });
     });
 
-    group('prepareReleaseArtifacts', () {
+    group('releaseArtifactSources', () {
       late Directory stagingDirectory;
-      late List<ReleaseArtifactUpload> artifacts;
+      late List<ReleaseArtifactSource> artifacts;
 
       setUp(() {
         stagingDirectory = Directory.systemTemp.createTempSync();
         artifacts = [
-          ReleaseArtifactUpload(
-            file: File('libapp.so'),
+          ReleaseArtifactSource(
+            path: File('libapp.so').path,
             name: Arch.arm64.arch,
             arch: Arch.arm64.arch,
             platform: ReleasePlatform.android,
             canSideload: false,
           ),
-          ReleaseArtifactUpload(
-            file: File('release.aar'),
+          ReleaseArtifactSource(
+            path: File('release.aar').path,
             name: 'aar',
             arch: 'aar',
             platform: ReleasePlatform.android,
@@ -792,13 +793,14 @@ void main() {
           ),
         ).thenAnswer((_) async => Directory('path'));
         when(
-          () => codePushClientWrapper.prepareAndroidArchiveReleaseArtifacts(
+          () => codePushClientWrapper.androidArchiveReleaseArtifactSources(
             platform: any(named: 'platform'),
             aarPath: any(named: 'aarPath'),
             extractedAarDir: any(named: 'extractedAarDir'),
             architectures: any(named: 'architectures'),
+            extrasDirectory: any(named: 'extrasDirectory'),
           ),
-        ).thenReturn(artifacts);
+        ).thenAnswer((_) async => artifacts);
       });
 
       test(
@@ -810,8 +812,8 @@ void main() {
           );
 
           await runWithOverrides(
-            () => aarReleaser.prepareReleaseArtifacts(
-              stagingDirectory: stagingDirectory,
+            () => aarReleaser.releaseArtifactSources(
+              extrasDirectory: stagingDirectory,
             ),
           );
 
@@ -819,16 +821,16 @@ void main() {
         },
       );
 
-      test('returns the prepared android archive artifacts', () async {
+      test('returns the android archive artifacts', () async {
         final result = await runWithOverrides(
-          () => aarReleaser.prepareReleaseArtifacts(
-            stagingDirectory: stagingDirectory,
+          () => aarReleaser.releaseArtifactSources(
+            extrasDirectory: stagingDirectory,
           ),
         );
 
         expect(result, equals(artifacts));
         verify(
-          () => codePushClientWrapper.prepareAndroidArchiveReleaseArtifacts(
+          () => codePushClientWrapper.androidArchiveReleaseArtifactSources(
             platform: ReleasePlatform.android,
             aarPath: any(
               named: 'aarPath',
@@ -849,14 +851,15 @@ void main() {
             ),
             extractedAarDir: Directory('path').path,
             architectures: Arch.values,
+            extrasDirectory: stagingDirectory,
           ),
         ).called(1);
       });
 
       test('extracts the aar checking each entry', () async {
         await runWithOverrides(
-          () => aarReleaser.prepareReleaseArtifacts(
-            stagingDirectory: stagingDirectory,
+          () => aarReleaser.releaseArtifactSources(
+            extrasDirectory: stagingDirectory,
           ),
         );
 

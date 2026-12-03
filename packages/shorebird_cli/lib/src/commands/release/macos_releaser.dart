@@ -4,7 +4,6 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:path/path.dart' as p;
 import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
-import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/commands/apple_build_helpers.dart';
 import 'package:shorebird_cli/src/commands/patch/macos_patcher.dart';
@@ -12,10 +11,12 @@ import 'package:shorebird_cli/src/commands/release/apple_releaser_mixin.dart';
 import 'package:shorebird_cli/src/commands/release/release.dart';
 import 'package:shorebird_cli/src/doctor.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_artifacts.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/validators/validators.dart';
+import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 
 /// {@template macos_releaser}
 /// Functions to build and publish a macOS release.
@@ -120,9 +121,9 @@ class MacosReleaser extends Releaser with AppleReleaserMixin {
   );
 
   @override
-  Future<List<ReleaseArtifactUpload>> prepareReleaseArtifacts({
-    required Directory stagingDirectory,
-  }) {
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources({
+    required Directory extrasDirectory,
+  }) async {
     final appDirectory = artifactManager.getMacOSAppDirectory(flavor: flavor);
     if (appDirectory == null) {
       throw CommandError(
@@ -132,11 +133,17 @@ class MacosReleaser extends Releaser with AppleReleaserMixin {
       );
     }
 
-    return codePushClientWrapper.prepareMacosReleaseArtifacts(
-      appPath: appDirectory.path,
-      podfileLockHash: shorebirdEnv.macosPodfileLockHash,
-      stagingDirectory: stagingDirectory,
-    );
+    return [
+      ReleaseArtifactSource(
+        path: appDirectory.absolute.path,
+        packaging: ReleaseArtifactPackaging.ditto,
+        name: 'app',
+        arch: 'app',
+        platform: ReleasePlatform.macos,
+        canSideload: true,
+        podfileLockHash: shorebirdEnv.macosPodfileLockHash,
+      ),
+    ];
   }
 
   @override

@@ -22,6 +22,7 @@ import 'package:shorebird_cli/src/executables/xcodebuild.dart';
 import 'package:shorebird_cli/src/logging/shorebird_logger.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_artifacts.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
@@ -789,12 +790,11 @@ void main() {
       });
     });
 
-    group('prepareReleaseArtifacts', () {
+    group('releaseArtifactSources', () {
       const podfileLockContent = 'podfile-lock';
 
       late Directory appDirectory;
       late Directory stagingDirectory;
-      late List<ReleaseArtifactUpload> artifacts;
 
       setUp(() {
         when(
@@ -803,26 +803,10 @@ void main() {
 
         appDirectory = Directory.systemTemp.createTempSync();
         stagingDirectory = Directory.systemTemp.createTempSync();
-        artifacts = [
-          ReleaseArtifactUpload(
-            file: File(p.join(stagingDirectory.path, 'Runner.app.zip')),
-            name: 'app',
-            arch: 'app',
-            platform: ReleasePlatform.macos,
-            canSideload: true,
-          ),
-        ];
 
         when(
           () => artifactManager.getMacOSAppDirectory(),
         ).thenReturn(appDirectory);
-        when(
-          () => codePushClientWrapper.prepareMacosReleaseArtifacts(
-            appPath: any(named: 'appPath'),
-            podfileLockHash: any(named: 'podfileLockHash'),
-            stagingDirectory: any(named: 'stagingDirectory'),
-          ),
-        ).thenAnswer((_) async => artifacts);
 
         when(
           () => shorebirdEnv.macosPodfileLockHash,
@@ -837,8 +821,8 @@ void main() {
         test('exits with an error saying the .app was not found', () async {
           await expectLater(
             () => runWithOverrides(
-              () => releaser.prepareReleaseArtifacts(
-                stagingDirectory: stagingDirectory,
+              () => releaser.releaseArtifactSources(
+                extrasDirectory: stagingDirectory,
               ),
             ),
             exitsWithError(
@@ -852,22 +836,28 @@ void main() {
         });
       });
 
-      test('returns the prepared macOS artifacts', () async {
+      test('returns the app, to be archived with ditto', () async {
         final result = await runWithOverrides(
-          () => releaser.prepareReleaseArtifacts(
-            stagingDirectory: stagingDirectory,
+          () => releaser.releaseArtifactSources(
+            extrasDirectory: stagingDirectory,
           ),
         );
 
-        expect(result, equals(artifacts));
-        verify(
-          () => codePushClientWrapper.prepareMacosReleaseArtifacts(
-            appPath: appDirectory.path,
-            podfileLockHash:
-                '${sha256.convert(utf8.encode(podfileLockContent))}',
-            stagingDirectory: stagingDirectory,
-          ),
-        ).called(1);
+        expect(
+          result,
+          equals([
+            ReleaseArtifactSource(
+              path: appDirectory.absolute.path,
+              packaging: ReleaseArtifactPackaging.ditto,
+              name: 'app',
+              arch: 'app',
+              platform: ReleasePlatform.macos,
+              canSideload: true,
+              podfileLockHash:
+                  '${sha256.convert(utf8.encode(podfileLockContent))}',
+            ),
+          ]),
+        );
       });
     });
 

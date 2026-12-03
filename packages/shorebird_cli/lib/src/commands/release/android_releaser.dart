@@ -12,6 +12,7 @@ import 'package:shorebird_cli/src/doctor.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_android_artifacts.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
@@ -28,7 +29,7 @@ class AndroidReleaser extends Releaser {
   });
 
   /// The architectures the built app bundle actually produced, once
-  /// [prepareReleaseArtifacts] has inspected it.
+  /// [releaseArtifactSources] has inspected it.
   Set<Arch>? _preparedArchitectures;
 
   @override
@@ -167,22 +168,21 @@ class AndroidReleaser extends Releaser {
   }
 
   @override
-  Future<List<ReleaseArtifactUpload>> prepareReleaseArtifacts({
-    required Directory stagingDirectory,
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources({
+    required Directory extrasDirectory,
   }) async {
     final aabFile = shorebirdAndroidArtifacts.findAab(
       project: projectRoot,
       flavor: flavor,
     );
-    final artifacts = await codePushClientWrapper
-        .prepareAndroidReleaseArtifacts(
-          projectRoot: projectRoot.path,
-          aabPath: aabFile.path,
-          platform: releaseType.releasePlatform,
-          architectures: architectures,
-          stagingDirectory: stagingDirectory,
-          flavor: flavor,
-        );
+    final artifacts = await codePushClientWrapper.androidReleaseArtifactSources(
+      projectRoot: projectRoot.path,
+      aabPath: aabFile.path,
+      platform: releaseType.releasePlatform,
+      architectures: architectures,
+      extrasDirectory: extrasDirectory,
+      flavor: flavor,
+    );
     _preparedArchitectures = {
       for (final arch in architectures)
         if (artifacts.any((artifact) => artifact.arch == arch.arch)) arch,

@@ -5,7 +5,6 @@ import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
-import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/commands/apple_build_helpers.dart';
 import 'package:shorebird_cli/src/commands/patch/apple_patcher_mixin.dart';
@@ -15,10 +14,12 @@ import 'package:shorebird_cli/src/doctor.dart';
 import 'package:shorebird_cli/src/extensions/arg_results.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform/apple/apple.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/split_debug_info.dart';
 import 'package:shorebird_cli/src/validators/validators.dart';
+import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 
 /// {@template ios_releaser}
 /// Functions to build and publish an iOS release.
@@ -177,19 +178,35 @@ The likely cause is Xcode 27's linker with a Flutter version that doesn't suppor
   );
 
   @override
-  Future<List<ReleaseArtifactUpload>> prepareReleaseArtifacts({
-    required Directory stagingDirectory,
-  }) {
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources({
+    required Directory extrasDirectory,
+  }) async {
     final xcarchiveDirectory = artifactManager.getXcarchiveDirectory()!;
-    return codePushClientWrapper.prepareIosReleaseArtifacts(
-      xcarchivePath: xcarchiveDirectory.path,
-      runnerPath: artifactManager
-          .getIosAppDirectory(xcarchiveDirectory: xcarchiveDirectory)!
-          .path,
-      isCodesigned: argResults.appleCodesign,
-      podfileLockHash: shorebirdEnv.iosPodfileLockHash,
-      stagingDirectory: stagingDirectory,
-    );
+    final podfileLockHash = shorebirdEnv.iosPodfileLockHash;
+    return [
+      // Uploaded without its .dylib files, to reduce its size.
+      ReleaseArtifactSource(
+        path: xcarchiveDirectory.absolute.path,
+        packaging: ReleaseArtifactPackaging.xcarchive,
+        name: 'xcarchive',
+        arch: 'xcarchive',
+        platform: ReleasePlatform.ios,
+        canSideload: false,
+        podfileLockHash: podfileLockHash,
+      ),
+      ReleaseArtifactSource(
+        path: artifactManager
+            .getIosAppDirectory(xcarchiveDirectory: xcarchiveDirectory)!
+            .absolute
+            .path,
+        packaging: ReleaseArtifactPackaging.zip,
+        name: 'runner.app',
+        arch: 'runner',
+        platform: ReleasePlatform.ios,
+        canSideload: argResults.appleCodesign,
+        podfileLockHash: podfileLockHash,
+      ),
+    ];
   }
 
   @override

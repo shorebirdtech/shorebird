@@ -3,12 +3,13 @@ import 'dart:io';
 import 'package:platform/platform.dart';
 import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
-import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/commands/build_preconditions.dart';
 import 'package:shorebird_cli/src/commands/release/releaser.dart';
 import 'package:shorebird_cli/src/doctor.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
+import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 
 /// {@template linux_releaser}
 /// Functions to create a linux release.
@@ -71,12 +72,16 @@ Linux release created at ${artifactManager.linuxBundleDirectory.path}.
 ''';
 
   @override
-  Future<List<ReleaseArtifactUpload>> prepareReleaseArtifacts({
-    required Directory stagingDirectory,
-  }) {
-    return codePushClientWrapper.prepareLinuxReleaseArtifacts(
-      bundle: artifactManager.linuxBundleDirectory,
-      stagingDirectory: stagingDirectory,
-    );
-  }
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources({
+    required Directory extrasDirectory,
+  }) async => [
+    ReleaseArtifactSource(
+      path: artifactManager.linuxBundleDirectory.absolute.path,
+      packaging: ReleaseArtifactPackaging.zip,
+      name: 'bundle',
+      arch: primaryLinuxReleaseArtifactArch,
+      platform: ReleasePlatform.linux,
+      canSideload: true,
+    ),
+  ];
 }

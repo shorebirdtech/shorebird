@@ -24,7 +24,8 @@ import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/patch_verification.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
-import 'package:shorebird_cli/src/release_bundle.dart';
+import 'package:shorebird_cli/src/release_build_check.dart';
+import 'package:shorebird_cli/src/release_manifest.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
 import 'package:shorebird_cli/src/shorebird_documentation.dart';
@@ -91,12 +92,22 @@ class ReleaseCommand extends ShorebirdCommand {
         'upload',
         defaultsTo: true,
         help:
-            'Upload the release to Shorebird once it is built (the default). '
+            'Publish the release to Shorebird once it is built (the default). '
             'Advanced: with --no-upload, the release is built and checked, '
-            'then saved as a bundle under build/shorebird/ for '
-            '`shorebird upload` to publish later, for pipelines that build '
-            'and publish on different machines. Most apps should not need '
-            'it.',
+            'and its manifest is written under build/shorebird/, but it is '
+            'not published; `shorebird release --bundle <manifest>` publishes '
+            'it later. For pipelines that change the build before publishing '
+            'it (re-signing it, for one). Most apps should not need it.',
+      )
+      ..addOption(
+        'bundle',
+        valueHelp: 'manifest',
+        help:
+            'Advanced: publish the release that `shorebird release '
+            '--no-upload` built, from the manifest it wrote under '
+            'build/shorebird/. Run it in the project the release was built '
+            'in (or a copy of it). It takes no build options: they are fixed '
+            'in the manifest.',
       )
       ..addOption(
         CommonArguments.exportOptionsPlistArg.name,
@@ -217,6 +228,10 @@ Flutter, it must equal the version of the app that embeds the module.''',
 
   @override
   Future<int> run() async {
+    if (results.option('bundle') case final manifestPath?) {
+      return _publishBundle(manifestPath);
+    }
+
     final releaseTypes = releaseTypesOrUsageError(
       siblingCommand: 'releases',
       versionHint: _versionHint,
@@ -226,30 +241,22 @@ Flutter, it must equal the version of the app that embeds the module.''',
     // id: each platform's pass re-fetches the release, and the last fetch is
     // the one whose platform statuses are complete.
     final releases = <int, Release>{};
+    final manifests = <ReleaseManifest>[];
     for (final releaseType in releaseTypes) {
-      final release = await _recordReleaseRun(_resolveReleaser(releaseType));
-      if (release != null) releases[release.id] = release;
-    }
-
-    if (!upload) {
-      if (isJsonMode) {
-        emitJsonSuccess({
-          'app_id': appId,
-          'platforms': [
-            for (final type in results.releaseTypes) type.releasePlatform.name,
-          ],
-          'bundles': [
-            for (final bundle in _savedBundles)
-              {
-                'platform': bundle.platform.name,
-                'release_type': bundle.releaseType.cliName,
-                'release_version': bundle.version,
-                'path': bundle.file.path,
-              },
-          ],
-        });
+      final releaser = _resolveReleaser(releaseType);
+      final manifest = await _recordReleaseBuild(releaser);
+      if (!upload) {
+        manifests.add(manifest);
+        _reportBuiltNotPublished(manifest, releaser: releaser);
+        continue;
       }
-      return ExitCode.success.code;
+      // Published from the manifest just written, exactly as
+      // `--bundle` publishes one.
+      final release = await publishRelease(
+        ReleaseManifest.read(manifest.file),
+        postReleaseInstructions: releaser.postReleaseInstructions,
+      );
+      releases[release.id] = release;
     }
 
     if (isJsonMode) {
@@ -258,11 +265,93 @@ Flutter, it must equal the version of the app that embeds the module.''',
         'platforms': [
           for (final type in releaseTypes) type.releasePlatform.name,
         ],
-        'releases': [for (final release in releases.values) release.toJson()],
+        if (upload)
+          'releases': [for (final release in releases.values) release.toJson()]
+        else
+          'manifests': [
+            for (final manifest in manifests)
+              {
+                'platform': manifest.platform.name,
+                'release_type': manifest.releaseType.cliName,
+                'release_version': manifest.releaseVersion,
+                'path': manifest.file.path,
+              },
+          ],
       });
     }
-
     return ExitCode.success.code;
+  }
+
+  /// `shorebird release --bundle <manifest>`: publishes the release the
+  /// manifest at [manifestPath] describes.
+  Future<int> _publishBundle(String manifestPath) async {
+    // The build is fixed in the manifest, so any option that would change
+    // it is refused rather than silently ignored.
+    final buildOptions = [
+      for (final option in argParser.options.keys)
+        if (option != 'bundle' && results.wasParsed(option)) '--$option',
+    ];
+    if (buildOptions.isNotEmpty) {
+      usageException(
+        '--bundle publishes a release as it was built, so it takes no build '
+        'options (got ${buildOptions.join(', ')}).',
+      );
+    }
+
+    try {
+      await shorebirdValidator.validatePreconditions(
+        checkUserIsAuthenticated: true,
+      );
+    } on PreconditionFailedException catch (error) {
+      return reportPreconditionFailure(error);
+    }
+
+    final ReleaseManifest manifest;
+    try {
+      manifest = ReleaseManifest.read(File(manifestPath));
+    } on ReleaseManifestException catch (error) {
+      return reportError(message: error.message, exitCode: ExitCode.data.code);
+    }
+
+    // A platform may be named, as with any release, but only the manifest's.
+    final rest = results.rest;
+    if (rest.isNotEmpty &&
+        !(rest.length == 1 && rest.single == manifest.releaseType.cliName)) {
+      usageException(
+        '${manifest.file.path} is a ${manifest.releaseType.cliName} release, '
+        'and --bundle takes no other arguments (got ${rest.join(' ')}).',
+      );
+    }
+
+    final release = await publishRelease(manifest);
+    if (isJsonMode) {
+      emitJsonSuccess({
+        'app_id': manifest.appId,
+        'platforms': [manifest.platform.name],
+        'releases': [release.toJson()],
+      });
+    }
+    return ExitCode.success.code;
+  }
+
+  /// Tells the user the release [manifest] describes was built but, with
+  /// `--no-upload`, not published, and how to publish it.
+  void _reportBuiltNotPublished(
+    ReleaseManifest manifest, {
+    required Releaser releaser,
+  }) {
+    final path = p.relative(manifest.file.path);
+    logger
+      ..success('''
+
+✅ Built release ${manifest.releaseVersion} (${manifest.platform.displayName}). It is not on Shorebird yet.''')
+      ..info(releaser.postReleaseInstructions)
+      ..info(
+        'To publish it, run '
+        '${lightCyan.wrap('shorebird release --bundle ${_shellQuote(path)}')} '
+        'in this project directory. Patches can be made once it is '
+        'published.',
+      );
   }
 
   /// The build history record of the platform being released, if [run] is
@@ -273,18 +362,19 @@ Flutter, it must equal the version of the app that embeds the module.''',
   /// known.
   ShorebirdEnv? _releaseShorebirdEnv;
 
-  /// Creates the release for [releaser] with [createRelease], recording the
-  /// run in the app's build history.
-  Future<Release?> _recordReleaseRun(Releaser releaser) {
+  /// Builds the release for [releaser] with [buildRelease], records the
+  /// build in the app's build history, and writes the release's manifest
+  /// with the id the server gave that record.
+  Future<ReleaseManifest> _recordReleaseBuild(Releaser releaser) async {
     _releaseShorebirdEnv = null;
     final run = _buildRun = buildHistory.start(
       command: BuildRunCommand.release,
       platform: releaser.releaseType.releasePlatform,
       dryRun: results['dry-run'] == true,
     );
-    return buildHistory.record(
+    final manifest = await buildHistory.record(
       run,
-      () => createRelease(releaser),
+      () => buildRelease(releaser),
       // Described with the release's Flutter, as the published release is.
       metadata: () => runScoped(
         () async => (await _releaseMetadata(releaser)).toJson(),
@@ -294,6 +384,16 @@ Flutter, it must equal the version of the app that embeds the module.''',
         },
       ),
     );
+    final recorded = manifest.withBuildRunId(run.recordedId);
+    try {
+      recorded.write();
+    } on FileSystemException catch (error) {
+      throw CommandError(
+        message: 'Could not write the release manifest: $error',
+        exitCode: ExitCode.software,
+      );
+    }
+    return recorded;
   }
 
   /// Returns a [Releaser] for the given [ReleaseType].
@@ -425,20 +525,9 @@ Flutter, it must equal the version of the app that embeds the module.''',
       'Pass a version with --flutter-version=<version> instead. '
       'Run: shorebird flutter versions list';
 
-  /// Whether to upload the release once it is built (false with
+  /// Whether to publish the release once it is built (false with
   /// `--no-upload`).
   bool get upload => results['upload'] != false;
-
-  /// The bundles saved by this run, when [upload] is false.
-  final _savedBundles =
-      <
-        ({
-          ReleaseType releaseType,
-          ReleasePlatform platform,
-          String version,
-          File file,
-        })
-      >[];
 
   /// The build name specified via `--build-name`.
   String? get buildName =>
@@ -448,11 +537,12 @@ Flutter, it must equal the version of the app that embeds the module.''',
   String? get buildNumber =>
       results[CommonArguments.buildNumberArg.name] as String?;
 
-  /// The workflow to create a new release for a Shorebird app.
+  /// Builds the release for [releaser] and returns its manifest, not yet
+  /// written: the build half of `shorebird release`. [publishRelease] is the
+  /// other half.
   ///
-  /// Returns the published [Release], or null when [upload] is false and the
-  /// release was saved as a bundle instead. A dry run does not return: it
-  /// exits the process with success once the build has been checked.
+  /// A dry run does not return: it exits the process with success once the
+  /// build has been checked.
   ///
   /// Expectations for methods invoked by this command:
   ///  - They clean up their own [Progress]es when they fail.
@@ -460,14 +550,14 @@ Flutter, it must equal the version of the app that embeds the module.''',
   ///    [ProcessExit] when a callee already reported it), never another
   ///    exception.
   @visibleForTesting
-  Future<Release?> createRelease(Releaser releaser) async {
+  Future<ReleaseManifest> buildRelease(Releaser releaser) async {
     await releaser.assertPreconditions();
     await assertArgsAreValid(releaser);
     await _validateFlavors(releaser);
 
     // Artifacts are updated once the target Flutter is in scope
-    // (_buildAndPublishRelease): they are per engine revision, and the
-    // pinned one's would go unused by a --flutter-version build.
+    // (_buildRelease): they are per engine revision, and the pinned one's
+    // would go unused by a --flutter-version build.
 
     // This command handles logging, we don't need to provide our own
     // progress, error logs, etc.
@@ -486,9 +576,8 @@ Flutter, it must equal the version of the app that embeds the module.''',
     final releaseFlutterShorebirdEnv = _releaseShorebirdEnv = shorebirdEnv
         .copyWith(flutterRevisionOverride: targetFlutterRevision);
     return await runScoped(
-      () => _buildAndPublishRelease(
+      () => _buildRelease(
         releaser: releaser,
-        app: app,
         flutterRevision: targetFlutterRevision,
       ),
       values: {shorebirdEnvRef.overrideWith(() => releaseFlutterShorebirdEnv)},
@@ -555,12 +644,10 @@ Flutter, it must equal the version of the app that embeds the module.''',
     );
   }
 
-  /// Builds the release with [flutterRevision] and publishes it, or saves it
-  /// as a bundle when [upload] is false. Runs with [shorebirdEnv] scoped to
-  /// [flutterRevision].
-  Future<Release?> _buildAndPublishRelease({
+  /// Builds the release with [flutterRevision] and returns its manifest.
+  /// Runs with [shorebirdEnv] scoped to [flutterRevision].
+  Future<ReleaseManifest> _buildRelease({
     required Releaser releaser,
-    required AppMetadata app,
     required String flutterRevision,
   }) async {
     await cache.updateAll();
@@ -568,9 +655,8 @@ Flutter, it must equal the version of the app that embeds the module.''',
 
     // Set up build tracing for this platform before any flutter build /
     // aot_tools / gen_snapshot call runs. Version-gated inside
-    // prepareBuildTrace — a no-op on older Flutter pins. Finalized at
-    // the end of finalizeRelease, after upload, so uploaded metadata
-    // reflects the whole command.
+    // prepareBuildTrace — a no-op on older Flutter pins. Finalized when the
+    // manifest's metadata is written, so it covers the build.
     await artifactBuilder.prepareBuildTrace(
       platform: releaser.releaseType.releasePlatform.name,
     );
@@ -596,29 +682,11 @@ Flutter, it must equal the version of the app that embeds the module.''',
       );
     }
 
-    if (!upload) {
-      await _saveReleaseBundle(
-        releaser: releaser,
-        releaseVersion: releaseVersion,
-        flutterRevision: flutterRevision,
-      );
-      return null;
-    }
-
-    await printReleaseSummary(
-      app: app,
-      releaseVersion: releaseVersion,
-      flutterVersion: flutterRevision,
-      releasePlatform: releaser.releaseType.releasePlatform,
-      signing: releaser.signing,
-    );
-
-    final release = await _publishRelease(
+    return _describeRelease(
       releaser: releaser,
-      app: app,
       releaseVersion: releaseVersion,
+      flutterRevision: flutterRevision,
     );
-    return _refreshReleaseForJson(release);
   }
 
   /// Exits with [ExitCode.config] if shorebird.yaml asks for
@@ -721,37 +789,54 @@ Flutter, it must equal the version of the app that embeds the module.''',
     throw ProcessExit(ExitCode.success.code);
   }
 
-  /// Saves the release that was built as a [ReleaseBundle] under
-  /// `build/shorebird/`, and tells the user how to publish it.
-  Future<void> _saveReleaseBundle({
+  /// Returns the manifest of the release [releaser] built, not yet written:
+  /// where the build left each artifact, the files Shorebird writes beside
+  /// the manifest, and everything known now that publishing needs.
+  Future<ReleaseManifest> _describeRelease({
     required Releaser releaser,
     required String releaseVersion,
     required String flutterRevision,
   }) async {
-    final platform = releaser.releaseType.releasePlatform;
-    final bundleFile = File(
-      p.join(
-        releaser.projectRoot.path,
-        'build',
-        'shorebird',
-        [
-          'release',
-          releaseVersion,
-          releaser.releaseType.cliName,
-          ?releaser.bundleNameSuffix,
-          ?flavor,
-        ].join('-').replaceAll(RegExp('[^A-Za-z0-9.+_-]'), '_'),
-      ),
-    ).absolute;
-    final stagingDirectory = Directory.systemTemp.createTempSync();
+    final file = ReleaseManifest.fileFor(
+      projectRoot: releaser.projectRoot,
+      releaseType: releaser.releaseType,
+      suffix: releaser.manifestNameSuffix,
+      flavor: flavor,
+    );
+    // Files a previous build of this platform left would otherwise be
+    // listed with this one's.
+    final extrasDirectory = ReleaseManifest.extrasDirectoryFor(file);
+    if (extrasDirectory.existsSync()) {
+      extrasDirectory.deleteSync(recursive: true);
+    }
+    extrasDirectory.createSync(recursive: true);
+
     try {
-      final artifacts = await releaser.prepareReleaseArtifacts(
-        stagingDirectory: stagingDirectory,
+      final artifacts = await releaser.releaseArtifactSources(
+        extrasDirectory: extrasDirectory,
       );
-      final supplement = await releaser.prepareSupplementArtifact(
-        stagingDirectory: stagingDirectory,
+      final supplement = releaser.supplementArtifactSource(
+        extrasDirectory: extrasDirectory,
       );
-      final bundle = ReleaseBundle(
+      // Extracted by supplementArtifactSource, only when the app has crash
+      // reporting on.
+      final symbols = await releaser.copySymbolIndexes(
+        extrasDirectory: extrasDirectory,
+      );
+      final ReleaseBuildProbe probe;
+      try {
+        probe = await releaseBuildCheck.probe(
+          releaseType: releaser.releaseType,
+          path: ReleaseBuildCheck.mainArtifact(artifacts).path,
+        );
+      } on ReleaseBuildCheckException catch (error) {
+        throw CommandError(
+          message: 'Could not read the build: ${error.message}',
+          exitCode: ExitCode.software,
+        );
+      }
+      return ReleaseManifest(
+        file: file,
         appId: appId,
         flavor: flavor,
         target: target,
@@ -765,45 +850,14 @@ Flutter, it must equal the version of the app that embeds the module.''',
         metadata: await releaseMetadata(releaser),
         artifacts: artifacts,
         supplement: supplement,
-        signing: releaser.signing,
-        // Extracted by prepareSupplementArtifact, only when the app has crash
-        // reporting on, as `shorebird release` would have uploaded them.
-        symbols: [
-          for (final MapEntry(key: arch, value: file)
-              in releaser.symbolIndexes.entries)
-            (arch: arch.arch, file: file),
-        ],
+        symbols: symbols,
+        // Set by resolvePatchSigningKey, which every release build runs.
+        signing: releaser.signing!,
+        dartCode: probe.dartCode,
       );
-      final progress = logger.progress('Saving release bundle');
-      try {
-        await bundle.writeTo(File('${bundleFile.path}.zip'));
-      } on Exception catch (error) {
-        progress.fail('Failed to save the release bundle: $error');
-        throw ProcessExit(ExitCode.software.code);
-      }
-      progress.complete();
     } finally {
-      stagingDirectory.deleteTemporarySync();
       releaser.deleteTempSplitDebugInfoDirectory();
     }
-
-    final bundlePath = '${bundleFile.path}.zip';
-    _savedBundles.add((
-      releaseType: releaser.releaseType,
-      platform: platform,
-      version: releaseVersion,
-      file: File(bundlePath),
-    ));
-    logger
-      ..success('''
-
-✅ Built release $releaseVersion (${platform.displayName}). It is not on Shorebird yet.''')
-      ..info(releaser.postReleaseInstructions)
-      ..info(
-        'To publish it to Shorebird, run '
-        '${lightCyan.wrap('shorebird upload ${_shellQuote(bundlePath)}')}\n'
-        'Patches can be made once it is published.',
-      );
   }
 
   /// [path], quoted for the user's shell if it needs to be: in double quotes
@@ -817,72 +871,218 @@ Flutter, it must equal the version of the app that embeds the module.''',
     return "'${path.replaceAll("'", r"'\''")}'";
   }
 
-  /// Creates or reuses the release for [releaseVersion], uploads its
-  /// artifacts, marks it active, and tells the user how to patch it.
-  Future<Release> _publishRelease({
-    required Releaser releaser,
-    required AppMetadata app,
-    required String releaseVersion,
+  /// Publishes the release [manifest] describes: the publish half of
+  /// `shorebird release`, for a release it just built and for one
+  /// `--no-upload` built (`--bundle`).
+  ///
+  /// Checks the build is still the one [manifest] recorded, creates or
+  /// reuses the release, uploads its artifacts and symbols, marks it active,
+  /// and links the build's record in the app's build history to it.
+  /// [postReleaseInstructions] are shown once it is published.
+  @visibleForTesting
+  Future<Release> publishRelease(
+    ReleaseManifest manifest, {
+    String? postReleaseInstructions,
   }) async {
-    final release = await getOrCreateRelease(
-      version: releaseVersion,
-      releasePlatform: releaser.releaseType.releasePlatform,
+    final appId = manifest.appId;
+    final platform = manifest.platform;
+    final app = await codePushClientWrapper.getApp(appId: appId);
+
+    // The server refuses an unsigned release when the app's enterprise
+    // requires patch signing, and the policy may have changed since the
+    // release was built.
+    if ((app.patchSigningRequired ?? false) &&
+        manifest.signing.mode == ReleaseSigningMode.unsigned) {
+      throw CommandError(
+        message:
+            '${app.enterpriseName ?? 'Your enterprise'} requires patch '
+            'signing, but this release was built without it.',
+        hint:
+            'Release again without '
+            '--no-${CommonArguments.patchSigningArg.name}.',
+        exitCode: ExitCode.noPerm,
+      );
+    }
+
+    final checkProgress = logger.progress('Checking the build');
+    try {
+      await releaseBuildCheck.check(manifest);
+    } on ReleaseBuildCheckException catch (error) {
+      checkProgress.fail();
+      throw CommandError(message: error.message, exitCode: ExitCode.data);
+    }
+    checkProgress.complete();
+
+    final existingRelease = await codePushClientWrapper.maybeGetRelease(
+      appId: appId,
+      releaseVersion: manifest.releaseVersion,
     );
-    _buildRun?.releaseId = release.id;
-    await prepareRelease(release: release, releaser: releaser);
-    await blameFailureOn(
-      _buildRun,
-      BuildRunFailureReason.uploadFailed,
-      () async {
-        await releaser.uploadReleaseArtifacts(release: release, appId: appId);
-        await releaser.uploadSupplementArtifact(
+    final isActive = existingRelease?.isActiveOn(platform) ?? false;
+    if (existingRelease != null) {
+      if (!isActive || !await _addsToActiveRelease(existingRelease, manifest)) {
+        codePushClientWrapper.ensureReleaseIsNotActive(
+          release: existingRelease,
+          platform: platform,
+        );
+      }
+      // All artifacts of a release must be built with the same Flutter.
+      if (existingRelease.flutterRevision != manifest.flutterRevision) {
+        final existingFlutter = _formatFlutter(
+          existingRelease.flutterVersion,
+          existingRelease.flutterRevision,
+        );
+        final manifestFlutter = _formatFlutter(
+          manifest.flutterVersion,
+          manifest.flutterRevision,
+        );
+        throw CommandError(
+          message:
+              'Release ${manifest.releaseVersion} was built with Flutter '
+              '$existingFlutter, not $manifestFlutter. All platforms of a '
+              'release must use the same Flutter.',
+          hint:
+              'Re-run with '
+              '--flutter-version=${existingRelease.flutterRevision}, or bump '
+              'the release version to use another Flutter.',
+          exitCode: ExitCode.software,
+        );
+      }
+    }
+
+    printReleaseSummary(
+      app: app,
+      manifest: manifest,
+    );
+
+    final release =
+        existingRelease ??
+        await codePushClientWrapper.createRelease(
+          appId: appId,
+          version: manifest.releaseVersion,
+          flutterRevision: manifest.flutterRevision,
+          flutterVersion: manifest.flutterVersion,
+          platform: platform,
+        );
+    // A release already active on this platform (one this build adds an
+    // architecture to) stays active, so its devices keep getting patches
+    // while this uploads.
+    if (!isActive) {
+      await codePushClientWrapper.updateReleaseStatus(
+        appId: appId,
+        releaseId: release.id,
+        platform: platform,
+        status: ReleaseStatus.draft,
+      );
+    }
+
+    final stagingDirectory = Directory.systemTemp.createTempSync();
+    try {
+      final uploads = await codePushClientWrapper.packageReleaseArtifacts(
+        sources: [...manifest.artifacts, ?manifest.supplement],
+        stagingDirectory: stagingDirectory,
+      );
+      final artifactCount = manifest.artifacts.length;
+      await codePushClientWrapper.uploadReleaseArtifacts(
+        appId: appId,
+        releaseId: release.id,
+        artifacts: uploads.sublist(0, artifactCount),
+        signing: manifest.signing,
+      );
+      // Both uploads run while the release is a draft on this platform, and
+      // `shorebird patch` refuses a release that is not active on its
+      // platform. A run stopped between them leaves a release nothing can
+      // patch until it is released again.
+      if (uploads.length > artifactCount) {
+        await codePushClientWrapper.uploadReleaseArtifacts(
           appId: appId,
           releaseId: release.id,
+          artifacts: uploads.sublist(artifactCount),
+          signing: manifest.signing,
+          message: 'Uploading supplement artifacts',
         );
-        if (app.crashReportingEnabled) {
-          await releaser.uploadSymbolArtifacts(
-            appId: appId,
-            releaseId: release.id,
-          );
-        }
-      },
+      }
+    } finally {
+      stagingDirectory.deleteTemporarySync();
+    }
+    // The manifest holds symbols only if crash reporting was on when the
+    // release was built; they are uploaded only while it is still on.
+    if (app.crashReportingEnabled) {
+      for (final symbols in manifest.symbols) {
+        await codePushClientWrapper.createReleaseSymbols(
+          appId: appId,
+          releaseId: release.id,
+          platform: platform,
+          arch: symbols.arch,
+          format: SymbolsFormat.sbsymbols,
+          symbols: File(symbols.path),
+        );
+      }
+    }
+    await codePushClientWrapper.updateReleaseStatus(
+      appId: appId,
+      releaseId: release.id,
+      platform: platform,
+      status: ReleaseStatus.active,
+      metadata: manifest.metadata,
     );
-    await finalizeRelease(release: release, releaser: releaser);
+    if (manifest.buildRunId case final runId?) {
+      await buildHistory.link(
+        appId: appId,
+        runId: runId,
+        releaseId: release.id,
+      );
+    }
 
-    logger
-      ..success('''
+    logger.success('''
 
-✅ Published Release ${release.version}!''')
-      ..info(releaser.postReleaseInstructions);
+✅ Published Release ${release.version}!''');
+    if (postReleaseInstructions != null) {
+      logger.info(postReleaseInstructions);
+    }
+    printPatchInstructions(manifest);
+    return _refreshReleaseForJson(release);
+  }
 
-    printPatchInstructions(
-      releaser: releaser,
-      releaseVersion: releaseVersion,
-      releaseType: releaser.releaseType,
-      flavor: flavor,
-      target: target,
-    );
-    return release;
+  /// [version] and [revision] as `shorebird flutter versions` shows them.
+  String _formatFlutter(String? version, String revision) =>
+      shorebirdFlutter.formatVersion(revision: revision, version: version);
+
+  /// Whether [manifest]'s build may add its artifacts to [release], which is
+  /// already active on its platform: the rule [Releaser.addsToActiveRelease]
+  /// applies before building. Windows builds one architecture per machine,
+  /// so a build may add an architecture the release doesn't have yet; any
+  /// other platform's release is complete once active.
+  Future<bool> _addsToActiveRelease(
+    Release release,
+    ReleaseManifest manifest,
+  ) async {
+    if (manifest.platform != ReleasePlatform.windows) return false;
+    for (final artifact in manifest.artifacts) {
+      final existing = await codePushClientWrapper.maybeGetReleaseArtifact(
+        appId: release.appId,
+        releaseId: release.id,
+        arch: artifact.arch,
+        platform: manifest.platform,
+      );
+      if (existing != null) return false;
+    }
+    return true;
   }
 
   /// Returns [release] as it is now, for the JSON envelope.
   ///
-  /// The Release in hand predates finalizeRelease, so its status for this
+  /// The Release in hand predates its activation, so its status for this
   /// platform still reads draft. A caller reading the envelope should see the
   /// release as it is now, which costs one fetch and is only paid when there
   /// is an envelope to fill.
   ///
   /// Best-effort, because by this point the release is published: a refresh
   /// that fails must not turn a run that succeeded into a failed one.
-  /// getRelease would do exactly that -- it exits the process, and does it
-  /// with a message about publishing patches, which is not what the user just
-  /// ran. Falling back to the release in hand costs the envelope a stale
-  /// status, no more.
   Future<Release> _refreshReleaseForJson(Release release) async {
     if (!isJsonMode) return release;
     try {
       final refreshed = await codePushClientWrapper.maybeGetRelease(
-        appId: appId,
+        appId: release.appId,
         releaseVersion: release.version,
       );
       return refreshed ?? release;
@@ -896,7 +1096,7 @@ Flutter, it must equal the version of the app that embeds the module.''',
     if (results['dry-run'] == true && !upload) {
       logger.err(
         '--dry-run and --no-upload cannot be used together: --no-upload '
-        'already checks the build without uploading it, and saves it.',
+        'already checks the build without publishing it.',
       );
       throw ProcessExit(ExitCode.usage.code);
     }
@@ -1077,29 +1277,33 @@ Flutter, it must equal the version of the app that embeds the module.''',
     }
   }
 
-  /// Prints a summary of the release to be created.
-  Future<void> printReleaseSummary({
+  /// Prints a summary of the release [manifest] describes, about to be
+  /// published.
+  void printReleaseSummary({
     required AppMetadata app,
-    required String releaseVersion,
-    required String flutterVersion,
-    required ReleasePlatform releasePlatform,
-    ArtifactSigningRequest? signing,
-  }) async {
-    final flutterVersionString = await shorebirdFlutter.getVersionAndRevision();
+    required ReleaseManifest manifest,
+  }) {
+    final flutter = _formatFlutter(
+      manifest.flutterVersion,
+      manifest.flutterRevision,
+    );
     // TODO(bryanoltman): include archs in the summary for android
     // (and other platforms?)
     final summary = [
       '''📱 App: ${lightCyan.wrap(app.displayName)} ${lightCyan.wrap('(${app.appId})')}''',
-      if (flavor != null) '🍧 Flavor: ${lightCyan.wrap(flavor)}',
-      '📦 Release Version: ${lightCyan.wrap(releaseVersion)}',
-      '🕹️  Platform: ${lightCyan.wrap(releasePlatform.name)}',
-      '🐦 Flutter Version: ${lightCyan.wrap(flutterVersionString)}',
-      if (signing?.mode == ReleaseSigningMode.managed)
-        '🔏 Patch Signing: ${lightCyan.wrap('Shorebird-managed key')}'
-      else if (signing?.mode == ReleaseSigningMode.customer)
-        '🔏 Patch Signing: ${lightCyan.wrap('your key')}'
-      else if (signing?.mode == ReleaseSigningMode.unsigned)
-        '🔏 Patch Signing: ${yellow.wrap('off')}',
+      if (manifest.flavor case final flavor?)
+        '🍧 Flavor: ${lightCyan.wrap(flavor)}',
+      '📦 Release Version: ${lightCyan.wrap(manifest.releaseVersion)}',
+      '🕹️  Platform: ${lightCyan.wrap(manifest.platform.name)}',
+      '🐦 Flutter Version: ${lightCyan.wrap(flutter)}',
+      switch (manifest.signing.mode) {
+        ReleaseSigningMode.managed =>
+          '🔏 Patch Signing: ${lightCyan.wrap('Shorebird-managed key')}',
+        ReleaseSigningMode.customer =>
+          '🔏 Patch Signing: ${lightCyan.wrap('your key')}',
+        ReleaseSigningMode.unsigned =>
+          '🔏 Patch Signing: ${yellow.wrap('off')}',
+      },
     ];
 
     logger.info('''
@@ -1110,60 +1314,11 @@ ${summary.join('\n')}
 ''');
   }
 
-  /// Fetches the release with version [version] from the server or creates a
-  /// new release if none exists.
-  Future<Release> getOrCreateRelease({
-    required String version,
-    required ReleasePlatform releasePlatform,
-  }) async {
-    return await codePushClientWrapper.maybeGetRelease(
-          appId: appId,
-          releaseVersion: version,
-        ) ??
-        await codePushClientWrapper.createRelease(
-          appId: appId,
-          version: version,
-          flutterRevision: shorebirdEnv.flutterRevision,
-          platform: releasePlatform,
-        );
-  }
-
-  /// Prepares the release by updating the release status to draft.
-  ///
-  /// A release already active on this platform (one this run adds another
-  /// architecture to, see [Releaser.addsToActiveRelease]) stays active, so
-  /// its devices keep getting patches while this run uploads.
-  Future<void> prepareRelease({
-    required Release release,
-    required Releaser releaser,
-  }) async {
-    if (release.isActiveOn(releaser.releaseType.releasePlatform)) return;
-    await codePushClientWrapper.updateReleaseStatus(
-      appId: appId,
-      releaseId: release.id,
-      platform: releaser.releaseType.releasePlatform,
-      status: ReleaseStatus.draft,
-    );
-  }
-
-  /// Finalizes the release by updating the status to active.
-  Future<void> finalizeRelease({
-    required Release release,
-    required Releaser releaser,
-  }) async {
-    await codePushClientWrapper.updateReleaseStatus(
-      appId: appId,
-      releaseId: release.id,
-      platform: releaser.releaseType.releasePlatform,
-      status: ReleaseStatus.active,
-      metadata: await releaseMetadata(releaser),
-    );
-  }
-
-  /// The metadata recorded on the release when it is marked active.
+  /// The metadata recorded on the release when it is marked active, written
+  /// into its manifest once it is built.
   ///
   /// Writes the build-trace summary first, so its aggregate timings reflect
-  /// the command up to this point (the upload, or saving the bundle).
+  /// the build.
   Future<Json> releaseMetadata(Releaser releaser) async {
     // No-op when tracing wasn't set up (older Flutter pin).
     artifactBuilder.writeBuildTraceSummary();
@@ -1199,22 +1354,17 @@ ${summary.join('\n')}
     return releaser.updatedReleaseMetadata(baseMetadata);
   }
 
-  /// Instructions explaining how to patch the release that was just created.
-  void printPatchInstructions({
-    required Releaser releaser,
-    required String releaseVersion,
-    required ReleaseType releaseType,
-    String? flavor,
-    String? target,
-  }) {
+  /// Instructions explaining how to patch the release [manifest] describes,
+  /// once it is published.
+  void printPatchInstructions(ReleaseManifest manifest) {
     final baseCommand = [
       'shorebird patch',
-      '--platforms=${releaseType.cliName}',
-      if (flavor != null) '--flavor=$flavor',
-      if (target != null) '--target=$target',
+      '--platforms=${manifest.releaseType.cliName}',
+      if (manifest.flavor case final flavor?) '--flavor=$flavor',
+      if (manifest.target case final target?) '--target=$target',
     ].join(' ');
     logger.info(
-      '''To create a patch for this release, run ${lightCyan.wrap('$baseCommand --release-version=$releaseVersion')}''',
+      '''To create a patch for this release, run ${lightCyan.wrap('$baseCommand --release-version=${manifest.releaseVersion}')}''',
     );
   }
 }

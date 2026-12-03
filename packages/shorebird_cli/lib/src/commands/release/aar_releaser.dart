@@ -9,6 +9,7 @@ import 'package:shorebird_cli/src/commands/build_preconditions.dart';
 import 'package:shorebird_cli/src/commands/release/releaser.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_android_artifacts.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
@@ -35,7 +36,7 @@ class AarReleaser extends Releaser {
   );
 
   /// The architectures the built archive actually produced, once
-  /// [prepareReleaseArtifacts] has inspected it.
+  /// [releaseArtifactSources] has inspected it.
   Set<Arch>? _preparedArchitectures;
 
   @override
@@ -113,8 +114,8 @@ class AarReleaser extends Releaser {
       (argResults['release-version'] as String).trim();
 
   @override
-  Future<List<ReleaseArtifactUpload>> prepareReleaseArtifacts({
-    required Directory stagingDirectory,
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources({
+    required Directory extrasDirectory,
   }) async {
     final extractAarProgress = logger.progress('Creating artifacts');
     final extractedAarDir = await shorebirdAndroidArtifacts.extractAar(
@@ -124,8 +125,8 @@ class AarReleaser extends Releaser {
     );
     extractAarProgress.complete();
 
-    final artifacts = codePushClientWrapper
-        .prepareAndroidArchiveReleaseArtifacts(
+    final artifacts = await codePushClientWrapper
+        .androidArchiveReleaseArtifactSources(
           platform: releaseType.releasePlatform,
           aarPath: ShorebirdAndroidArtifacts.aarArtifactPath(
             packageName: shorebirdEnv.androidPackageName!,
@@ -133,6 +134,7 @@ class AarReleaser extends Releaser {
           ),
           extractedAarDir: extractedAarDir.path,
           architectures: architectures,
+          extrasDirectory: extrasDirectory,
         );
     _preparedArchitectures = {
       for (final arch in architectures)
