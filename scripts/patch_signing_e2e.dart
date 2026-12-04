@@ -624,9 +624,12 @@ class AndroidInstall extends Install {
 Future<void> check(String patch, Install install, String? flutter) async {
   final name = '${patch}_${install.mode.label}';
   final stopwatch = Stopwatch()..start();
+  // A strict install refuses a bad signature as it installs, failing the
+  // update; the verdict below reads that from the logs.
   final (:updateLog, :bootLog, label: running) = await updateAndBoot(
     name,
     install.launch,
+    updateMayFail: true,
   );
   final String actual;
   if (running == patch) {
