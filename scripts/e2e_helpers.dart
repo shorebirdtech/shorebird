@@ -271,12 +271,17 @@ typedef Launch =
 
 /// Launches the app twice with [launch]: once to check for an update and
 /// install what the server serves, then once to boot. Throws, naming [name],
-/// if either launch doesn't get that far. Returns both launches' output and
-/// the label the app printed when it booted.
+/// if either launch doesn't get that far, or if the update failed (a network
+/// or server error, or a patch the updater refused), printing that launch's
+/// output: a failed update otherwise shows up only as the wrong label. Pass
+/// [updateMayFail] when a failed update is an outcome the caller checks, such
+/// as a refused signature. Returns both launches' output and the label the
+/// app printed when it booted.
 Future<({String updateLog, String bootLog, String label})> updateAndBoot(
   String name,
-  Launch launch,
-) async {
+  Launch launch, {
+  bool updateMayFail = false,
+}) async {
   final (updated, updateLog) = await launch(
     until: RegExp('Update thread finished|Update failed'),
     timeout: updateTimeout,
@@ -286,6 +291,11 @@ Future<({String updateLog, String bootLog, String label})> updateAndBoot(
       "$name: the update check didn't finish (exited, or ran past "
       '$updateTimeout). Its output:\n$updateLog',
     );
+  }
+  // The wait above stops at a failed update too.
+  if (!updateMayFail && updateLog.contains('Update failed')) {
+    final reason = RegExp('Update failed.*').firstMatch(updateLog)!.group(0);
+    throw Exception('$name: $reason. Its output:\n$updateLog');
   }
   final (booted, bootLog) = await launch(
     until: RegExp('e2e-label: '),

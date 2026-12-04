@@ -171,7 +171,6 @@ Future<void> run(
       'host ${host.name}',
       launcher(host),
     );
-    checkUpdated('host ${host.name} before the patch', updateLog);
     check('host ${host.name} before the patch', 'release', label);
     checkPatchCheck(host, updateLog, releaseVersion, hostVersions);
   }
@@ -191,13 +190,12 @@ Future<void> run(
   );
 
   for (final host in [hostA, hostB]) {
+    // updateAndBoot throws on a failed update, so with host versions B's
+    // patch check finding no release is the server's answer.
     final (:updateLog, bootLog: _, :label) = await updateAndBoot(
       'host ${host.name}',
       launcher(host),
     );
-    // With host versions B's patch check finding no release must be the
-    // server's answer, not a failed request.
-    checkUpdated('host ${host.name} after the patch', updateLog);
     // With host versions only A's version has the release.
     final gets = !hostVersions || host == hostA;
     check(
@@ -230,19 +228,23 @@ Future<void> run(
     'host A updated',
     checked
         ? updateLog
-        : 'Update failed: no update check within $updateTimeout',
+        : 'Update failed: no update check within $updateTimeout\n$updateLog',
   );
   checkPatchCheck(hostA2, updateLog, releaseVersion, hostVersions);
 }
 
 /// Records whether the update check in [log] finished, rather than failing
 /// (a network error or a server error), so that "no patch" is the server's
-/// answer.
-void checkUpdated(String name, String log) => check(
-  '$name: update check',
-  'finished',
-  log.contains('Update failed') ? 'failed' : 'finished',
-);
+/// answer. Prints [log] when it failed, since the row alone doesn't say why.
+void checkUpdated(String name, String log) {
+  final updateFailed = log.contains('Update failed');
+  check(
+    '$name: update check',
+    'finished',
+    updateFailed ? 'failed' : 'finished',
+  );
+  if (updateFailed) print('--- $name: update launch log\n$log');
+}
 
 /// Records a row of the report, failing the run if [actual] isn't [want].
 void check(String name, String want, String actual) {
