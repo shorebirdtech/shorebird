@@ -1152,9 +1152,12 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
   /// each of [architectures] the .aab at [aabPath] packages, extracted from
   /// it as it is uploaded, and the .aab itself.
   ///
-  /// When the .aab can't be read, or packages no libapp.so (a fake bundle in
-  /// a test, say), the stripped native libs the build left under
-  /// `build/app/intermediates` are uploaded instead, where they are.
+  /// Each libapp.so in the .aab is checked now (decompressed, its checksum
+  /// compared), so a damaged one is found before anything is uploaded. When
+  /// the .aab can't be read, one of its libapp.so is damaged, or it packages
+  /// no libapp.so (a fake bundle in a test, say), the stripped native libs
+  /// the build left under `build/app/intermediates` are uploaded instead,
+  /// where they are, as before.
   Future<List<ReleaseArtifactSource>> androidReleaseArtifactSources({
     required ReleasePlatform platform,
     required String projectRoot,
@@ -1179,10 +1182,14 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
       );
     }
 
+    final libappEntry = RegExp(r'^base/lib/[^/]+/libapp\.so$');
     Set<String> entries;
     try {
       entries = aab.existsSync()
-          ? await ArtifactManager.zipFileEntryNames(aab)
+          ? await ArtifactManager.zipFileEntryNames(
+              aab,
+              verify: libappEntry.hasMatch,
+            )
           : const {};
     } on Exception catch (error) {
       logger.detail(
@@ -1194,7 +1201,10 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
     String aabEntry(Arch arch) => 'base/lib/${arch.androidBuildPath}/libapp.so';
 
     final List<ReleaseArtifactSource> archArtifacts;
-    if (architectures.any((arch) => entries.contains(aabEntry(arch)))) {
+    // An .aab that packages any libapp.so is the one source, as before: if it
+    // has none of the requested architectures, that is an error, not a
+    // reason to read the strip output, which may be stale (#3388).
+    if (entries.any(libappEntry.hasMatch)) {
       archArtifacts = _androidArchArtifacts(
         architectures: architectures,
         progress: progress,
@@ -1266,6 +1276,9 @@ Looked in:
   /// Returns the artifacts of an Android archive release: the libapp.so of
   /// each of [architectures] the .aar at [aarPath] packages, extracted from
   /// it as it is uploaded, and the .aar itself.
+  ///
+  /// Every entry of the .aar is checked now (decompressed, its checksum
+  /// compared), so a damaged .aar fails before anything is uploaded.
   Future<List<ReleaseArtifactSource>> androidArchiveReleaseArtifactSources({
     required ReleasePlatform platform,
     required String aarPath,
@@ -1275,7 +1288,10 @@ Looked in:
     final aar = File(aarPath).absolute;
     final Set<String> entries;
     try {
-      entries = await ArtifactManager.zipFileEntryNames(aar);
+      entries = await ArtifactManager.zipFileEntryNames(
+        aar,
+        verify: (_) => true,
+      );
     } on Exception catch (error) {
       _handleErrorAndExit(
         error,

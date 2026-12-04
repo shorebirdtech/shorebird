@@ -452,10 +452,15 @@ class ArtifactManager {
   }
 
   /// The names of the file entries in the zip archive [zip] (such as an
-  /// .aab or an .aar), read without decompressing any of them.
+  /// .aab or an .aar). The entries [verify] accepts are decompressed and
+  /// their checksums checked; no other entry is decompressed.
   ///
-  /// Throws if [zip] can't be read as a zip archive.
-  static Future<Set<String>> zipFileEntryNames(File zip) {
+  /// Throws if [zip] can't be read as a zip archive, or an entry [verify]
+  /// accepts is damaged.
+  static Future<Set<String>> zipFileEntryNames(
+    File zip, {
+    bool Function(String name)? verify,
+  }) {
     final zipPath = zip.path;
     return Isolate.run(() {
       final inputStream = InputFileStream(zipPath);
@@ -463,10 +468,16 @@ class ArtifactManager {
         // Verify the structure so a damaged archive throws instead of listing
         // only the entries before the damage.
         final archive = ZipDecoder().decodeStream(inputStream, verify: true);
-        return {
-          for (final file in archive.files)
-            if (file.isFile) file.name,
-        };
+        final names = <String>{};
+        for (final file in archive.files) {
+          if (!file.isFile) continue;
+          if (verify != null && verify(file.name)) {
+            // Decompressing an entry checks its checksum.
+            file.writeContent(OutputMemoryStream());
+          }
+          names.add(file.name);
+        }
+        return names;
       } finally {
         inputStream.closeSync();
       }
