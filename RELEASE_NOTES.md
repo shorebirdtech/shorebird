@@ -4,6 +4,20 @@
 cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkishan appbundle proto tlsv kingdomseed Peetee Aditya serde bipatch GLES lipo impellerc cmdline symbolicate VoiceOver OverlayPortal Reorderable XCUITest rustls webpki xcconfig boringssl NSURLSession HttpURLConnection DWARF dSYM notarization ContextMenuButtonKind monorepos symlinked GHSA
  -->
 
+## 1.6.154 (December 4, 2026)
+
+- ✨ Apple Silicon-only macOS apps can be released and patched without the
+  `com.apple.security.cs.allow-unsigned-executable-memory` entitlement, as macOS
+  arm64 patches now run through the interpreter like iOS
+- ✨ Apps with `crash_reporting: true` in `shorebird.yaml` capture native crashes
+  and unhandled Dart exceptions on devices and report them on the next launch
+- ✨ iOS and macOS release and patch builds are faster
+- 🐛 `shorebird patch macos` no longer fails on Apple Silicon-only releases
+- 🐛 Devices that switch to a track with a lower patch and back boot the higher
+  patch again
+
+Flutter 3.50.1 and Dart 3.14.0.
+
 ## 1.6.153 (December 4, 2026)
 
 - ✨ `shorebird account billing` shows your plan and overage settings, `shorebird
