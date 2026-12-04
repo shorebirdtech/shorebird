@@ -121,9 +121,7 @@ class MacosReleaser extends Releaser with AppleReleaserMixin {
   );
 
   @override
-  Future<List<ReleaseArtifactSource>> releaseArtifactSources({
-    required Directory extrasDirectory,
-  }) async {
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources() async {
     final appDirectory = artifactManager.getMacOSAppDirectory(flavor: flavor);
     if (appDirectory == null) {
       throw CommandError(

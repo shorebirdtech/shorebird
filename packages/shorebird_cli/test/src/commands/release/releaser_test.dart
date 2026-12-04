@@ -85,9 +85,8 @@ class _TestReleaser extends Releaser {
   List<ReleaseArtifactSource> artifacts = const [];
 
   @override
-  Future<List<ReleaseArtifactSource>> releaseArtifactSources({
-    required Directory extrasDirectory,
-  }) async => artifacts;
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources() async =>
+      artifacts;
 }
 
 void main() {
@@ -135,7 +134,7 @@ void main() {
     setUpAll(() {
       registerFallbackValue(Directory(''));
       registerFallbackValue(ReleasePlatform.linux);
-      registerFallbackValue(<ReleaseArtifactUpload>[]);
+      registerFallbackValue(<ReleaseArtifactSource>[]);
       registerFallbackValue(File(''));
       registerFallbackValue(SymbolImage.release);
       registerFallbackValue(SymbolsFormat.sbsymbols);
@@ -1093,12 +1092,6 @@ void main() {
     });
 
     group('supplementArtifactSource', () {
-      late Directory extrasDirectory;
-
-      setUp(() {
-        extrasDirectory = Directory.systemTemp.createTempSync();
-      });
-
       test('returns null when there is no supplement', () {
         when(
           () => artifactManager.getReleaseSupplementDirectory(
@@ -1107,16 +1100,12 @@ void main() {
           ),
         ).thenReturn(null);
 
-        final result = runWithOverrides(
-          () => releaser.supplementArtifactSource(
-            extrasDirectory: extrasDirectory,
-          ),
-        );
+        final result = runWithOverrides(releaser.supplementArtifactSource);
 
         expect(result, isNull);
       });
 
-      test('copies the supplement directory into the extras directory, to be '
+      test('returns the assembled supplement directory, where it is, to be '
           'zipped as its arch', () {
         setObfuscate(enabled: true);
         File(obfuscationMapPath()).createSync(recursive: true);
@@ -1129,23 +1118,14 @@ void main() {
             create: any(named: 'create'),
           ),
         ).thenReturn(supplementDir);
-        // A file an earlier build left in the copy is not kept.
-        File(p.join(extrasDirectory.path, 'supplement', 'stale'))
-          ..createSync(recursive: true)
-          ..writeAsStringSync('stale');
 
-        final result = runWithOverrides(
-          () => releaser.supplementArtifactSource(
-            extrasDirectory: extrasDirectory,
-          ),
-        );
+        final result = runWithOverrides(releaser.supplementArtifactSource);
 
-        final copy = Directory(p.join(extrasDirectory.path, 'supplement'));
         expect(
           result,
           equals(
             ReleaseArtifactSource(
-              path: copy.absolute.path,
+              path: supplementDir.absolute.path,
               packaging: ReleaseArtifactPackaging.zip,
               zipName: 'test_supplement',
               name: 'supplement',
@@ -1156,10 +1136,11 @@ void main() {
           ),
         );
         expect(
-          File(p.join(copy.path, 'obfuscation_map.json')).existsSync(),
+          File(
+            p.join(supplementDir.path, 'obfuscation_map.json'),
+          ).existsSync(),
           isTrue,
         );
-        expect(File(p.join(copy.path, 'stale')).existsSync(), isFalse);
       });
     });
   });

@@ -387,17 +387,9 @@ void main() {
     });
 
     group('releaseArtifactSources', () {
-      late Directory stagingDirectory;
-
-      setUp(() {
-        stagingDirectory = Directory.systemTemp.createTempSync();
-      });
-
       test('returns the bundle, to be zipped', () async {
         final result = await runWithOverrides(
-          () => releaser.releaseArtifactSources(
-            extrasDirectory: stagingDirectory,
-          ),
+          () => releaser.releaseArtifactSources(),
         );
 
         expect(

@@ -7,12 +7,10 @@ import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/commands/build_preconditions.dart';
 import 'package:shorebird_cli/src/commands/release/releaser.dart';
-import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_android_artifacts.dart';
-import 'package:shorebird_cli/src/shorebird_command.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 
 /// {@template aar_releaser}
@@ -114,17 +112,7 @@ class AarReleaser extends Releaser {
       (argResults['release-version'] as String).trim();
 
   @override
-  Future<List<ReleaseArtifactSource>> releaseArtifactSources({
-    required Directory extrasDirectory,
-  }) async {
-    final extractAarProgress = logger.progress('Creating artifacts');
-    final extractedAarDir = await shorebirdAndroidArtifacts.extractAar(
-      packageName: shorebirdEnv.androidPackageName!,
-      buildNumber: buildNumber,
-      unzipFn: extractVerifiedZip,
-    );
-    extractAarProgress.complete();
-
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources() async {
     final artifacts = await codePushClientWrapper
         .androidArchiveReleaseArtifactSources(
           platform: releaseType.releasePlatform,
@@ -132,9 +120,7 @@ class AarReleaser extends Releaser {
             packageName: shorebirdEnv.androidPackageName!,
             buildNumber: buildNumber,
           ),
-          extractedAarDir: extractedAarDir.path,
           architectures: architectures,
-          extrasDirectory: extrasDirectory,
         );
     _preparedArchitectures = {
       for (final arch in architectures)

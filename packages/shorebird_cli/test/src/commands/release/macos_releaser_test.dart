@@ -794,7 +794,6 @@ void main() {
       const podfileLockContent = 'podfile-lock';
 
       late Directory appDirectory;
-      late Directory stagingDirectory;
 
       setUp(() {
         when(
@@ -802,7 +801,6 @@ void main() {
         ).thenReturn(projectRoot);
 
         appDirectory = Directory.systemTemp.createTempSync();
-        stagingDirectory = Directory.systemTemp.createTempSync();
 
         when(
           () => artifactManager.getMacOSAppDirectory(),
@@ -821,9 +819,7 @@ void main() {
         test('exits with an error saying the .app was not found', () async {
           await expectLater(
             () => runWithOverrides(
-              () => releaser.releaseArtifactSources(
-                extrasDirectory: stagingDirectory,
-              ),
+              () => releaser.releaseArtifactSources(),
             ),
             exitsWithError(
               message:
@@ -838,9 +834,7 @@ void main() {
 
       test('returns the app, to be archived with ditto', () async {
         final result = await runWithOverrides(
-          () => releaser.releaseArtifactSources(
-            extrasDirectory: stagingDirectory,
-          ),
+          () => releaser.releaseArtifactSources(),
         );
 
         expect(

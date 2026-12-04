@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/args.dart';
-import 'package:io/io.dart' show copyPathSync;
 import 'package:mason_logger/mason_logger.dart';
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
@@ -243,16 +242,15 @@ abstract class Releaser {
     }
   }
 
-  /// Returns the artifacts of the release that was built: the files and
-  /// directories the build left, and any file Shorebird has to write for
-  /// them (e.g. each architecture's compiled Dart code, copied out of an
-  /// app bundle), written into [extrasDirectory].
+  /// Returns the artifacts of the release that was built, where the build
+  /// left them, and how each is packaged for upload. Nothing is copied or
+  /// written: a file Shorebird uploads that the build didn't write as is
+  /// (e.g. each architecture's compiled Dart code, inside an app bundle) is
+  /// taken from the build's output as it is uploaded.
   ///
   /// The supplement artifact is described separately, by
   /// [supplementArtifactSource].
-  Future<List<ReleaseArtifactSource>> releaseArtifactSources({
-    required Directory extrasDirectory,
-  });
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources();
 
   /// Creates a copy of [metadata] with releaser-specific fields updated.
   Future<UpdateReleaseMetadata> updatedReleaseMetadata(
@@ -618,19 +616,14 @@ abstract class Releaser {
     return supplementDir;
   }
 
-  /// Returns the supplement artifact (e.g. obfuscation map), copied into
-  /// `<extrasDirectory>/supplement`, so a later patch build can't change it
-  /// before it is published. Null if the build has no supplement.
-  ReleaseArtifactSource? supplementArtifactSource({
-    required Directory extrasDirectory,
-  }) {
+  /// Returns the supplement artifact (e.g. obfuscation map), assembled
+  /// where [assembleSupplementDirectory] puts it. Null if the build has no
+  /// supplement.
+  ReleaseArtifactSource? supplementArtifactSource() {
     final supplementDir = assembleSupplementDirectory();
     if (supplementDir == null) return null;
-    final copy = Directory(p.join(extrasDirectory.path, 'supplement'));
-    if (copy.existsSync()) copy.deleteSync(recursive: true);
-    copyPathSync(supplementDir.path, copy.path);
     return ReleaseArtifactSource(
-      path: copy.absolute.path,
+      path: supplementDir.absolute.path,
       packaging: ReleaseArtifactPackaging.zip,
       zipName: supplementArtifactArch,
       name: 'supplement',
@@ -644,26 +637,6 @@ abstract class Releaser {
       canSideload: false,
     );
   }
-
-  /// Copies each symbol index [extractSymbolIndexes] wrote into
-  /// `<extrasDirectory>/symbols/`, and returns them, so they outlive the
-  /// temporary `--split-debug-info` directory and a later patch build.
-  Future<List<ReleaseManifestSymbols>> copySymbolIndexes({
-    required Directory extrasDirectory,
-  }) async => [
-    for (final MapEntry(key: arch, value: index) in _symbolIndexes.entries)
-      await () async {
-        final copy = File(
-          p.join(extrasDirectory.path, 'symbols', '${arch.arch}.sbsymbols'),
-        )..parent.createSync(recursive: true);
-        index.copySync(copy.path);
-        return (
-          arch: arch.arch,
-          path: copy.absolute.path,
-          sha256: await sha256OfFile(copy),
-        );
-      }(),
-  ];
 
   /// Extracts a SBSY v1 index from each architecture's debug info when
   /// [crashReportingEnabled] is true, so a crash report's program counter

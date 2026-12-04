@@ -902,7 +902,6 @@ $body
 
       late Directory xcarchiveDirectory;
       late Directory iosAppDirectory;
-      late Directory stagingDirectory;
 
       setUp(() {
         when(() => argResults['codesign']).thenReturn(codesign);
@@ -912,7 +911,6 @@ $body
 
         xcarchiveDirectory = Directory.systemTemp.createTempSync();
         iosAppDirectory = Directory.systemTemp.createTempSync();
-        stagingDirectory = Directory.systemTemp.createTempSync();
 
         when(
           artifactManager.getXcarchiveDirectory,
@@ -929,9 +927,7 @@ $body
 
       test('returns the xcarchive and the Runner.app', () async {
         final result = await runWithOverrides(
-          () => iosReleaser.releaseArtifactSources(
-            extrasDirectory: stagingDirectory,
-          ),
+          () => iosReleaser.releaseArtifactSources(),
         );
 
         final podfileLockHash =

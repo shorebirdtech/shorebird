@@ -535,12 +535,6 @@ void main() {
     });
 
     group('releaseArtifactSources', () {
-      late Directory stagingDirectory;
-
-      setUp(() {
-        stagingDirectory = Directory.systemTemp.createTempSync();
-      });
-
       group('when release directory does not exist', () {
         setUp(() {
           releaseDirectory.deleteSync();
@@ -549,9 +543,7 @@ void main() {
         test('fails progress, exits', () async {
           await expectLater(
             () => runWithOverrides(
-              () => releaser.releaseArtifactSources(
-                extrasDirectory: stagingDirectory,
-              ),
+              () => releaser.releaseArtifactSources(),
             ),
             exitsWithError(
               message: startsWith('No release directory found at'),
@@ -565,9 +557,7 @@ void main() {
       group('when release directory exists', () {
         test('returns the release directory, to be zipped', () async {
           final result = await runWithOverrides(
-            () => releaser.releaseArtifactSources(
-              extrasDirectory: stagingDirectory,
-            ),
+            () => releaser.releaseArtifactSources(),
           );
 
           expect(
@@ -588,9 +578,7 @@ void main() {
         test('uses the arm64 name on an arm64 machine', () async {
           when(() => abi.hostArchitecture).thenReturn('arm64');
           final result = await runWithOverrides(
-            () => releaser.releaseArtifactSources(
-              extrasDirectory: stagingDirectory,
-            ),
+            () => releaser.releaseArtifactSources(),
           );
           expect(result.single.arch, equals('win_archive_arm64'));
         });
