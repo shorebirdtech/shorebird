@@ -8,8 +8,13 @@ name: e2e
 # another. Inputs a run ignores (patch_matrix without cli_ref,
 # flutter_version without cli_version) are left out, as in the concurrency
 # group. A scheduled run is plain "e2e".
+#
+# A dispatch given cache_key ends its name with " key=<cache_key>": the
+# Flutter release gate's hash of every input of the run (its dispatch inputs
+# and this workflow's commit), which it matches to count an earlier green run
+# at the same inputs instead of dispatching again.
 run-name: >-
-  e2e${{ inputs.cli_ref && format(' cli_ref={0}', inputs.cli_ref) || '' }}${{ inputs.cli_ref && inputs.patch_matrix && ' patch_matrix' || '' }}${{ inputs.cli_version && format(' cli_version={0}', inputs.cli_version) || '' }}${{ inputs.cli_version && inputs.flutter_version && format(' flutter_version={0}', inputs.flutter_version) || '' }}
+  e2e${{ inputs.cli_ref && format(' cli_ref={0}', inputs.cli_ref) || '' }}${{ inputs.cli_ref && inputs.patch_matrix && ' patch_matrix' || '' }}${{ inputs.cli_version && format(' cli_version={0}', inputs.cli_version) || '' }}${{ inputs.cli_version && inputs.flutter_version && format(' flutter_version={0}', inputs.flutter_version) || '' }}${{ inputs.cache_key && format(' key={0}', inputs.cache_key) || '' }}
 
 concurrency:
   # A cli_ref dispatch tests one CLI ref (with the patch matrix only when
@@ -63,6 +68,14 @@ on:
           The Flutter version or commit SHA the cli_version job releases
           with; the release gate passes the candidate's commit. Read only
           with cli_version: without it the dispatch is a full run.
+        required: false
+        type: string
+      cache_key:
+        description: >-
+          The Flutter release gate's cache key for this run: a hash of its
+          inputs, shown in the run name so the gate can find it. The run
+          doesn't read it. Leave it empty when dispatching by hand: a
+          wrong key could make the gate count this run as a pass.
         required: false
         type: string
   schedule:
