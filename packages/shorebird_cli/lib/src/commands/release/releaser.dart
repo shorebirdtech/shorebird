@@ -402,6 +402,10 @@ abstract class Releaser {
     if (!hasSplitDebugInfo &&
         crashReportingEnabled &&
         debugInfoFileNames.isNotEmpty) {
+      if (keepsSymbolIndexes) {
+        buildArgs.add('--split-debug-info=$defaultSplitDebugInfoPath');
+        return;
+      }
       _tempSplitDebugInfoDirectory ??= Directory.systemTemp.createTempSync(
         'shorebird_symbols_',
       );
@@ -466,15 +470,21 @@ abstract class Releaser {
   /// upload both sit behind this gate.
   bool crashReportingEnabled = false;
 
+  /// Whether the symbol indexes this build extracts must outlive the run,
+  /// for a release published later (`shorebird release --no-upload`). Then
+  /// a build given no `--split-debug-info` writes its debug info, and the
+  /// indexes beside it, into `build/shorebird/symbols/` (where `--obfuscate`
+  /// puts them) instead of a temporary directory.
+  bool keepsSymbolIndexes = false;
+
   /// Temporary `--split-debug-info` directory created when
   /// [crashReportingEnabled] is true on a build that did not pass one.
-  /// Deleted once the release is built (its indexes are copied out by
-  /// [copySymbolIndexes]) or [runReleaseBuild] fails.
+  /// Deleted once the release is published or [runReleaseBuild] fails.
   Directory? _tempSplitDebugInfoDirectory;
 
   /// Deletes the temporary `--split-debug-info` directory, if this run made
   /// one, and forgets the symbol indexes written into it. `shorebird release`
-  /// calls this once the indexes are uploaded, or saved into a bundle.
+  /// calls this once the release is published.
   void deleteTempSplitDebugInfoDirectory() {
     final directory = _tempSplitDebugInfoDirectory;
     if (directory == null) return;
@@ -485,8 +495,9 @@ abstract class Releaser {
 
   /// Where this release's build writes its Dart symbols: the
   /// `--split-debug-info` directory the user passed, the default Shorebird
-  /// adds for an obfuscated release, or the temporary directory created for
-  /// crash reporting symbol extraction. Null when the build writes none.
+  /// adds for an obfuscated release, or the directory added for crash
+  /// reporting symbol extraction (temporary unless [keepsSymbolIndexes]).
+  /// Null when the build writes none.
   ///
   /// Read back off the arguments [runReleaseBuild] builds rather than from
   /// the user's argument alone, so it answers with the directory the build
@@ -500,8 +511,13 @@ abstract class Releaser {
       ),
     );
     if (splitDebugInfo != null) buildArgs.add(splitDebugInfo);
+    final keptForCrashReporting =
+        keepsSymbolIndexes &&
+        crashReportingEnabled &&
+        debugInfoFileNames.isNotEmpty;
     return splitDebugInfoDirectory(buildArgs) ??
-        _tempSplitDebugInfoDirectory?.path;
+        _tempSplitDebugInfoDirectory?.path ??
+        (keptForCrashReporting ? defaultSplitDebugInfoPath : null);
   }
 
   /// The name the build gives each architecture's debug info in
@@ -550,8 +566,8 @@ abstract class Releaser {
   /// frame after the patch's code.
   Map<Arch, File> _symbolIndexes = const {};
 
-  /// The SBSY v1 indexes [extractSymbolIndexes] wrote, by architecture: what
-  /// [copySymbolIndexes] copies for the release manifest.
+  /// The SBSY v1 indexes [extractSymbolIndexes] wrote, by architecture:
+  /// what `shorebird release` uploads, or lists in a release manifest.
   Map<Arch, File> get symbolIndexes => _symbolIndexes;
 
   /// Platform subdirectory for the supplement directory (e.g. 'android',

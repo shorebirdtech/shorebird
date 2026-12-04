@@ -162,6 +162,8 @@ void main() {
       Map<String, String> dartCode = const {},
       List<ReleaseManifestSymbols> symbols = const [],
       ReleaseArtifactSource? supplement,
+      String? supplementSha256,
+      String releaseVersion = '1.0.0+1',
     }) => ReleaseManifest(
       file: ReleaseManifest.fileFor(
         projectRoot: projectRoot,
@@ -169,7 +171,7 @@ void main() {
       ),
       appId: 'app-id',
       releaseType: releaseType,
-      releaseVersion: '1.0.0+1',
+      releaseVersion: releaseVersion,
       flutterRevision: 'deadbeef',
       shorebirdVersion: '1.6.0',
       metadata: const {},
@@ -178,6 +180,7 @@ void main() {
       dartCode: dartCode,
       symbols: symbols,
       supplement: supplement,
+      supplementSha256: supplementSha256,
     );
 
     group('machOCodeHash', () {
@@ -313,6 +316,17 @@ void main() {
         );
       });
 
+      test('reads no Dart code when not asked to', () async {
+        final aab = writeZip('app.aab', aabEntries());
+        final result = await releaseBuildCheck.probe(
+          releaseType: ReleaseType.android,
+          path: aab.path,
+          dartCode: false,
+        );
+        expect(result.dartCode, isEmpty);
+        expect(result.hasShorebirdEngine, isTrue);
+      });
+
       test('says an app bundle with a stock engine was built without '
           'Shorebird', () async {
         final aab = writeZip('app.aab', aabEntries(engine: flutterEngine));
@@ -328,11 +342,17 @@ void main() {
         await expectLater(
           probe(ReleaseType.android, aab.path),
           throwsA(
-            isA<ReleaseBuildCheckException>().having(
-              (e) => e.message,
-              'message',
-              contains('it has no AndroidManifest.xml'),
-            ),
+            isA<ReleaseBuildCheckException>()
+                .having(
+                  (e) => e.problem,
+                  'problem',
+                  contains('it has no AndroidManifest.xml'),
+                )
+                .having(
+                  (e) => e.kind,
+                  'kind',
+                  ReleaseBuildCheckKind.unreadable,
+                ),
           ),
         );
       });
@@ -562,31 +582,122 @@ void main() {
       });
     });
 
-    group('check', () {
+    group('checkBuilt', () {
       late File aab;
-      late File libapp;
 
       setUp(() {
         aab = writeZip('build/app.aab', aabEntries());
-        libapp = writeFile(
-          'build/shorebird/release-android/aarch64/libapp.so',
-          utf8.encode('dart code'),
+      });
+
+      Future<void> checkBuilt({String releaseVersion = '1.0.0+1'}) =>
+          releaseBuildCheck.checkBuilt(
+            releaseType: ReleaseType.android,
+            path: aab.path,
+            appId: 'app-id',
+            releaseVersion: releaseVersion,
+          );
+
+      Matcher refusedWith(ReleaseBuildCheckKind kind, Object problem) =>
+          throwsA(
+            isA<ReleaseBuildCheckException>()
+                .having((e) => e.kind, 'kind', kind)
+                .having((e) => e.problem, 'problem', problem)
+                .having((e) => e.hint, 'hint', isNull),
+          );
+
+      test('passes the build just made', () async {
+        await expectLater(checkBuilt(), completes);
+      });
+
+      test('passes whatever its Dart code', () async {
+        writeZip('build/app.aab', aabEntries(libapp: utf8.encode('other')));
+        await expectLater(checkBuilt(), completes);
+      });
+
+      test('finds a build without the Shorebird engine', () async {
+        writeZip('build/app.aab', aabEntries(engine: flutterEngine));
+        await expectLater(
+          checkBuilt(),
+          refusedWith(
+            ReleaseBuildCheckKind.engine,
+            contains('was built without Shorebird'),
+          ),
         );
+      });
+
+      test("finds another app's build", () async {
+        writeZip('build/app.aab', aabEntries(appId: 'other-app'));
+        await expectLater(
+          checkBuilt(),
+          refusedWith(
+            ReleaseBuildCheckKind.appId,
+            contains('is a build of Shorebird app other-app'),
+          ),
+        );
+      });
+
+      test('finds a build with no app ID', () async {
+        writeZip(
+          'build/app.aab',
+          aabEntries()
+            ..['base/assets/flutter_assets/shorebird.yaml'] = utf8.encode(
+              'base_url: x\n',
+            ),
+        );
+        await expectLater(
+          checkBuilt(),
+          refusedWith(
+            ReleaseBuildCheckKind.appId,
+            contains('has no Shorebird app ID'),
+          ),
+        );
+      });
+
+      test('finds another version', () async {
+        await expectLater(
+          checkBuilt(releaseVersion: '2.0.0+1'),
+          refusedWith(
+            ReleaseBuildCheckKind.version,
+            contains('is version 1.0.0+1, but the release is 2.0.0+1'),
+          ),
+        );
+      });
+
+      test('finds a build it cannot read', () async {
+        aab.writeAsStringSync('not a zip');
+        await expectLater(
+          checkBuilt(),
+          refusedWith(
+            ReleaseBuildCheckKind.unreadable,
+            startsWith('Could not read'),
+          ),
+        );
+      });
+    });
+
+    group('check', () {
+      late File aab;
+
+      setUp(() {
+        aab = writeZip('build/app.aab', aabEntries());
       });
 
       ReleaseManifest androidManifest({
         List<ReleaseManifestSymbols> symbols = const [],
         ReleaseArtifactSource? supplement,
+        String? supplementSha256,
+        String releaseVersion = '1.0.0+1',
       }) => manifestFor(
         ReleaseType.android,
         [
           ReleaseArtifactSource(
-            path: libapp.path,
+            path: aab.path,
+            packaging: ReleaseArtifactPackaging.zipEntry,
+            entry: 'base/lib/arm64-v8a/libapp.so',
             name: 'aarch64',
             arch: 'aarch64',
             platform: ReleasePlatform.android,
             canSideload: false,
-            sha256: sha(utf8.encode('dart code')),
           ),
           ReleaseArtifactSource(
             path: aab.path,
@@ -599,14 +710,30 @@ void main() {
         dartCode: {'arm64-v8a': sha(utf8.encode('dart code'))},
         symbols: symbols,
         supplement: supplement,
+        supplementSha256: supplementSha256,
+        releaseVersion: releaseVersion,
       );
 
-      Matcher refusedWith(Object message) => throwsA(
-        isA<ReleaseBuildCheckException>().having(
-          (e) => e.message,
-          'message',
-          message,
+      const rebuild = 'shorebird release android --no-upload';
+
+      Matcher refusedWith(
+        ReleaseBuildCheckKind kind,
+        Object problem, {
+        Object hint = anything,
+      }) => throwsA(
+        isA<ReleaseBuildCheckException>()
+            .having((e) => e.kind, 'kind', kind)
+            .having((e) => e.problem, 'problem', problem)
+            .having((e) => e.hint, 'hint', hint),
+      );
+
+      /// The hint to put the build back at [path], or build again.
+      Matcher putBack(String path) => allOf(
+        contains(
+          'Put the build `shorebird release --no-upload` made back at '
+          '${p.relative(path)} (re-signed is fine)',
         ),
+        contains('build again with `$rebuild`'),
       );
 
       test('passes the build the manifest recorded', () async {
@@ -628,15 +755,19 @@ void main() {
         );
       });
 
-      test('refuses a missing file', () async {
+      test('refuses a missing file of the build', () async {
         aab.deleteSync();
         await expectLater(
           releaseBuildCheck.check(androidManifest()),
-          refusedWith(allOf(contains(aab.path), contains('is missing'))),
+          refusedWith(
+            ReleaseBuildCheckKind.files,
+            allOf(contains(p.relative(aab.path)), contains('is missing')),
+            hint: putBack(aab.path),
+          ),
         );
       });
 
-      test('refuses a missing directory', () async {
+      test('refuses a missing supplement', () async {
         await expectLater(
           releaseBuildCheck.check(
             androidManifest(
@@ -650,21 +781,17 @@ void main() {
               ),
             ),
           ),
-          refusedWith(contains('is missing')),
+          refusedWith(
+            ReleaseBuildCheckKind.files,
+            allOf(contains('is missing'), contains('Shorebird wrote it')),
+            hint: equals('Build the release again with `$rebuild`.'),
+          ),
         );
       });
 
-      test('refuses a file Shorebird wrote that changed', () async {
-        libapp.writeAsStringSync('changed');
-        await expectLater(
-          releaseBuildCheck.check(androidManifest()),
-          refusedWith(allOf(contains(libapp.path), contains('changed since'))),
-        );
-      });
-
-      test('refuses a directory Shorebird wrote that changed', () async {
+      test('refuses a supplement that changed', () async {
         final supplement = Directory(
-          p.join(projectRoot.path, 'build', 'shorebird', 'supplement'),
+          p.join(projectRoot.path, 'build', 'android', 'shorebird'),
         )..createSync(recursive: true);
         final map = File(p.join(supplement.path, 'map.json'))
           ..writeAsStringSync('{}');
@@ -675,18 +802,28 @@ void main() {
           arch: 'android_supplement',
           platform: ReleasePlatform.android,
           canSideload: false,
-          sha256: await ReleaseManifest.sha256OfDirectory(supplement),
         );
+        final hash = await ReleaseManifest.sha256OfDirectory(supplement);
         await expectLater(
-          releaseBuildCheck.check(androidManifest(supplement: source)),
+          releaseBuildCheck.check(
+            androidManifest(supplement: source, supplementSha256: hash),
+          ),
           completes,
         );
 
         map.writeAsStringSync('{"edited": true}');
         await expectLater(
-          releaseBuildCheck.check(androidManifest(supplement: source)),
+          releaseBuildCheck.check(
+            androidManifest(supplement: source, supplementSha256: hash),
+          ),
           refusedWith(
-            allOf(contains(supplement.path), contains('changed since')),
+            ReleaseBuildCheckKind.files,
+            allOf(
+              contains(p.relative(supplement.path)),
+              contains('changed since'),
+              contains('must not change'),
+            ),
+            hint: equals('Build the release again with `$rebuild`.'),
           ),
         );
       });
@@ -698,12 +835,24 @@ void main() {
         ];
         await expectLater(
           releaseBuildCheck.check(androidManifest(symbols: symbols)),
-          refusedWith(contains('changed since')),
+          refusedWith(ReleaseBuildCheckKind.files, contains('changed since')),
         );
         index.deleteSync();
         await expectLater(
           releaseBuildCheck.check(androidManifest(symbols: symbols)),
-          refusedWith(contains('is missing')),
+          refusedWith(ReleaseBuildCheckKind.files, contains('is missing')),
+        );
+      });
+
+      test('refuses a build it cannot read', () async {
+        aab.writeAsStringSync('not a zip');
+        await expectLater(
+          releaseBuildCheck.check(androidManifest()),
+          refusedWith(
+            ReleaseBuildCheckKind.unreadable,
+            startsWith('Could not read ${p.relative(aab.path)}'),
+            hint: putBack(aab.path),
+          ),
         );
       });
 
@@ -711,7 +860,14 @@ void main() {
         writeZip('build/app.aab', aabEntries(engine: flutterEngine));
         await expectLater(
           releaseBuildCheck.check(androidManifest()),
-          refusedWith(contains('was built without Shorebird')),
+          refusedWith(
+            ReleaseBuildCheckKind.engine,
+            contains('was built without Shorebird'),
+            hint: allOf(
+              contains('not one from `flutter build` or Xcode'),
+              contains('build again with `$rebuild`'),
+            ),
+          ),
         );
       });
 
@@ -719,28 +875,22 @@ void main() {
         writeZip('build/app.aab', aabEntries(appId: 'other-app'));
         await expectLater(
           releaseBuildCheck.check(androidManifest()),
-          refusedWith(contains('is a build of Shorebird app other-app')),
+          refusedWith(
+            ReleaseBuildCheckKind.appId,
+            contains('is a build of Shorebird app other-app'),
+            hint: putBack(aab.path),
+          ),
         );
       });
 
       test('refuses another version', () async {
-        final manifest = androidManifest();
         await expectLater(
-          releaseBuildCheck.check(
-            ReleaseManifest(
-              file: manifest.file,
-              appId: manifest.appId,
-              releaseType: manifest.releaseType,
-              releaseVersion: '2.0.0+1',
-              flutterRevision: manifest.flutterRevision,
-              shorebirdVersion: manifest.shorebirdVersion,
-              metadata: manifest.metadata,
-              artifacts: manifest.artifacts,
-              signing: manifest.signing,
-              dartCode: manifest.dartCode,
-            ),
+          releaseBuildCheck.check(androidManifest(releaseVersion: '2.0.0+1')),
+          refusedWith(
+            ReleaseBuildCheckKind.version,
+            contains('is version 1.0.0+1, but the release is 2.0.0+1'),
+            hint: putBack(aab.path),
           ),
-          refusedWith(contains('is version 1.0.0+1, but')),
         );
       });
 
@@ -749,14 +899,37 @@ void main() {
         await expectLater(
           releaseBuildCheck.check(androidManifest()),
           refusedWith(
+            ReleaseBuildCheckKind.dartCode,
             allOf(
               contains('The compiled Dart code in'),
               contains('(arm64-v8a)'),
-              contains('was rebuilt or replaced since'),
+              contains('was rebuilt or replaced with another since'),
             ),
+            hint: putBack(aab.path),
           ),
         );
       });
+    });
+
+    test('mainArtifact is the first that is not an entry of another', () {
+      const entry = ReleaseArtifactSource(
+        path: 'app.aab',
+        packaging: ReleaseArtifactPackaging.zipEntry,
+        entry: 'base/lib/arm64-v8a/libapp.so',
+        name: 'aarch64',
+        arch: 'aarch64',
+        platform: ReleasePlatform.android,
+        canSideload: false,
+      );
+      const aab = ReleaseArtifactSource(
+        path: 'app.aab',
+        name: 'aab',
+        arch: 'aab',
+        platform: ReleasePlatform.android,
+        canSideload: true,
+      );
+      expect(ReleaseBuildCheck.mainArtifact([entry, aab]), equals(aab));
+      expect(ReleaseBuildCheck.mainArtifact([entry]), equals(entry));
     });
   });
 }

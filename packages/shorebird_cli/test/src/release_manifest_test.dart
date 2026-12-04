@@ -51,12 +51,13 @@ void main() {
           artifacts ??
           [
             ReleaseArtifactSource(
-              path: inProject('build/shorebird/release-android/aarch64/a.so'),
+              path: inProject('build/app/outputs/app-release.aab'),
+              packaging: ReleaseArtifactPackaging.zipEntry,
+              entry: 'base/lib/arm64-v8a/libapp.so',
               name: 'aarch64',
               arch: 'aarch64',
               platform: ReleasePlatform.android,
               canSideload: false,
-              sha256: 'hash',
             ),
             ReleaseArtifactSource(
               path: inProject('build/app/outputs/app-release.aab'),
@@ -67,7 +68,7 @@ void main() {
             ),
           ],
       supplement: ReleaseArtifactSource(
-        path: inProject('build/shorebird/release-android/supplement'),
+        path: inProject('build/android/shorebird'),
         packaging: ReleaseArtifactPackaging.zip,
         zipName: 'android_supplement',
         name: 'supplement',
@@ -75,6 +76,7 @@ void main() {
         platform: ReleasePlatform.android,
         canSideload: false,
       ),
+      supplementSha256: 'supplement-hash',
       symbols: symbols,
     );
 
@@ -162,19 +164,83 @@ void main() {
       });
     });
 
-    test('keeps its own files in a directory named after it', () {
+    test('is in the project two directories above it', () {
+      expect(manifest().projectRoot.path, equals(projectRoot.absolute.path));
+    });
+
+    test('names each file of the build to sign once', () {
       expect(
-        manifest().extrasDirectory.path,
+        manifest().filesToSign,
+        equals([inProject('build/app/outputs/app-release.aab')]),
+      );
+      final xcarchive = inProject('build/ios/archive/Runner.xcarchive');
+      expect(
+        manifest(
+          artifacts: [
+            ReleaseArtifactSource(
+              path: xcarchive,
+              packaging: ReleaseArtifactPackaging.xcarchive,
+              name: 'xcarchive',
+              arch: 'xcarchive',
+              platform: ReleasePlatform.ios,
+              canSideload: false,
+            ),
+            ReleaseArtifactSource(
+              path: p.join(xcarchive, 'Products', 'Applications', 'Runner.app'),
+              packaging: ReleaseArtifactPackaging.zip,
+              name: 'runner.app',
+              arch: 'runner',
+              platform: ReleasePlatform.ios,
+              canSideload: true,
+            ),
+          ],
+        ).filesToSign,
+        equals([xcarchive]),
+      );
+    });
+
+    test('says how to build it again', () {
+      expect(
+        manifest().rebuildCommand,
         equals(
-          p.join(
-            projectRoot.absolute.path,
-            'build',
-            'shorebird',
-            'release-android',
-          ),
+          'shorebird release android --no-upload --flavor=internal '
+          '--target=lib/main_dev.dart',
         ),
       );
-      expect(manifest().projectRoot.path, equals(projectRoot.absolute.path));
+    });
+
+    test('explains itself to a person who opens it', () {
+      final json = writtenJson(manifest());
+      expect(
+        json.keys.take(4),
+        equals(['about', 'to_publish', 'files_to_sign', 're_signing']),
+      );
+      expect(
+        json['about'],
+        contains(
+          'release 1.0.0+1 (android) of Shorebird app app-id, built but not '
+          'yet published',
+        ),
+      );
+      expect(
+        json['to_publish'],
+        equals(
+          'In the project directory, run: shorebird release --bundle '
+          'build/shorebird/release-android.json',
+        ),
+      );
+      expect(
+        json['files_to_sign'],
+        equals(['build/app/outputs/app-release.aab']),
+      );
+      expect(
+        (json['artifacts'] as List).map((a) => (a as Map)['changes']),
+        everyElement(startsWith('Part of the build: may be re-signed')),
+      );
+      expect(
+        (json['supplement'] as Map)['changes'],
+        startsWith('Written by Shorebird'),
+      );
     });
 
     test('writes paths relative to the project', () {
@@ -183,7 +249,7 @@ void main() {
       expect(
         (json['artifacts'] as List).map((a) => (a as Map)['path']),
         equals([
-          'build/shorebird/release-android/aarch64/a.so',
+          'build/app/outputs/app-release.aab',
           'build/app/outputs/app-release.aab',
         ]),
       );
@@ -193,7 +259,9 @@ void main() {
       final symbols = [
         (
           arch: 'aarch64',
-          path: inProject('build/shorebird/release-android/symbols/a'),
+          path: inProject(
+            'build/shorebird/symbols/app.android-arm64.sbsymbols',
+          ),
           sha256: 'symbols-hash',
         ),
       ];
@@ -216,6 +284,7 @@ void main() {
       expect(read.buildRunId, equals(42));
       expect(read.artifacts, equals(written.artifacts));
       expect(read.supplement, equals(written.supplement));
+      expect(read.supplementSha256, equals('supplement-hash'));
       expect(read.symbols, equals(symbols));
     });
 
@@ -342,6 +411,16 @@ void main() {
         expect(
           () => ReleaseManifest.read(file),
           refusedWith(contains('unknown architecture "sparc"')),
+        );
+      });
+
+      test('refuses an archive entry with no entry named', () {
+        final json = writtenJson(manifest());
+        ((json['artifacts'] as List).first as Map)['entry'] = null;
+        writeJson(json);
+        expect(
+          () => ReleaseManifest.read(file),
+          refusedWith(contains('but not which entry')),
         );
       });
 

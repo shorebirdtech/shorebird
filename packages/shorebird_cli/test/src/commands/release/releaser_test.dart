@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/args.dart';
-import 'package:crypto/crypto.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as p;
@@ -17,7 +16,6 @@ import 'package:shorebird_cli/src/config/config.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/release_artifact_source.dart';
-import 'package:shorebird_cli/src/release_manifest.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
@@ -297,6 +295,27 @@ void main() {
           final secondArgs = <String>[];
           releaser.addSplitDebugInfoDefault(secondArgs);
           expect(splitDebugInfoDirectory(secondArgs), equals(tempPath));
+        },
+      );
+
+      test(
+        'adds build/shorebird/symbols when crash reporting is on and the '
+        'symbol indexes must be kept',
+        () {
+          releaser
+            ..crashReportingEnabled = true
+            ..keepsSymbolIndexes = true;
+          final buildArgs = <String>[];
+          releaser.addSplitDebugInfoDefault(buildArgs);
+
+          expect(
+            buildArgs,
+            equals(['--split-debug-info=$defaultSplitDebugInfoPath']),
+          );
+          expect(
+            releaser.splitDebugInfoPath,
+            equals(defaultSplitDebugInfoPath),
+          );
         },
       );
 
@@ -957,79 +976,6 @@ void main() {
           ),
         ).called(1);
       });
-    });
-
-    group('copySymbolIndexes', () {
-      late Directory extrasDirectory;
-
-      setUp(() {
-        releaser.crashReportingEnabled = true;
-        setObfuscate(enabled: true);
-        extrasDirectory = Directory.systemTemp.createTempSync();
-      });
-
-      File debugInfo(String name) =>
-          File(p.join(projectRoot.path, defaultSplitDebugInfoPath, name))
-            ..createSync(recursive: true)
-            ..writeAsStringSync('debug info');
-
-      Future<List<ReleaseManifestSymbols>> copy() => runWithOverrides(
-        () => releaser.copySymbolIndexes(extrasDirectory: extrasDirectory),
-      );
-
-      test('copies each extracted SBSY v1 index into the extras '
-          'directory', () async {
-        debugInfo('app.test-arm64.symbols');
-        runWithOverrides(releaser.extractSymbolIndexes);
-
-        final symbols = await copy();
-
-        final copied = File(
-          p.join(extrasDirectory.path, 'symbols', 'aarch64.sbsymbols'),
-        );
-        expect(copied.readAsStringSync(), equals('an index'));
-        expect(symbols, hasLength(1));
-        expect(symbols.single.arch, equals('aarch64'));
-        expect(symbols.single.path, equals(copied.absolute.path));
-        expect(
-          symbols.single.sha256,
-          equals(sha256.convert(utf8.encode('an index')).toString()),
-        );
-      });
-
-      test('copies nothing when crash reporting is off', () async {
-        releaser.crashReportingEnabled = false;
-        debugInfo('app.test-arm64.symbols');
-        runWithOverrides(releaser.extractSymbolIndexes);
-
-        expect(await copy(), isEmpty);
-      });
-
-      test('copies nothing when no index was extracted', () async {
-        debugInfo('app.test-arm64.symbols');
-
-        expect(await copy(), isEmpty);
-      });
-
-      test(
-        "copies nothing when the index on disk is a previous build's",
-        () async {
-          final arm64 = debugInfo('app.test-arm64.symbols');
-          File(p.setExtension(arm64.path, '.sbsymbols'))
-            ..createSync(recursive: true)
-            ..writeAsStringSync('an index from an earlier build');
-          when(
-            () => symbolExtractor.writeIndex(
-              debugInfo: any(named: 'debugInfo'),
-              output: any(named: 'output'),
-              image: any(named: 'image'),
-            ),
-          ).thenReturn(null);
-          runWithOverrides(releaser.extractSymbolIndexes);
-
-          expect(await copy(), isEmpty);
-        },
-      );
     });
 
     group('deleteTempSplitDebugInfoDirectory', () {

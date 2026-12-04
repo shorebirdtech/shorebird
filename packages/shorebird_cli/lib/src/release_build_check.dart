@@ -21,19 +21,53 @@ final releaseBuildCheckRef = create(ReleaseBuildCheck.new);
 /// The [ReleaseBuildCheck] instance available in the current zone.
 ReleaseBuildCheck get releaseBuildCheck => read(releaseBuildCheckRef);
 
+/// Which of [ReleaseBuildCheck]'s checks found a problem.
+enum ReleaseBuildCheckKind {
+  /// A file the manifest lists is missing, or one Shorebird wrote changed.
+  files('files'),
+
+  /// The build's Flutter engine has no Shorebird updater.
+  engine('engine'),
+
+  /// The build is for another Shorebird app.
+  appId('app_id'),
+
+  /// The build is another version.
+  version('version'),
+
+  /// The build's compiled Dart code is not the code the manifest recorded.
+  dartCode('dart_code'),
+
+  /// The build could not be read.
+  unreadable('unreadable');
+
+  const ReleaseBuildCheckKind(this.jsonName);
+
+  /// The kind's name in build history.
+  final String jsonName;
+}
+
 /// {@template release_build_check_exception}
-/// Thrown when the files a [ReleaseManifest] points at are not the build it
-/// recorded.
+/// Thrown when a build is not the one a release is for: what [kind] of
+/// check found it, the [problem], and, publishing a release manifest, what
+/// to do about it.
 /// {@endtemplate}
 class ReleaseBuildCheckException implements Exception {
   /// {@macro release_build_check_exception}
-  const ReleaseBuildCheckException(this.message);
+  const ReleaseBuildCheckException(this.kind, this.problem, {this.hint});
+
+  /// Which check found the problem.
+  final ReleaseBuildCheckKind kind;
 
   /// What is wrong, said so it stands alone.
-  final String message;
+  final String problem;
+
+  /// What to do about it, for `shorebird release --bundle`. Null for a build
+  /// just made, where there is nothing to put back.
+  final String? hint;
 
   @override
-  String toString() => message;
+  String toString() => problem;
 }
 
 /// {@template release_build_probe}
@@ -64,146 +98,217 @@ class ReleaseBuildProbe {
   final Map<String, String> dartCode;
 }
 
-/// Checks that the files a [ReleaseManifest] points at are still the build
-/// it recorded, before they are published.
+/// Checks that a build is the release Shorebird is publishing.
 ///
-/// The build may be changed in place after `shorebird release --no-upload`
-/// (re-signed, or post-processed), so signatures and whole-file hashes of
-/// the build's own output are never compared. In order, it checks that:
+/// Publishing a release manifest (`shorebird release --bundle`), [check]
+/// checks that the files the manifest points at are still the build it
+/// recorded. The build may be changed in place after `shorebird release
+/// --no-upload` (re-signed, or post-processed), so signatures and whole-file
+/// hashes of the build's own output are never compared. In order, it checks
+/// that:
 ///
 /// 1. every file the manifest lists is there, and the ones Shorebird wrote
-///    are unchanged;
+///    (the supplement, symbol indexes) are unchanged;
 /// 2. the build was made with Shorebird: its Flutter engine holds the
 ///    Shorebird updater;
 /// 3. it is for the manifest's Shorebird app, at the manifest's version;
 /// 4. its compiled Dart code is the code the manifest recorded.
 ///
+/// Right after a build, [checkBuilt] runs only 2 and 3: the others can't
+/// fail then.
+///
 /// This catches accidents, such as a build rebuilt or overwritten since
 /// the manifest was written, not tampering.
 class ReleaseBuildCheck {
   /// The artifact of [artifacts] that is the build's own output and that
-  /// [probe] reads: the first one Shorebird didn't write.
+  /// [probe] reads: the first one that isn't an entry of another (each
+  /// Android architecture's libapp.so, in the .aab).
   static ReleaseArtifactSource mainArtifact(
     List<ReleaseArtifactSource> artifacts,
   ) => artifacts.firstWhere(
-    (artifact) => artifact.sha256 == null,
+    (artifact) => artifact.packaging != ReleaseArtifactPackaging.zipEntry,
     orElse: () => artifacts.first,
   );
 
-  /// Reads what [path], the main artifact of a [releaseType] build, holds.
+  /// [path] as it is shown: relative to the working directory, the project
+  /// directory a release is published from.
+  static String _display(String path) => p.relative(path);
+
+  /// Reads what [path], the main artifact of a [releaseType] build, holds:
+  /// with [dartCode], the hashes of its compiled Dart code too.
   ///
-  /// Throws a [ReleaseBuildCheckException] if it can't be read.
+  /// Throws a [ReleaseBuildCheckException] of
+  /// [ReleaseBuildCheckKind.unreadable] if it can't be read.
   Future<ReleaseBuildProbe> probe({
     required ReleaseType releaseType,
     required String path,
+    bool dartCode = true,
   }) async {
     try {
       return switch (releaseType) {
-        ReleaseType.android => await Isolate.run(() => _probeAab(path)),
-        ReleaseType.aar => await Isolate.run(() => _probeAar(path)),
-        ReleaseType.ios => await Isolate.run(() => _probeXcarchive(path)),
-        ReleaseType.iosFramework => await Isolate.run(
-          () => _probeXcframework(path),
+        ReleaseType.android => await Isolate.run(
+          () => _probeAab(path, hashDartCode: dartCode),
         ),
-        ReleaseType.macos => await Isolate.run(() => _probeMacosApp(path)),
-        ReleaseType.linux => await Isolate.run(() => _probeLinuxBundle(path)),
+        ReleaseType.aar => await Isolate.run(
+          () => _probeAar(path, hashDartCode: dartCode),
+        ),
+        ReleaseType.ios => await Isolate.run(
+          () => _probeXcarchive(path, hashDartCode: dartCode),
+        ),
+        ReleaseType.iosFramework => await Isolate.run(
+          () => _probeXcframework(path, hashDartCode: dartCode),
+        ),
+        ReleaseType.macos => await Isolate.run(
+          () => _probeMacosApp(path, hashDartCode: dartCode),
+        ),
+        ReleaseType.linux => await Isolate.run(
+          () => _probeLinuxBundle(path, hashDartCode: dartCode),
+        ),
         ReleaseType.windows => await Isolate.run(
-          () => _probeWindowsRelease(path),
+          () => _probeWindowsRelease(path, hashDartCode: dartCode),
         ),
       };
-    } on ReleaseBuildCheckException {
-      rethrow;
     } on Exception catch (error) {
-      throw ReleaseBuildCheckException('Could not read $path ($error).');
+      throw ReleaseBuildCheckException(
+        ReleaseBuildCheckKind.unreadable,
+        'Could not read ${_display(path)} ($error).',
+      );
     }
+  }
+
+  /// Checks the build `shorebird release` just made, whose main artifact is
+  /// at [path]: that its engine has the Shorebird updater, and that it is
+  /// app [appId] at [releaseVersion]. Reads [path] (see [probe]), but not
+  /// its compiled Dart code.
+  ///
+  /// Throws a [ReleaseBuildCheckException], with no hint, saying what is
+  /// wrong.
+  Future<void> checkBuilt({
+    required ReleaseType releaseType,
+    required String path,
+    required String appId,
+    required String releaseVersion,
+  }) async {
+    final probed = await probe(
+      releaseType: releaseType,
+      path: path,
+      dartCode: false,
+    );
+    _checkProbe(
+      probed,
+      path: path,
+      appId: appId,
+      releaseVersion: releaseVersion,
+    );
   }
 
   /// Checks the files [manifest] points at, as the class describes.
   ///
-  /// Throws a [ReleaseBuildCheckException] saying what is wrong.
+  /// Throws a [ReleaseBuildCheckException] saying what is wrong, and what to
+  /// do about it.
   Future<void> check(ReleaseManifest manifest) async {
+    final manifestPath = _display(manifest.file.path);
+    final rebuild = 'build again with `${manifest.rebuildCommand}`';
+    String putBack(String path) =>
+        'Put the build `shorebird release --no-upload` made back at '
+        '${_display(path)} (re-signed is fine), or $rebuild.';
     final rebuildHint =
-        'Build it again with `shorebird release '
-        '${manifest.releaseType.cliName} --no-upload`, or publish it from the '
-        'project directory it was built in.';
+        'Build the release again with '
+        '`${manifest.rebuildCommand}`.';
 
     // 1. Every file is there; the ones Shorebird wrote are unchanged.
-    final listed = [
-      ...manifest.artifacts,
-      ?manifest.supplement,
-    ];
-    for (final artifact in listed) {
-      final exists = artifact.packaging == ReleaseArtifactPackaging.file
-          ? File(artifact.path).existsSync()
-          : Directory(artifact.path).existsSync();
+    for (final artifact in manifest.artifacts) {
+      final exists = switch (artifact.packaging) {
+        ReleaseArtifactPackaging.file ||
+        ReleaseArtifactPackaging.zipEntry => File(artifact.path).existsSync(),
+        _ => Directory(artifact.path).existsSync(),
+      };
       if (!exists) {
         throw ReleaseBuildCheckException(
-          '${artifact.path}, which ${manifest.file.path} lists, is missing. '
-          '$rebuildHint',
+          ReleaseBuildCheckKind.files,
+          '${_display(artifact.path)} is missing. $manifestPath lists it as '
+          'part of the build.',
+          hint: putBack(artifact.path),
         );
       }
-      if (artifact.sha256 case final expected?) {
-        final actual = artifact.packaging == ReleaseArtifactPackaging.file
-            ? await sha256OfFile(File(artifact.path))
-            : await ReleaseManifest.sha256OfDirectory(Directory(artifact.path));
-        if (actual != expected) {
-          throw ReleaseBuildCheckException(
-            '${artifact.path} changed since ${manifest.file.path} was '
-            'written. $rebuildHint',
-          );
-        }
+    }
+    Future<void> checkUnchanged(
+      String path, {
+      required String? expected,
+      required bool directory,
+    }) async {
+      final exists = directory
+          ? Directory(path).existsSync()
+          : File(path).existsSync();
+      if (!exists) {
+        throw ReleaseBuildCheckException(
+          ReleaseBuildCheckKind.files,
+          '${_display(path)} is missing. Shorebird wrote it when it built '
+          'the release $manifestPath describes.',
+          hint: rebuildHint,
+        );
       }
+      if (expected == null) return;
+      final actual = directory
+          ? await ReleaseManifest.sha256OfDirectory(Directory(path))
+          : await ReleaseManifest.sha256OfFile(File(path));
+      if (actual != expected) {
+        throw ReleaseBuildCheckException(
+          ReleaseBuildCheckKind.files,
+          '${_display(path)} changed since $manifestPath was written. '
+          'Shorebird wrote it when it built this release, and it must not '
+          'change: a later `shorebird release` or `shorebird patch` may have '
+          'rewritten it.',
+          hint: rebuildHint,
+        );
+      }
+    }
+
+    if (manifest.supplement case final supplement?) {
+      await checkUnchanged(
+        supplement.path,
+        expected: manifest.supplementSha256,
+        directory: true,
+      );
     }
     for (final symbols in manifest.symbols) {
-      final file = File(symbols.path);
-      if (!file.existsSync()) {
-        throw ReleaseBuildCheckException(
-          '${symbols.path}, which ${manifest.file.path} lists, is missing. '
-          '$rebuildHint',
-        );
-      }
-      if (await sha256OfFile(file) != symbols.sha256) {
-        throw ReleaseBuildCheckException(
-          '${symbols.path} changed since ${manifest.file.path} was written. '
-          '$rebuildHint',
-        );
-      }
-    }
-
-    final main = mainArtifact(manifest.artifacts);
-    final probed = await probe(
-      releaseType: manifest.releaseType,
-      path: main.path,
-    );
-    final name = main.path;
-
-    // 2. Built with Shorebird.
-    if (probed.hasShorebirdEngine == false) {
-      throw ReleaseBuildCheckException(
-        '$name was built without Shorebird: its Flutter engine has no '
-        'Shorebird updater, so it could never take a patch. Publish the '
-        'build `shorebird release --no-upload` made, not one from '
-        '`flutter build` or Xcode.',
+      await checkUnchanged(
+        symbols.path,
+        expected: symbols.sha256,
+        directory: false,
       );
     }
 
-    // 3. The manifest's app and version.
-    if (probed.shorebirdYaml case final yaml?) {
-      final appId = _appIdIn(yaml);
-      if (appId != manifest.appId) {
-        throw ReleaseBuildCheckException(
-          '$name is a build of Shorebird app $appId, but '
-          '${manifest.file.path} is for app ${manifest.appId}. $rebuildHint',
-        );
-      }
+    final main = mainArtifact(manifest.artifacts).path;
+    final ReleaseBuildProbe probed;
+    try {
+      probed = await probe(releaseType: manifest.releaseType, path: main);
+    } on ReleaseBuildCheckException catch (error) {
+      throw ReleaseBuildCheckException(
+        error.kind,
+        error.problem,
+        hint: putBack(main),
+      );
     }
-    if (probed.version case final version?) {
-      if (version != manifest.releaseVersion) {
-        throw ReleaseBuildCheckException(
-          '$name is version $version, but ${manifest.file.path} is release '
-          '${manifest.releaseVersion}. $rebuildHint',
-        );
-      }
+
+    // 2 and 3. Built with Shorebird, for the manifest's app and version.
+    try {
+      _checkProbe(
+        probed,
+        path: main,
+        appId: manifest.appId,
+        releaseVersion: manifest.releaseVersion,
+      );
+    } on ReleaseBuildCheckException catch (error) {
+      throw ReleaseBuildCheckException(
+        error.kind,
+        error.problem,
+        hint: error.kind == ReleaseBuildCheckKind.engine
+            ? 'Put the build `shorebird release --no-upload` made back at '
+                  '${_display(main)} (re-signed is fine), not one from '
+                  '`flutter build` or Xcode, or $rebuild.'
+            : putBack(main),
+      );
     }
 
     // 4. The manifest's compiled Dart code.
@@ -215,10 +320,52 @@ class ReleaseBuildCheck {
     ];
     if (differences.isNotEmpty) {
       throw ReleaseBuildCheckException(
-        'The compiled Dart code in $name (${differences.join(', ')}) is not '
-        'the code ${manifest.file.path} recorded: the build was rebuilt or '
-        'replaced since. $rebuildHint',
+        ReleaseBuildCheckKind.dartCode,
+        'The compiled Dart code in ${_display(main)} '
+        '(${differences.join(', ')}) is not the code $manifestPath '
+        'recorded: the build was rebuilt or replaced with another since. '
+        "(Re-signing it doesn't change its code.)",
+        hint: putBack(main),
       );
+    }
+  }
+
+  /// Checks [probed], read from the build at [path], has the Shorebird
+  /// engine and is app [appId] at [releaseVersion], where it says.
+  static void _checkProbe(
+    ReleaseBuildProbe probed, {
+    required String path,
+    required String appId,
+    required String releaseVersion,
+  }) {
+    final name = _display(path);
+    if (probed.hasShorebirdEngine == false) {
+      throw ReleaseBuildCheckException(
+        ReleaseBuildCheckKind.engine,
+        '$name was built without Shorebird: its Flutter engine has no '
+        'Shorebird updater, so it could never take a patch.',
+      );
+    }
+    if (probed.shorebirdYaml case final yaml?) {
+      final builtAppId = _appIdIn(yaml);
+      if (builtAppId != appId) {
+        throw ReleaseBuildCheckException(
+          ReleaseBuildCheckKind.appId,
+          builtAppId == null
+              ? '$name has no Shorebird app ID in its shorebird.yaml, but '
+                    'the release is for app $appId.'
+              : '$name is a build of Shorebird app $builtAppId, but the '
+                    'release is for app $appId.',
+        );
+      }
+    }
+    if (probed.version case final version?) {
+      if (version != releaseVersion) {
+        throw ReleaseBuildCheckException(
+          ReleaseBuildCheckKind.version,
+          '$name is version $version, but the release is $releaseVersion.',
+        );
+      }
     }
   }
 
@@ -240,7 +387,10 @@ class ReleaseBuildCheck {
   static final _aarLibapp = RegExp(r'^jni/([^/]+)/libapp\.so$');
   static const _aarShorebirdYaml = 'assets/flutter_assets/shorebird.yaml';
 
-  static ReleaseBuildProbe _probeAab(String path) {
+  static ReleaseBuildProbe _probeAab(
+    String path, {
+    required bool hashDartCode,
+  }) {
     final input = InputFileStream(path);
     try {
       final dartCode = <String, String>{};
@@ -252,6 +402,7 @@ class ReleaseBuildCheck {
         if (!entry.isFile) continue;
         final name = entry.name;
         if (_aabLibapp.firstMatch(name) case final match?) {
+          if (!hashDartCode) continue;
           dartCode[match.group(1)!] = sha256.convert(entry.content).toString();
         } else if (_aabLibflutter.hasMatch(name)) {
           engines.add(hasShorebirdUpdater(entry.content));
@@ -277,7 +428,10 @@ class ReleaseBuildCheck {
 
   /// An Android archive carries neither the engine (a separate Maven
   /// artifact) nor a version (the module's version is `--release-version`).
-  static ReleaseBuildProbe _probeAar(String path) {
+  static ReleaseBuildProbe _probeAar(
+    String path, {
+    required bool hashDartCode,
+  }) {
     final input = InputFileStream(path);
     try {
       final dartCode = <String, String>{};
@@ -287,6 +441,7 @@ class ReleaseBuildCheck {
         if (!entry.isFile) continue;
         final name = entry.name;
         if (_aarLibapp.firstMatch(name) case final match?) {
+          if (!hashDartCode) continue;
           dartCode[match.group(1)!] = sha256.convert(entry.content).toString();
         } else if (name == _aarShorebirdYaml) {
           shorebirdYaml = utf8.decode(entry.content, allowMalformed: true);
@@ -301,7 +456,10 @@ class ReleaseBuildCheck {
     }
   }
 
-  static ReleaseBuildProbe _probeXcarchive(String path) {
+  static ReleaseBuildProbe _probeXcarchive(
+    String path, {
+    required bool hashDartCode,
+  }) {
     final applications = Directory(p.join(path, 'Products', 'Applications'));
     final app = applications.existsSync()
         ? applications
@@ -317,9 +475,10 @@ class ReleaseBuildCheck {
     final appFramework = p.join(frameworks, 'App.framework');
     return ReleaseBuildProbe(
       dartCode: {
-        'App.framework': machOCodeHash(
-          File(p.join(appFramework, 'App')).readAsBytesSync(),
-        ),
+        if (hashDartCode)
+          'App.framework': machOCodeHash(
+            File(p.join(appFramework, 'App')).readAsBytesSync(),
+          ),
       },
       hasShorebirdEngine: _engineHasUpdater(
         p.join(frameworks, 'Flutter.framework', 'Flutter'),
@@ -332,7 +491,10 @@ class ReleaseBuildCheck {
   }
 
   /// A module's version is `--release-version`, so it has none to check.
-  static ReleaseBuildProbe _probeXcframework(String path) {
+  static ReleaseBuildProbe _probeXcframework(
+    String path, {
+    required bool hashDartCode,
+  }) {
     final slices = Directory(path)
         .listSync()
         .whereType<Directory>()
@@ -349,10 +511,13 @@ class ReleaseBuildCheck {
     final engine = p.join(p.dirname(path), 'ShorebirdFlutter.xcframework');
     return ReleaseBuildProbe(
       dartCode: {
-        for (final slice in slices)
-          '${p.basename(slice.path)}/App.framework': machOCodeHash(
-            File(p.join(slice.path, 'App.framework', 'App')).readAsBytesSync(),
-          ),
+        if (hashDartCode)
+          for (final slice in slices)
+            '${p.basename(slice.path)}/App.framework': machOCodeHash(
+              File(
+                p.join(slice.path, 'App.framework', 'App'),
+              ).readAsBytesSync(),
+            ),
       },
       hasShorebirdEngine: _xcframeworkEngineHasUpdater(engine),
       shorebirdYaml: _readIfExists(
@@ -366,14 +531,18 @@ class ReleaseBuildCheck {
     );
   }
 
-  static ReleaseBuildProbe _probeMacosApp(String path) {
+  static ReleaseBuildProbe _probeMacosApp(
+    String path, {
+    required bool hashDartCode,
+  }) {
     final frameworks = p.join(path, 'Contents', 'Frameworks');
     final appFramework = p.join(frameworks, 'App.framework', 'Versions', 'A');
     return ReleaseBuildProbe(
       dartCode: {
-        'App.framework': machOCodeHash(
-          File(p.join(appFramework, 'App')).readAsBytesSync(),
-        ),
+        if (hashDartCode)
+          'App.framework': machOCodeHash(
+            File(p.join(appFramework, 'App')).readAsBytesSync(),
+          ),
       },
       hasShorebirdEngine: _engineHasUpdater(
         p.join(
@@ -393,7 +562,10 @@ class ReleaseBuildCheck {
     );
   }
 
-  static ReleaseBuildProbe _probeLinuxBundle(String path) {
+  static ReleaseBuildProbe _probeLinuxBundle(
+    String path, {
+    required bool hashDartCode,
+  }) {
     final versionJson = File(
       p.join(path, 'data', 'flutter_assets', 'version.json'),
     );
@@ -403,7 +575,10 @@ class ReleaseBuildCheck {
       version = '${json['version']}+${json['build_number']}';
     }
     return ReleaseBuildProbe(
-      dartCode: {'libapp.so': _sha256(p.join(path, 'lib', 'libapp.so'))},
+      dartCode: {
+        if (hashDartCode)
+          'libapp.so': _sha256(p.join(path, 'lib', 'libapp.so')),
+      },
       hasShorebirdEngine: _engineHasUpdater(
         p.join(path, 'lib', 'libflutter_linux_gtk.so'),
       ),
@@ -416,16 +591,20 @@ class ReleaseBuildCheck {
 
   /// A Windows build's version is in its .exe's resources, which only
   /// Windows can read, so it is not checked here.
-  static ReleaseBuildProbe _probeWindowsRelease(String path) =>
-      ReleaseBuildProbe(
-        dartCode: {'app.so': _sha256(p.join(path, 'data', 'app.so'))},
-        hasShorebirdEngine: _engineHasUpdater(
-          p.join(path, 'flutter_windows.dll'),
-        ),
-        shorebirdYaml: _readIfExists(
-          p.join(path, 'data', 'flutter_assets', 'shorebird.yaml'),
-        ),
-      );
+  static ReleaseBuildProbe _probeWindowsRelease(
+    String path, {
+    required bool hashDartCode,
+  }) => ReleaseBuildProbe(
+    dartCode: {
+      if (hashDartCode) 'app.so': _sha256(p.join(path, 'data', 'app.so')),
+    },
+    hasShorebirdEngine: _engineHasUpdater(
+      p.join(path, 'flutter_windows.dll'),
+    ),
+    shorebirdYaml: _readIfExists(
+      p.join(path, 'data', 'flutter_assets', 'shorebird.yaml'),
+    ),
+  );
 
   /// Whether the engine xcframework at [path] has a slice, and every slice
   /// holds the Shorebird updater.

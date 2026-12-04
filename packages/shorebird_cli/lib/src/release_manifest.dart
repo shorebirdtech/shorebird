@@ -25,18 +25,23 @@ class ReleaseManifestException implements Exception {
 /// One architecture's SBSY v1 symbol index: what crash symbolication reads
 /// to name a crash report's frames. `arch` is the name the server knows the
 /// architecture by (e.g. `aarch64`).
-typedef ReleaseManifestSymbols = ({String arch, String path, String sha256});
+/// `sha256` is the index's SHA-256, set in a manifest that is written, so
+/// publishing it can tell the index was rewritten since.
+typedef ReleaseManifestSymbols = ({String arch, String path, String? sha256});
 
 /// {@template release_manifest}
-/// A release that was built, as `shorebird release` publishes it: a small
-/// JSON file under `build/shorebird/` that points at the files the build
-/// left (where Flutter left them, and Shorebird's own files beside the
-/// manifest), with everything known when it was built.
+/// A release that was built, as `shorebird release` publishes it: the files
+/// the build left, where it left them, with everything known when it was
+/// built.
 ///
-/// `shorebird release` writes one for each platform it builds and publishes
-/// from it. With `--no-upload` it stops once the manifest is written, and
-/// `shorebird release --bundle <manifest>` publishes it later, from the same
-/// project directory (or a copy of it).
+/// `shorebird release` publishes one as soon as it is built, from memory.
+/// `shorebird release --no-upload` writes it instead, as a small JSON file
+/// under `build/shorebird/`, and `shorebird release --bundle <manifest>`
+/// publishes it later, from the same project directory (or a copy of it),
+/// after the build's own files may have been re-signed or replaced in place.
+/// Nothing is copied out of the build: a file Shorebird uploads that is
+/// derived from the build (each architecture's libapp.so, in an .aab) is
+/// taken from it when it is published.
 ///
 /// Paths are relative to the project, which is two directories above the
 /// manifest. [formatVersion] is the stable contract between the CLI that
@@ -55,14 +60,15 @@ class ReleaseManifest {
     required this.releaseVersion,
     required this.flutterRevision,
     required this.shorebirdVersion,
-    required this.metadata,
     required this.artifacts,
     required this.signing,
     required this.dartCode,
     this.flutterVersion,
     this.flavor,
     this.target,
+    this.metadata,
     this.supplement,
+    this.supplementSha256,
     this.symbols = const [],
     this.buildRunId,
     this.postReleaseInstructions,
@@ -99,15 +105,6 @@ class ReleaseManifest {
   /// The project the build was made in: two directories above [file].
   Directory get projectRoot => file.absolute.parent.parent.parent;
 
-  /// The directory beside [file] holding the files Shorebird wrote for this
-  /// build (copies of each architecture's compiled Dart code, symbol
-  /// indexes, the supplement).
-  Directory get extrasDirectory => extrasDirectoryFor(file);
-
-  /// The [extrasDirectory] of the manifest at [file].
-  static Directory extrasDirectoryFor(File file) =>
-      Directory(p.withoutExtension(file.absolute.path));
-
   /// The Shorebird app ID the release belongs to.
   final String appId;
 
@@ -133,14 +130,22 @@ class ReleaseManifest {
   /// The version of the Shorebird CLI that built the release.
   final String shorebirdVersion;
 
-  /// The release metadata sent when the release is marked active.
-  final Json metadata;
+  /// The release metadata sent when the release is marked active. Null for a
+  /// release published as soon as it is built, whose metadata is made when
+  /// it is activated, so it covers the upload.
+  final Json? metadata;
 
   /// The artifacts to upload.
   final List<ReleaseArtifactSource> artifacts;
 
-  /// The supplement artifact (e.g. obfuscation map), if the build made one.
+  /// The supplement artifact (e.g. obfuscation map), if the build made one,
+  /// where it was assembled (`build/<platform>/shorebird/`).
   final ReleaseArtifactSource? supplement;
+
+  /// The SHA-256 of [supplement] (see [sha256OfDirectory]), set in a manifest
+  /// that is written, so publishing it can tell it was rewritten since (by a
+  /// later build of the same platform, say).
+  final String? supplementSha256;
 
   /// How the build is signed for patch signing, recorded on each artifact.
   final ArtifactSigningRequest signing;
@@ -180,6 +185,7 @@ class ReleaseManifest {
     metadata: metadata,
     artifacts: artifacts,
     supplement: supplement,
+    supplementSha256: supplementSha256,
     signing: signing,
     symbols: symbols,
     dartCode: dartCode,
@@ -196,44 +202,102 @@ class ReleaseManifest {
   static String _resolve(Directory projectRoot, String path) =>
       p.normalize(p.joinAll([projectRoot.path, ...path.split('/')]));
 
-  Json _describe(ReleaseArtifactSource artifact) => {
+  /// The files of the build that may be re-signed or replaced in place
+  /// before it is published: the paths of [artifacts], without those inside
+  /// another (an iOS build's Runner.app, inside its .xcarchive) or listed
+  /// twice (an Android build's .aab, which its libapp.so entries also name).
+  List<String> get filesToSign {
+    final paths = <String>[];
+    for (final artifact in artifacts) {
+      final path = artifact.path;
+      if (paths.any((other) => other == path || p.isWithin(other, path))) {
+        continue;
+      }
+      paths.add(path);
+    }
+    return paths;
+  }
+
+  /// The command that builds this release again, as it was built.
+  String get rebuildCommand => [
+    'shorebird release ${releaseType.cliName} --no-upload',
+    if (flavor case final flavor?) '--flavor=$flavor',
+    if (target case final target?) '--target=$target',
+  ].join(' ');
+
+  static const _mayChange =
+      'Part of the build: may be re-signed or replaced at this path before '
+      'publishing.';
+  static const _mustNotChange =
+      'Written by Shorebird when the release was built: must not change.';
+
+  Json _describe(ReleaseArtifactSource artifact, {required String changes}) => {
     'path': _relative(artifact.path),
+    'changes': changes,
     'packaging': artifact.packaging.jsonName,
+    'entry': artifact.entry,
     'zip_name': artifact.zipName,
     'name': artifact.name,
     'arch': artifact.arch,
     'can_sideload': artifact.canSideload,
     'podfile_lock_hash': artifact.podfileLockHash,
-    'sha256': artifact.sha256,
   };
 
-  /// This manifest as JSON.
-  Json toJson() => {
-    'format_version': formatVersion,
-    'app_id': appId,
-    'flavor': flavor,
-    'target': target,
-    'release_type': releaseType.cliName,
-    'release_version': releaseVersion,
-    'flutter_revision': flutterRevision,
-    'flutter_version': flutterVersion,
-    'shorebird_version': shorebirdVersion,
-    'build_run_id': buildRunId,
-    'signing': signing.toJson(),
-    'dart_code': dartCode,
-    'artifacts': [for (final artifact in artifacts) _describe(artifact)],
-    'supplement': supplement == null ? null : _describe(supplement!),
-    'symbols': [
-      for (final entry in symbols)
-        {
-          'arch': entry.arch,
-          'path': _relative(entry.path),
-          'sha256': entry.sha256,
+  /// This manifest as JSON. The first fields are for a person who opens it.
+  Json toJson() {
+    final manifestPath = _relative(file.path);
+    final release =
+        'release $releaseVersion (${releaseType.cliName}) of Shorebird app '
+        '$appId';
+    return {
+      'about':
+          'A Shorebird release manifest, written by `$rebuildCommand`: '
+          '$release, built but not yet published to Shorebird. It lists the '
+          'files that are published, where the build left them.',
+      'to_publish':
+          'In the project directory, run: shorebird release --bundle '
+          '$manifestPath',
+      'files_to_sign': [for (final path in filesToSign) _relative(path)],
+      're_signing':
+          'You may re-sign or replace the files_to_sign before publishing: put '
+          'each back at the same path. Every other file listed must not '
+          'change.',
+      'format_version': formatVersion,
+      'app_id': appId,
+      'flavor': flavor,
+      'target': target,
+      'release_type': releaseType.cliName,
+      'release_version': releaseVersion,
+      'flutter_revision': flutterRevision,
+      'flutter_version': flutterVersion,
+      'shorebird_version': shorebirdVersion,
+      'build_run_id': buildRunId,
+      'patch_signing': signing.toJson(),
+      'dart_code': dartCode,
+      'artifacts': [
+        for (final artifact in artifacts)
+          _describe(artifact, changes: _mayChange),
+      ],
+      'supplement': switch (supplement) {
+        null => null,
+        final supplement => {
+          ..._describe(supplement, changes: _mustNotChange),
+          'sha256': supplementSha256,
         },
-    ],
-    'post_release_instructions': postReleaseInstructions,
-    'metadata': metadata,
-  };
+      },
+      'symbols': [
+        for (final entry in symbols)
+          {
+            'arch': entry.arch,
+            'path': _relative(entry.path),
+            'changes': _mustNotChange,
+            'sha256': entry.sha256,
+          },
+      ],
+      'post_release_instructions': postReleaseInstructions,
+      'metadata': metadata,
+    };
+  }
 
   /// Writes this manifest to [file], replacing any manifest there.
   void write() {
@@ -310,6 +374,13 @@ class ReleaseManifest {
             'again.',
           ),
         );
+        final entry = json['entry'] as String?;
+        if (packaging == ReleaseArtifactPackaging.zipEntry && entry == null) {
+          throw ReleaseManifestException(
+            '${file.path} lists ${json['name']} as an entry of an archive, '
+            'but not which entry.',
+          );
+        }
         final zipName = json['zip_name'] as String?;
         // The zip is written to staging under this name.
         if (zipName != null &&
@@ -323,12 +394,12 @@ class ReleaseManifest {
           path: resolvePath(json),
           packaging: packaging,
           zipName: zipName,
+          entry: entry,
           name: json['name'] as String,
           arch: json['arch'] as String,
           platform: platform,
           canSideload: json['can_sideload'] as bool,
           podfileLockHash: json['podfile_lock_hash'] as String?,
-          sha256: json['sha256'] as String?,
         );
       }
 
@@ -356,7 +427,7 @@ class ReleaseManifest {
         symbols.add((
           arch: arch,
           path: resolvePath(json),
-          sha256: json['sha256'] as String,
+          sha256: json['sha256'] as String?,
         ));
       }
       final supplementJson = manifest['supplement'] as Json?;
@@ -371,16 +442,19 @@ class ReleaseManifest {
         flutterVersion: manifest['flutter_version'] as String?,
         shorebirdVersion: manifest['shorebird_version'] as String,
         buildRunId: manifest['build_run_id'] as int?,
-        signing: ArtifactSigningRequest.fromJson(manifest['signing'] as Json),
+        signing: ArtifactSigningRequest.fromJson(
+          manifest['patch_signing'] as Json,
+        ),
         dartCode: (manifest['dart_code'] as Json).cast<String, String>(),
         artifacts: artifacts,
         supplement: supplementJson == null
             ? null
             : readArtifact(supplementJson),
+        supplementSha256: supplementJson?['sha256'] as String?,
         symbols: symbols,
         postReleaseInstructions:
             manifest['post_release_instructions'] as String?,
-        metadata: manifest['metadata'] as Json,
+        metadata: manifest['metadata'] as Json?,
       );
     } on ReleaseManifestException {
       rethrow;
@@ -406,6 +480,10 @@ class ReleaseManifest {
           (segment) => segment.isNotEmpty && segment != '.' && segment != '..',
         );
   }
+
+  /// The SHA-256 of [file]'s contents.
+  static Future<String> sha256OfFile(File file) async =>
+      (await sha256.bind(file.openRead()).first).toString();
 
   /// A SHA-256 of the directory at [directory]: of each file's path (relative
   /// to it) and contents, in path order, so a file added, removed, renamed or
