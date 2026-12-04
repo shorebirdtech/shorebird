@@ -6,59 +6,15 @@ cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkisha
 
 ## 1.6.154 (December 4, 2026)
 
-- ❓ Chore: prepare for release 1.6.153
-- ❓ Feat(shorebird_cli): Apple Silicon-only macOS apps may omit
-  allow-unsigned-executable-memory from the 3.50.1 re-cut
-- ❓ Feat(shorebird_cli): add asset and warning seams to PatchDiffChecker
-- ❓ Fix(shorebird_cli): patch only the slices a macOS release has
-- ❓ Refactor(shorebird_cli): each platform describes its release artifacts; one
-  step packages and uploads them
-- ❓ Ci: add OpenSSF Scorecard workflow
-- ❓ Ci(shorebird): add zizmor and fix its findings
-- ❓ Chore: release Flutter 3.50.1-rc6
-- ❓ Feat(shorebird): build-time CycloneDX SBOMs for engine artifacts built into
-  apps
-- ❓ Fix(shorebird): load CanvasKit from gstatic at the upstream engine revision
-- ❓ Chore: bump Dart to d96b5ac
-- ❓ Chore: bump Dart to c84fa2a
-- ❓ Feat(shorebird): save macOS arm64 link files for interpreter patches
-- ❓ Feat(shorebird): run macOS arm64 release patches through the interpreter
-- ❓ Shorebird/ci: publish Maven -sources.jar for the embedding jars
-- ❓ Feat(shorebird): accept a SubjectPublicKeyInfo patch_public_key
-- ❓ Fix(shorebird): never serve a patched shorebird.yaml
-- ❓ Feat(shorebird): check downloads against sha256s pinned in the Flutter repo
-- ❓ Feat(shorebird): preserve crash_reporting in compiled shorebird.yaml
-- ❓ Fix(shorebird): raise shorebird_tests per-test timeout to 10m
-- ❓ Chore: bump Dart to 83075d7
-- ❓ Feat(shorebird): re-land updater pin and Dart crash forwarding
-- ❓ Fix(shorebird): roll updater_rev and test real-updater asset seam
-- ❓ Fix(shorebird): ShorebirdAssetResolver tests hold shared directory handles
-  (Windows)
-- ❓ Fix(shorebird): allow shorebird_check_sha256.sh to be executable in analyze
-- ❓ Chore: bump Dart to fe1d547
-- ❓ Feat(shorebird): extract crash PC offsets via Dart VM APIs
-- ❓ Chore: bump updater to 4e6cbdd (installed patch reselect, updater#435)
-- ❓ Feat(updater): add opt-in SBCR v1 crash capture and upload
-- ❓ Fix(updater): keep signal capture active and gate paused arming
-- ❓ Ci: add zizmor and fix its findings
-- ❓ Chore(deps): bump EmbarkStudios/cargo-deny-action from 2.1.3 to 2.1.4 in the
-  gh-deps group across 1 directory
-- ❓ Chore(deps): bump yanked pin-project-lite 0.2.17 -> 0.2.19
-- ❓ Feat(updater): offer hybrid post-quantum TLS key exchange on Windows and
-  Linux
-- ❓ Feat(updater): read crash_reporting opt-in from shorebird.yaml
-- ❓ Fix(updater): record signal crashes only when the process goes down
-- ❓ Fix(updater): return patches/<N>/assets root for next-boot assets
-- ❓ Fix(updater): make an installed patch next boot again when it is offered
-- ❓ Fix(build): a macOS mixed-mode build targets macOS, not iOS
-- ❓ Perf(analyze_snapshot): hash each function's own body for the DD table
-  (Gallery release 42 s -> 18 s)
-- ❓ Fix(dd): route DD calls only by pointer equality; document why a slot
-  mismatch can't misroute
-- ❓ Ci: scan each PR's new commits for secrets with gitleaks
-- ❓ Docs(ci): the macOS mixed-mode rows build for macOS now, not iOS
-- ❓ Feat(vm): expose stack PC offsets and exception class id in Dart API
-- ❓ Ci: call the shared gitleaks workflow in shorebirdtech/.github
+- ✨ Apple Silicon-only macOS apps can be released and patched without the
+  `com.apple.security.cs.allow-unsigned-executable-memory` entitlement, as macOS
+  arm64 patches now run through the interpreter like iOS
+- ✨ Apps with `crash_reporting: true` in `shorebird.yaml` capture native crashes
+  and unhandled Dart exceptions on devices and report them on the next launch
+- ✨ iOS and macOS release and patch builds are faster
+- 🐛 `shorebird patch macos` no longer fails on Apple Silicon-only releases
+- 🐛 Devices that switch to a track with a lower patch and back boot the higher
+  patch again
 
 Flutter 3.50.1 and Dart 3.14.0.
 
