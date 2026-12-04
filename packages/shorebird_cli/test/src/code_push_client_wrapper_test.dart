@@ -2960,6 +2960,54 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
         );
 
         test(
+          'falls back to the strip output, before uploading anything, when a '
+          'libapp.so in the aab is damaged',
+          () async {
+            setUpProjectRoot();
+            final aab = File(p.join(projectRoot.path, 'damaged.aab'))
+              ..writeAsBytesSync(
+                damagedZipBytes(entryName: 'base/lib/arm64-v8a/libapp.so'),
+              );
+
+            final artifacts = await prepare(aab: aab.path);
+
+            expect(
+              artifacts.take(Arch.values.length).map((a) => a.path),
+              equals([for (final arch in Arch.values) libappPath(arch)]),
+            );
+            verifyNever(() => progress.fail(any()));
+          },
+        );
+
+        test(
+          'exits when the aab packages libapp.so only for archs not '
+          'requested, rather than reading the strip output',
+          () async {
+            setUpProjectRoot();
+            final aab = File(p.join(projectRoot.path, 'other.aab'))
+              ..writeAsBytesSync(
+                ZipEncoder().encode(
+                  Archive()..addFile(
+                    ArchiveFile.string('base/lib/mips/libapp.so', 'x'),
+                  ),
+                ),
+              );
+
+            await expectLater(
+              () => prepare(aab: aab.path),
+              exitsWithCode(ExitCode.software),
+            );
+            verify(
+              () => progress.fail(
+                any(
+                  that: contains('No architecture artifacts found to upload'),
+                ),
+              ),
+            ).called(1);
+          },
+        );
+
+        test(
           'fails with an accurate message when the aab has no libapp.so',
           () async {
             // A real aab that packages a native lib but no libapp.so, as
@@ -3086,6 +3134,18 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
             verifyNever(() => progress.complete());
           },
         );
+
+        test('exits with code 70, before uploading anything, when any entry '
+            'of the aar is damaged', () async {
+          aar = File(p.join(projectRoot.path, 'flutter_release-1.0.aar'))
+            ..writeAsBytesSync(damagedZipBytes(entryName: 'classes.jar'));
+
+          await expectLater(prepare, exitsWithCode(ExitCode.software));
+
+          verify(
+            () => progress.fail(any(that: startsWith('Could not read'))),
+          ).called(1);
+        });
 
         test('exits with code 70 when the aar cannot be read', () async {
           aar = File(p.join(projectRoot.path, 'flutter_release-1.0.aar'))
