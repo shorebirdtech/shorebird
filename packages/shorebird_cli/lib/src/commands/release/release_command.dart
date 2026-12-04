@@ -102,14 +102,28 @@ class ReleaseCommand extends ShorebirdCommand {
       )
       ..addOption(
         'upload-from',
-        valueHelp: 'manifest',
+        valueHelp: 'manifest or directory',
         help:
             'Advanced: publish the release that `shorebird release '
-            '--no-upload` built, from the manifest it wrote under '
-            'build/shorebird/. The manifest and the files it lists must be '
-            'at the paths it gives: in the project it was built in, or '
-            'carried elsewhere together (its --no-upload output says how). '
-            'It takes no build options: they are fixed in the manifest.',
+            '--no-upload` built. Takes the manifest it wrote under '
+            'build/shorebird/, or a directory holding one manifest (the '
+            'project, or a directory the build was carried to). Paths in '
+            'the manifest are relative to it, so the manifest and the files '
+            'it lists can be moved together. Re-signing or replacing the '
+            'files to sign is expected: publishing checks their compiled '
+            'Dart code, not file hashes, so a re-signed build passes and a '
+            'different build is refused. It takes no build options: they '
+            'are fixed in the manifest.',
+      )
+      ..addOption(
+        'export-dir',
+        valueHelp: 'dir',
+        help:
+            'Advanced: with --no-upload, also copy the build and its '
+            'manifest into <dir>, a new or empty directory. Sign the files '
+            'to sign in place there, move it to any machine, and publish it '
+            'with `shorebird release --upload-from <dir>`: it needs a '
+            'Shorebird login, not the project.',
       )
       ..addOption(
         CommonArguments.exportOptionsPlistArg.name,
@@ -234,6 +248,8 @@ Flutter, it must equal the version of the app that embeds the module.''',
       return _publishFromManifest(manifestPath);
     }
 
+    _assertExportDirIsValid();
+
     final releaseTypes = releaseTypesOrUsageError(
       siblingCommand: 'releases',
       versionHint: _versionHint,
@@ -273,12 +289,41 @@ Flutter, it must equal the version of the app that embeds the module.''',
                 'release_version': manifest.releaseVersion,
                 'path': manifest.file.path,
                 'files_to_sign': manifest.relativeFilesToSign,
-                'files_to_carry': manifest.relativeFilesToCarry,
               },
           ],
       });
     }
     return ExitCode.success.code;
+  }
+
+  /// The directory `--export-dir` names, if any.
+  String? get exportDir => results.option('export-dir');
+
+  /// Refuses `--export-dir` without `--no-upload`, and a directory that
+  /// isn't new or empty: the export would mix with what is there.
+  void _assertExportDirIsValid() {
+    final dir = exportDir;
+    if (dir == null) return;
+    if (upload) {
+      usageException(
+        '--export-dir needs --no-upload: it copies a build that is not '
+        'published yet, so it can be published elsewhere.',
+      );
+    }
+    switch (FileSystemEntity.typeSync(dir)) {
+      case FileSystemEntityType.notFound:
+        return;
+      case FileSystemEntityType.directory:
+        if (Directory(dir).listSync().isEmpty) return;
+        usageException(
+          '--export-dir $dir is not empty. Pass a new or empty directory.',
+        );
+      case FileSystemEntityType.file:
+      case FileSystemEntityType.link:
+      case FileSystemEntityType.pipe:
+      case FileSystemEntityType.unixDomainSock:
+        usageException('--export-dir $dir is not a directory.');
+    }
   }
 
   /// `shorebird release --upload-from <manifest>`: publishes the release the
@@ -310,7 +355,7 @@ Flutter, it must equal the version of the app that embeds the module.''',
 
     final ReleaseManifest manifest;
     try {
-      manifest = ReleaseManifest.read(File(manifestPath));
+      manifest = ReleaseManifest.read(ReleaseManifest.find(manifestPath));
     } on ReleaseManifestException catch (error) {
       return reportError(message: error.message, exitCode: ExitCode.data.code);
     }
@@ -369,48 +414,54 @@ Flutter, it must equal the version of the app that embeds the module.''',
   }
 
   /// Tells the user the release [manifest] describes was built but, with
-  /// `--no-upload`, not published: which files they may sign, how to
-  /// publish it, and which files to carry to publish it elsewhere.
+  /// `--no-upload`, not published: which files they may sign, and how to
+  /// publish it, here or, exported with `--export-dir`, from anywhere.
   void _reportBuiltNotPublished(ReleaseManifest manifest) {
     final path = p.relative(manifest.file.path);
-    final quotedPath = shellQuote(path);
     final files = manifest.filesToSign.map(p.relative).toList();
-    final carry = manifest.relativeFilesToCarry;
-    final base = manifest.baseDirectory.path;
-    final inBase = p.equals(base, p.current)
-        ? ''
-        : ', in ${shellQuote(p.relative(base))}';
-    final archive = p.setExtension(carry.first, '.tar');
-    final tar = [
-      'tar -cf',
-      shellQuote(archive),
-      ...carry.map(shellQuote),
-    ].join(' ');
+    final exported = exportDir != null;
+    final what =
+        'release ${manifest.releaseVersion} '
+        '(${manifest.platform.displayName})';
+    final publishFrom = exported
+        ? shellQuote(p.relative(manifest.baseDirectory.path))
+        : shellQuote(path);
     logger
-      ..success('''
-
-✅ Built release ${manifest.releaseVersion} (${manifest.platform.displayName}). It has not been published to Shorebird yet.''')
+      ..success(
+        exported
+            ? '\n✅ Built $what and exported it to '
+                  '${p.relative(manifest.baseDirectory.path)}. It has not '
+                  'been published to Shorebird yet.'
+            : '\n✅ Built $what. It has not been published to Shorebird '
+                  'yet.',
+      )
       ..info(
         'To sign it first, sign or replace '
         '${files.length == 1 ? 'this file' : 'these files'} and put '
         '${files.length == 1 ? 'it' : 'them'} back at the same path:',
       )
-      ..info(files.map((file) => '  ${lightCyan.wrap(file)}').join('\n'))
+      ..info(files.map((file) => '  ${lightCyan.wrap(file)}').join('\n'));
+    if (exported) {
+      logger
+        ..info(
+          'Then publish it with this command, here or on any machine you '
+          'move the directory to, giving its path there. It needs a '
+          'Shorebird login, not the project:',
+        )
+        ..info(
+          '  ${lightCyan.wrap('shorebird release --upload-from $publishFrom')}',
+        );
+      return;
+    }
+    logger
       ..info('Then, in this project directory, publish it with:')
       ..info(
-        '  ${lightCyan.wrap('shorebird release --upload-from $quotedPath')}',
+        '  ${lightCyan.wrap('shorebird release --upload-from $publishFrom')}',
       )
       ..info(
-        'To publish it on another machine, carry these there at the same '
-        'paths, relative to one directory:',
-      )
-      ..info(carry.map((file) => '  ${lightCyan.wrap(file)}').join('\n'))
-      ..info('For example, archive them with this command$inBase:')
-      ..info('  ${lightCyan.wrap(tar)}')
-      ..info(
-        'Then unpack it on the other machine with '
-        '`tar -xf ${shellQuote(p.posix.basename(archive))}` and run the '
-        'publish command in that directory.',
+        'To publish it on another machine, build with --export-dir <dir> '
+        'too: it copies the build and its manifest into <dir>, which can be '
+        'moved and published from anywhere.',
       )
       ..info(
         '$path lists every file it publishes. Publish it before building '
@@ -521,7 +572,20 @@ Flutter, it must equal the version of the app that embeds the module.''',
         exitCode: ExitCode.software,
       );
     }
-    return recorded;
+    final dir = exportDir;
+    if (dir == null) return recorded;
+    final progress = logger.progress('Exporting the build to $dir');
+    try {
+      final exported = recorded.exportTo(Directory(dir));
+      progress.complete();
+      return exported;
+    } on FileSystemException catch (error) {
+      progress.fail();
+      throw CommandError(
+        message: 'Could not export the build to $dir: $error',
+        exitCode: ExitCode.ioError,
+      );
+    }
   }
 
   /// Warns when the build [manifest] describes replaced files that another
@@ -1032,6 +1096,8 @@ Flutter, it must equal the version of the app that embeds the module.''',
       probe = await releaseBuildCheck.probe(
         releaseType: releaser.releaseType,
         path: ReleaseBuildCheck.mainArtifact(artifacts).path,
+        // Read from this same build, so it can't differ.
+        version: false,
       );
     } on ReleaseBuildCheckException catch (error) {
       throw CommandError(

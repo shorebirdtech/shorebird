@@ -49,7 +49,8 @@ typedef ReleaseManifestSymbols = ({String arch, String path, String? sha256});
 /// `../..`, the project. A manifest and the files it lists can be carried
 /// elsewhere together, at the same paths relative to that base directory
 /// (it need not be a project), and published from there. A manifest beside
-/// its files would have root `.`. [formatVersion] is the stable contract
+/// its files has root `.`, as one `--export-dir <dir>` writes (see
+/// [exportTo]). [formatVersion] is the stable contract
 /// between the CLI that writes a manifest and the one that reads it.
 ///
 /// The checks on a manifest catch accidents (a file rebuilt or overwritten
@@ -242,16 +243,101 @@ class ReleaseManifest {
     for (final path in filesToSign) _relative(path),
   ];
 
-  /// What publishing the manifest reads, relative to [baseDirectory] and
-  /// `/`-separated: the manifest itself, [filesToSign], the supplement and
-  /// the symbol indexes. Carried elsewhere at these paths, together, they
-  /// can be published from there.
-  List<String> get relativeFilesToCarry => [
-    _relative(file.absolute.path),
+  /// What publishing the manifest reads besides the manifest, relative to
+  /// [baseDirectory] and `/`-separated: [filesToSign], the supplement and
+  /// the symbol indexes. [exportTo] copies them.
+  List<String> get relativeFilesToExport => [
     ...relativeFilesToSign,
     if (supplement case final supplement?) _relative(supplement.path),
     for (final entry in symbols) _relative(entry.path),
   ];
+
+  /// Copies this manifest and every file it lists into [directory], at the
+  /// same paths relative to it as to [baseDirectory], and returns the copy:
+  /// a manifest in [directory] with root `.`, which publishes from there
+  /// with nothing else (`shorebird release --no-upload --export-dir`).
+  /// Links inside a copied directory (an .xcarchive's frameworks) are copied
+  /// as links.
+  ReleaseManifest exportTo(Directory directory) {
+    final base = baseDirectory.path;
+    final target = directory.absolute.path;
+    String moved(String path) => p.join(target, p.relative(path, from: base));
+    for (final relative in relativeFilesToExport) {
+      final parts = relative.split('/');
+      final source = p.joinAll([base, ...parts]);
+      if (p.isWithin(source, target) || p.equals(source, target)) {
+        throw FileSystemException(
+          'The export directory is inside a directory it copies',
+          source,
+        );
+      }
+    }
+    for (final relative in relativeFilesToExport) {
+      final parts = relative.split('/');
+      _copy(p.joinAll([base, ...parts]), p.joinAll([target, ...parts]));
+    }
+    ReleaseArtifactSource movedArtifact(ReleaseArtifactSource artifact) =>
+        ReleaseArtifactSource(
+          path: moved(artifact.path),
+          packaging: artifact.packaging,
+          zipName: artifact.zipName,
+          entry: artifact.entry,
+          name: artifact.name,
+          arch: artifact.arch,
+          platform: artifact.platform,
+          canSideload: artifact.canSideload,
+          podfileLockHash: artifact.podfileLockHash,
+        );
+    final exported = ReleaseManifest(
+      file: File(p.join(target, p.basename(file.path))),
+      root: '.',
+      appId: appId,
+      flavor: flavor,
+      target: this.target,
+      releaseType: releaseType,
+      releaseVersion: releaseVersion,
+      flutterRevision: flutterRevision,
+      flutterVersion: flutterVersion,
+      shorebirdVersion: shorebirdVersion,
+      metadata: metadata,
+      artifacts: artifacts.map(movedArtifact).toList(),
+      supplement: switch (supplement) {
+        null => null,
+        final supplement => movedArtifact(supplement),
+      },
+      supplementSha256: supplementSha256,
+      signing: signing,
+      symbols: [
+        for (final entry in symbols)
+          (arch: entry.arch, path: moved(entry.path), sha256: entry.sha256),
+      ],
+      dartCode: dartCode,
+      buildRunId: buildRunId,
+      postReleaseInstructions: postReleaseInstructions,
+    )..write();
+    return exported;
+  }
+
+  /// Copies the file, link or directory at [from] to [to], creating [to]'s
+  /// parents. Links are copied as links, not followed.
+  static void _copy(String from, String to) {
+    Directory(p.dirname(to)).createSync(recursive: true);
+    switch (FileSystemEntity.typeSync(from, followLinks: false)) {
+      case FileSystemEntityType.link:
+        Link(to).createSync(Link(from).targetSync());
+      case FileSystemEntityType.directory:
+        Directory(to).createSync();
+        for (final entity in Directory(from).listSync(followLinks: false)) {
+          _copy(entity.path, p.join(to, p.basename(entity.path)));
+        }
+      case FileSystemEntityType.file:
+        File(from).copySync(to);
+      case FileSystemEntityType.notFound:
+      case FileSystemEntityType.pipe:
+      case FileSystemEntityType.unixDomainSock:
+        throw FileSystemException('Not a file or directory', from);
+    }
+  }
 
   /// The command that builds a release of this platform without publishing
   /// it. Which options the release was built with isn't recorded, so
@@ -280,6 +366,9 @@ class ReleaseManifest {
   /// This manifest as JSON. The first fields are for a person who opens it.
   Json toJson() {
     final manifestPath = _relative(file.path);
+    final where = root == defaultRoot
+        ? 'In the project directory'
+        : 'In the directory this manifest is in';
     final release =
         'release $releaseVersion (${releaseType.cliName}) of Shorebird app '
         '$appId';
@@ -289,18 +378,12 @@ class ReleaseManifest {
           '$release, built but not yet published to Shorebird. It lists the '
           'files that are published, where the build left them.',
       'to_publish':
-          'In the project directory, run: shorebird release --upload-from '
-          '$manifestPath',
+          '$where, run: shorebird release --upload-from $manifestPath',
       'files_to_sign': relativeFilesToSign,
       're_signing':
           'You may re-sign or replace the files_to_sign before publishing: put '
           'each back at the same path. Every other file listed must not '
           'change.',
-      'files_to_carry': relativeFilesToCarry,
-      'carrying':
-          'To publish from another directory or machine, copy the '
-          'files_to_carry there at the same paths, relative to one '
-          'directory, and run the to_publish command in it.',
       'format_version': formatVersion,
       'root': root,
       'app_id': appId,
@@ -345,6 +428,44 @@ class ReleaseManifest {
     file.writeAsStringSync(
       '${const JsonEncoder.withIndent('  ').convert(toJson())}\n',
     );
+  }
+
+  /// The manifest [path] names: [path] itself, or, if it is a directory,
+  /// the one manifest in it (such as a directory a build was carried to)
+  /// or else in its `build/shorebird/` (a project).
+  ///
+  /// Throws a [ReleaseManifestException] if a directory holds no manifest,
+  /// or several.
+  static File find(String path) {
+    final directory = Directory(path);
+    if (!directory.existsSync()) return File(path);
+    List<File> manifestsIn(Directory directory) => directory.existsSync()
+        ? (directory
+              .listSync()
+              .whereType<File>()
+              .where((file) => p.extension(file.path) == '.json')
+              .toList()
+            ..sort((a, b) => a.path.compareTo(b.path)))
+        : const [];
+    var found = manifestsIn(directory);
+    if (found.isEmpty) {
+      found = manifestsIn(
+        Directory(p.join(directory.path, 'build', 'shorebird')),
+      );
+    }
+    return switch (found) {
+      [final manifest] => manifest,
+      [] => throw ReleaseManifestException(
+        '$path holds no release manifest, in it or in its build/shorebird/. '
+        'Pass the .json file `shorebird release --no-upload` wrote, or the '
+        'directory holding it.',
+      ),
+      _ => throw ReleaseManifestException(
+        '$path holds ${found.length} release manifests '
+        '(${found.map((file) => p.basename(file.path)).join(', ')}). Pass '
+        'the one to publish.',
+      ),
+    };
   }
 
   /// Reads the manifest at [file].

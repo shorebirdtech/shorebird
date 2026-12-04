@@ -163,6 +163,7 @@ void main() {
         () => releaseBuildCheck.probe(
           releaseType: any(named: 'releaseType'),
           path: any(named: 'path'),
+          version: any(named: 'version'),
         ),
       ).thenAnswer(
         (_) async => const ReleaseBuildProbe(dartCode: {'arm64-v8a': 'code'}),
@@ -682,6 +683,7 @@ void main() {
         () => releaseBuildCheck.probe(
           releaseType: any(named: 'releaseType'),
           path: any(named: 'path'),
+          version: any(named: 'version'),
         ),
       );
       verifyNever(() => releaseBuildCheck.check(any()));
@@ -1357,10 +1359,7 @@ void main() {
         );
 
         final manifestPath = p.relative(manifestFile.path);
-        final carry = ReleaseManifest.read(manifestFile).relativeFilesToCarry;
         final publish = 'shorebird release --upload-from $manifestPath';
-        expect(carry.first, equals('build/shorebird/release-android.json'));
-        expect(carry, contains(p.relative(aab.path, from: projectRoot.path)));
         verifyInOrder([
           () => logger.success(
             '''
@@ -1378,25 +1377,9 @@ void main() {
             '  ${lightCyan.wrap(publish)}',
           ),
           () => logger.info(
-            'To publish it on another machine, carry these there at the same '
-            'paths, relative to one directory:',
-          ),
-          () => logger.info(
-            carry.map((file) => '  ${lightCyan.wrap(file)}').join('\n'),
-          ),
-          // The project isn't the working directory here.
-          () => logger.info(
-            'For example, archive them with this command, in '
-            '${p.relative(projectRoot.path)}:',
-          ),
-          () => logger.info(
-            '  ${lightCyan.wrap('tar -cf build/shorebird/release-android.tar '
-            '${carry.join(' ')}')}',
-          ),
-          () => logger.info(
-            'Then unpack it on the other machine with '
-            '`tar -xf release-android.tar` and run the publish command in that '
-            'directory.',
+            'To publish it on another machine, build with --export-dir <dir> '
+            'too: it copies the build and its manifest into <dir>, which can '
+            'be moved and published from anywhere.',
           ),
           () => logger.info(
             '$manifestPath lists every file it publishes. Publish it before '
@@ -1415,6 +1398,91 @@ void main() {
             appId: any(named: 'appId'),
           ),
         );
+      });
+
+      group('with --export-dir', () {
+        late Directory export;
+
+        setUp(() {
+          export = Directory(p.join(projectRoot.path, 'export'));
+          when(
+            () => argResults.option('export-dir'),
+          ).thenReturn(export.path);
+        });
+
+        test('copies the build and its manifest into the directory', () async {
+          expect(
+            await runWithOverrides(command.run),
+            equals(ExitCode.success.code),
+          );
+
+          final exported = ReleaseManifest.read(
+            ReleaseManifest.find(export.path),
+          );
+          expect(exported.root, equals('.'));
+          expect(exported.baseDirectory.path, equals(export.absolute.path));
+          expect(
+            File(exported.filesToSign.single).readAsBytesSync(),
+            equals(aab.readAsBytesSync()),
+          );
+          // The project's manifest is written too.
+          expect(manifestAt('release-android.json').existsSync(), isTrue);
+          verify(
+            () => logger.success(
+              any(that: contains('exported it to ${p.relative(export.path)}')),
+            ),
+          ).called(1);
+          verify(
+            () => logger.info(
+              any(
+                that: contains(
+                  'shorebird release --upload-from ${p.relative(export.path)}',
+                ),
+              ),
+            ),
+          ).called(1);
+          verifyNever(
+            () => logger.info(any(that: contains('build with --export-dir'))),
+          );
+        });
+
+        test('refuses a directory that is not empty', () async {
+          File(p.join(export.path, 'old.txt')).createSync(recursive: true);
+          await expectLater(
+            runWithOverrides(command.run),
+            throwsA(
+              isA<UsageException>().having(
+                (e) => e.message,
+                'message',
+                contains('is not empty'),
+              ),
+            ),
+          );
+          verifyNever(() => releaser.buildReleaseArtifacts());
+        });
+
+        test('takes an empty directory', () async {
+          export.createSync(recursive: true);
+          expect(
+            await runWithOverrides(command.run),
+            equals(ExitCode.success.code),
+          );
+        });
+
+        test('refuses it without --no-upload', () async {
+          when(() => argResults['upload']).thenReturn(true);
+          await expectLater(
+            runWithOverrides(command.run),
+            throwsA(
+              isA<UsageException>().having(
+                (e) => e.message,
+                'message',
+                contains('--export-dir needs --no-upload'),
+              ),
+            ),
+          );
+          verifyNever(() => releaser.buildReleaseArtifacts());
+        });
       });
 
       test('keeps the symbol indexes in the build', () async {
@@ -1732,10 +1800,6 @@ void main() {
                 'release_version': releaseVersion,
                 'path': manifestAt('release-android.json').path,
                 'files_to_sign': ['build/app/app-release.aab'],
-                'files_to_carry': [
-                  'build/shorebird/release-android.json',
-                  'build/app/app-release.aab',
-                ],
               },
             ],
           }),
@@ -1747,6 +1811,7 @@ void main() {
           () => releaseBuildCheck.probe(
             releaseType: any(named: 'releaseType'),
             path: any(named: 'path'),
+            version: any(named: 'version'),
           ),
         ).thenThrow(
           const ReleaseBuildCheckException(
@@ -1846,6 +1911,27 @@ void main() {
             checkUserIsAuthenticated: true,
           ),
         ).thenAnswer((_) async {});
+      });
+
+      test('publishes from the directory holding the manifest', () async {
+        when(
+          () => argResults.option('upload-from'),
+        ).thenReturn(manifestFile.parent.path);
+        expect(
+          await runWithOverrides(command.run),
+          equals(ExitCode.success.code),
+        );
+        verify(
+          () => releaseBuildCheck.check(
+            any(
+              that: isA<ReleaseManifest>().having(
+                (m) => m.file.path,
+                'file',
+                manifestFile.path,
+              ),
+            ),
+          ),
+        ).called(1);
       });
 
       test(

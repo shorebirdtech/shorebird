@@ -217,7 +217,7 @@ void main() {
       );
     });
 
-    test('names the files to carry relative to the project', () {
+    test('names the files to export relative to the project', () {
       expect(
         manifest(
           symbols: [
@@ -227,9 +227,8 @@ void main() {
               sha256: 'symbols-hash',
             ),
           ],
-        ).relativeFilesToCarry,
+        ).relativeFilesToExport,
         equals([
-          'build/shorebird/release-android.json',
           'build/app/outputs/app-release.aab',
           'build/android/shorebird',
           'build/shorebird/symbols/a.sbsymbols',
@@ -275,14 +274,6 @@ void main() {
       final json = writtenJson(manifest());
       expect(json['format_version'], equals(ReleaseManifest.formatVersion));
       expect(json['root'], equals('../..'));
-      expect(
-        json['files_to_carry'],
-        equals([
-          'build/shorebird/release-android.json',
-          'build/app/outputs/app-release.aab',
-          'build/android/shorebird',
-        ]),
-      );
       expect(
         (json['artifacts'] as List).map((a) => (a as Map)['path']),
         equals([
@@ -357,7 +348,172 @@ void main() {
         read.artifacts.last.path,
         equals(p.join(pack.path, 'build', 'app', 'outputs', 'app-release.aab')),
       );
-      expect(read.relativeFilesToCarry.first, equals('release-android.json'));
+    });
+
+    group('exportTo', () {
+      late Directory export;
+
+      setUp(() {
+        export = Directory(p.join(projectRoot.path, 'export'));
+        File(inProject('build/app/outputs/app-release.aab'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('aab');
+        File(inProject('build/android/shorebird/mapping.txt'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('map');
+        Link(
+          inProject('build/android/shorebird/current'),
+        ).createSync('mapping.txt');
+        File(inProject('build/shorebird/symbols/a.sbsymbols'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('symbols');
+      });
+
+      ReleaseManifest withSymbols() => manifest(
+        symbols: [
+          (
+            arch: 'aarch64',
+            path: inProject('build/shorebird/symbols/a.sbsymbols'),
+            sha256: 'symbols-hash',
+          ),
+        ],
+      );
+
+      test('copies the manifest and every file it lists', () {
+        final exported = withSymbols().exportTo(export);
+
+        String inExport(String path) =>
+            p.joinAll([export.path, ...path.split('/')]);
+        expect(
+          File(
+            inExport('build/app/outputs/app-release.aab'),
+          ).readAsStringSync(),
+          equals('aab'),
+        );
+        expect(
+          File(
+            inExport('build/android/shorebird/mapping.txt'),
+          ).readAsStringSync(),
+          equals('map'),
+        );
+        expect(
+          Link(inExport('build/android/shorebird/current')).targetSync(),
+          equals('mapping.txt'),
+        );
+        expect(
+          File(inExport('build/shorebird/symbols/a.sbsymbols')).existsSync(),
+          isTrue,
+        );
+        expect(exported.file.path, equals(inExport('release-android.json')));
+        expect(exported.root, equals('.'));
+      });
+
+      test('writes a manifest that reads back from the export', () {
+        withSymbols().exportTo(export);
+        final read = ReleaseManifest.read(ReleaseManifest.find(export.path));
+        final json =
+            jsonDecode(read.file.readAsStringSync()) as Map<String, dynamic>;
+
+        expect(json['root'], equals('.'));
+        expect(
+          json['to_publish'],
+          equals(
+            'In the directory this manifest is in, run: shorebird release '
+            '--upload-from release-android.json',
+          ),
+        );
+        expect(
+          read.artifacts.last.path,
+          equals(
+            p.join(
+              export.absolute.path,
+              'build',
+              'app',
+              'outputs',
+              'app-release.aab',
+            ),
+          ),
+        );
+        expect(read.supplementSha256, equals('supplement-hash'));
+        expect(read.symbols.single.sha256, equals('symbols-hash'));
+        expect(read.dartCode, equals(withSymbols().dartCode));
+      });
+
+      test('refuses a directory inside one it copies', () {
+        expect(
+          () => manifest().exportTo(
+            Directory(inProject('build/android/shorebird/export')),
+          ),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(
+          Directory(inProject('build/android/shorebird/export')).existsSync(),
+          isFalse,
+        );
+      });
+
+      test('throws when a listed file is missing', () {
+        File(inProject('build/app/outputs/app-release.aab')).deleteSync();
+        expect(
+          () => manifest().exportTo(export),
+          throwsA(isA<FileSystemException>()),
+        );
+      });
+    });
+
+    group('find', () {
+      test('returns a path that is not a directory as is', () {
+        expect(ReleaseManifest.find(file.path).path, equals(file.path));
+      });
+
+      test('finds the one manifest in a directory', () {
+        manifest().write();
+        expect(
+          ReleaseManifest.find(file.parent.path).path,
+          equals(file.path),
+        );
+      });
+
+      test("finds the one manifest in a project's build/shorebird", () {
+        manifest().write();
+        expect(
+          ReleaseManifest.find(projectRoot.path).path,
+          equals(file.path),
+        );
+      });
+
+      test('refuses a directory with no manifest', () {
+        expect(
+          () => ReleaseManifest.find(projectRoot.path),
+          throwsA(
+            isA<ReleaseManifestException>().having(
+              (e) => e.message,
+              'message',
+              contains('holds no release manifest'),
+            ),
+          ),
+        );
+      });
+
+      test('refuses a directory with several manifests', () {
+        manifest().write();
+        File(
+          p.join(file.parent.path, 'release-ios.json'),
+        ).writeAsStringSync('{}');
+        expect(
+          () => ReleaseManifest.find(file.parent.path),
+          throwsA(
+            isA<ReleaseManifestException>().having(
+              (e) => e.message,
+              'message',
+              contains(
+                'holds 2 release manifests (release-android.json, '
+                'release-ios.json). Pass the one to publish.',
+              ),
+            ),
+          ),
+        );
+      });
     });
 
     test('withBuildRunId sets only the build run id', () {

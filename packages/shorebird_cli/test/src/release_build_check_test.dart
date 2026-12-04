@@ -739,6 +739,85 @@ void main() {
 
       const rebuild = 'shorebird release android --no-upload';
 
+      group('exported with --export-dir and moved', () {
+        late Directory moved;
+
+        setUp(() async {
+          final supplementDir = Directory(
+            p.join(projectRoot.path, 'build', 'android', 'shorebird'),
+          )..createSync(recursive: true);
+          File(
+            p.join(supplementDir.path, 'mapping.txt'),
+          ).writeAsStringSync('m');
+          final manifest = androidManifest(
+            supplement: ReleaseArtifactSource(
+              path: supplementDir.path,
+              packaging: ReleaseArtifactPackaging.zip,
+              zipName: 'android_supplement',
+              name: 'supplement',
+              arch: 'android_supplement',
+              platform: ReleasePlatform.android,
+              canSideload: false,
+            ),
+            supplementSha256: await ReleaseManifest.sha256OfDirectory(
+              supplementDir,
+            ),
+          )..write();
+          final export = Directory(p.join(projectRoot.path, 'export'));
+          manifest.exportTo(export);
+          // Moved to another machine, with no project.
+          moved = Directory.systemTemp.createTempSync();
+          export.renameSync(p.join(moved.path, 'release'));
+          projectRoot.deleteSync(recursive: true);
+        });
+
+        ReleaseManifest movedManifest() => ReleaseManifest.read(
+          ReleaseManifest.find(p.join(moved.path, 'release')),
+        );
+
+        test('passes, re-signed in place', () async {
+          final movedAab = File(
+            p.join(moved.path, 'release', 'build', 'app.aab'),
+          );
+          final archive = Archive();
+          for (final MapEntry(:key, :value) in {
+            ...aabEntries(),
+            'META-INF/CERT.RSA': utf8.encode('another signature'),
+          }.entries) {
+            archive.addFile(ArchiveFile.bytes(key, value));
+          }
+          movedAab.writeAsBytesSync(ZipEncoder().encode(archive));
+
+          await expectLater(
+            releaseBuildCheck.check(movedManifest()),
+            completes,
+          );
+        });
+
+        test('refuses another build put in its place', () async {
+          final archive = Archive();
+          for (final MapEntry(:key, :value) in aabEntries(
+            libapp: utf8.encode('other code'),
+          ).entries) {
+            archive.addFile(ArchiveFile.bytes(key, value));
+          }
+          File(
+            p.join(moved.path, 'release', 'build', 'app.aab'),
+          ).writeAsBytesSync(ZipEncoder().encode(archive));
+
+          await expectLater(
+            releaseBuildCheck.check(movedManifest()),
+            throwsA(
+              isA<ReleaseBuildCheckException>().having(
+                (e) => e.kind,
+                'kind',
+                ReleaseBuildCheckKind.dartCode,
+              ),
+            ),
+          );
+        });
+      });
+
       Matcher refusedWith(
         ReleaseBuildCheckKind kind,
         Object problem, {
