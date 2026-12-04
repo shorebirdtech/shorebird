@@ -6216,6 +6216,7 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
             ),
           ),
         );
+        verify(() => patcher.confirmAssetChanges = false).called(1);
       });
 
       test(
@@ -6289,6 +6290,7 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
 
           final exitCode = await runWithOverrides(command.run);
           expect(exitCode, equals(ExitCode.success.code));
+          verify(() => patcher.confirmAssetChanges = true).called(1);
           verify(
             () => codePushClientWrapper.addPatchArtifacts(
               appId: appId,
