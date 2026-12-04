@@ -1197,6 +1197,271 @@ Remove these lines before your next release'''),
           );
         },
       );
+
+      group('when bundleAssets is true', () {
+        const assetsCar = 'Products/Applications/Runner.app/Assets.car';
+        const flutterAsset =
+            'Products/Applications/Runner.app/Frameworks/App.framework/'
+            'flutter_assets/assets/logo.png';
+        const appleDiffer = AppleArchiveDiffer();
+
+        void stubAppleDiff(Set<String> changedPaths) {
+          final diff = FileSetDiff(
+            addedPaths: const {},
+            removedPaths: const {},
+            changedPaths: changedPaths,
+          );
+          when(() => shorebirdEnv.canAcceptUserInput).thenReturn(false);
+          when(
+            () => archiveDiffer.changedFiles(any(), any()),
+          ).thenAnswer((_) async => diff);
+          when(
+            () => archiveDiffer.containsPotentiallyBreakingAssetDiffs(
+              any(),
+              excludeFlutterAssets: any(named: 'excludeFlutterAssets'),
+            ),
+          ).thenAnswer(
+            (i) => appleDiffer.containsPotentiallyBreakingAssetDiffs(
+              i.positionalArguments.first as FileSetDiff,
+              excludeFlutterAssets:
+                  i.namedArguments[#excludeFlutterAssets] as bool? ?? false,
+            ),
+          );
+          when(
+            () => archiveDiffer.assetsFileSetDiff(
+              any(),
+              excludeFlutterAssets: any(named: 'excludeFlutterAssets'),
+            ),
+          ).thenAnswer(
+            (i) => appleDiffer.assetsFileSetDiff(
+              i.positionalArguments.first as FileSetDiff,
+              excludeFlutterAssets:
+                  i.namedArguments[#excludeFlutterAssets] as bool? ?? false,
+            ),
+          );
+        }
+
+        test(
+          'skips asset prompt and CI block when only flutter_assets changed',
+          () async {
+            stubAppleDiff(const {flutterAsset});
+
+            final status = await runWithOverrides(
+              () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+                localArchive: localArtifact,
+                releaseArchive: releaseArtifact,
+                archiveDiffer: archiveDiffer,
+                allowAssetChanges: false,
+                allowNativeChanges: false,
+                bundleAssets: true,
+              ),
+            );
+
+            expect(status.hasAssetChanges, isTrue);
+            verifyNever(() => logger.warn(any()));
+            verifyNever(() => logger.err(any()));
+            verifyNever(() => logger.confirm(any(), hint: any(named: 'hint')));
+          },
+        );
+
+        test(
+          'blocks and prints only Assets.car when Assets.car changed '
+          'alongside flutter_assets',
+          () async {
+            stubAppleDiff(const {assetsCar, flutterAsset});
+
+            await expectLater(
+              () => runWithOverrides(
+                () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+                  localArchive: localArtifact,
+                  releaseArchive: releaseArtifact,
+                  archiveDiffer: archiveDiffer,
+                  allowAssetChanges: false,
+                  allowNativeChanges: false,
+                  bundleAssets: true,
+                ),
+              ),
+              throwsA(
+                isA<UnpatchableChangeException>().having(
+                  (e) => e.changes,
+                  'changes',
+                  {UnpatchableChange.asset},
+                ),
+              ),
+            );
+
+            verify(
+              () => logger.info(
+                any(
+                  that: allOf(
+                    contains(assetsCar),
+                    isNot(contains(flutterAsset)),
+                  ),
+                ),
+              ),
+            ).called(1);
+          },
+        );
+      });
+
+      group('when confirmAssetChanges is false', () {
+        setUp(() {
+          when(
+            () => archiveDiffer.containsPotentiallyBreakingAssetDiffs(any()),
+          ).thenReturn(true);
+        });
+
+        test(
+          'returns hasAssetChanges without prompting or throwing',
+          () async {
+            when(() => shorebirdEnv.canAcceptUserInput).thenReturn(false);
+
+            final status = await runWithOverrides(
+              () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+                localArchive: localArtifact,
+                releaseArchive: releaseArtifact,
+                archiveDiffer: archiveDiffer,
+                allowAssetChanges: false,
+                allowNativeChanges: false,
+                confirmAssetChanges: false,
+              ),
+            );
+
+            expect(status.hasAssetChanges, isTrue);
+            verifyNever(() => logger.warn(any()));
+            verifyNever(() => logger.err(any()));
+            verifyNever(
+              () => logger.confirm(any(), hint: any(named: 'hint')),
+            );
+          },
+        );
+      });
+
+      group('when nativeChangeWarning is provided', () {
+        const warning = 'Podfile.lock changed since the release.';
+
+        test('emits warning before interactive confirmation prompt', () async {
+          when(
+            () => archiveDiffer.containsPotentiallyBreakingNativeDiffs(any()),
+          ).thenReturn(true);
+
+          await runWithOverrides(
+            () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+              localArchive: localArtifact,
+              releaseArchive: releaseArtifact,
+              archiveDiffer: archiveDiffer,
+              allowAssetChanges: false,
+              allowNativeChanges: false,
+              nativeChangeWarning: warning,
+            ),
+          );
+
+          verifyInOrder([
+            () => logger.warn(warning),
+            () => logger.confirm('Continue anyway?', hint: any(named: 'hint')),
+          ]);
+        });
+
+        test('emits warning before throwing in CI', () async {
+          when(
+            () => archiveDiffer.containsPotentiallyBreakingNativeDiffs(any()),
+          ).thenReturn(true);
+          when(() => shorebirdEnv.canAcceptUserInput).thenReturn(false);
+
+          await expectLater(
+            () => runWithOverrides(
+              () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+                localArchive: localArtifact,
+                releaseArchive: releaseArtifact,
+                archiveDiffer: archiveDiffer,
+                allowAssetChanges: false,
+                allowNativeChanges: false,
+                nativeChangeWarning: warning,
+              ),
+            ),
+            throwsA(
+              isA<UnpatchableChangeException>().having(
+                (e) => e.changes,
+                'changes',
+                {UnpatchableChange.native},
+              ),
+            ),
+          );
+
+          verify(() => logger.warn(warning)).called(1);
+        });
+
+        test(
+          'does not emit warning when no native changes or '
+          'confirmNativeChanges is false',
+          () async {
+            await runWithOverrides(
+              () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+                localArchive: localArtifact,
+                releaseArchive: releaseArtifact,
+                archiveDiffer: archiveDiffer,
+                allowAssetChanges: false,
+                allowNativeChanges: false,
+                nativeChangeWarning: warning,
+              ),
+            );
+
+            when(
+              () => archiveDiffer.containsPotentiallyBreakingNativeDiffs(any()),
+            ).thenReturn(true);
+            await runWithOverrides(
+              () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+                localArchive: localArtifact,
+                releaseArchive: releaseArtifact,
+                archiveDiffer: archiveDiffer,
+                allowAssetChanges: false,
+                allowNativeChanges: false,
+                confirmNativeChanges: false,
+                nativeChangeWarning: warning,
+              ),
+            );
+
+            verifyNever(() => logger.warn(warning));
+          },
+        );
+      });
+    });
+
+    group('ArchiveDiffer.isFlutterAssetFilePath', () {
+      test('distinguishes flutter_assets from platform-native assets', () {
+        const appleDiffer = AppleArchiveDiffer();
+        expect(
+          appleDiffer.isFlutterAssetFilePath(
+            'Products/Applications/Runner.app/Frameworks/App.framework/'
+            'flutter_assets/assets/logo.png',
+          ),
+          isTrue,
+        );
+        expect(
+          appleDiffer.isFlutterAssetFilePath(
+            'Products/Applications/Runner.app/Assets.car',
+          ),
+          isFalse,
+        );
+
+        const androidDiffer = AndroidArchiveDiffer();
+        expect(
+          androidDiffer.isFlutterAssetFilePath(
+            'base/assets/flutter_assets/assets/logo.png',
+          ),
+          isTrue,
+        );
+        expect(
+          androidDiffer.isFlutterAssetFilePath(
+            'base/res/drawable/ic_launcher.png',
+          ),
+          isFalse,
+        );
+        expect(
+          androidDiffer.isFlutterAssetFilePath('base/assets/custom.txt'),
+          isFalse,
+        );
+      });
     });
   });
 }

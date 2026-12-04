@@ -166,9 +166,12 @@ class PatchDiffChecker {
     required ArchiveDiffer archiveDiffer,
     required bool allowAssetChanges,
     required bool allowNativeChanges,
+    bool bundleAssets = false,
+    bool confirmAssetChanges = true,
     bool confirmNativeChanges = true,
     bool showDexDiff = false,
     bool warnOnlyOnLayoutNoise = false,
+    String? nativeChangeWarning,
   }) async {
     final progress = logger.progress(
       'Verifying patch can be applied to release',
@@ -194,6 +197,12 @@ class PatchDiffChecker {
         contentDiffs,
       ),
     );
+    final hasUnpatchableAssetChanges = bundleAssets
+        ? archiveDiffer.containsPotentiallyBreakingAssetDiffs(
+            contentDiffs,
+            excludeFlutterAssets: true,
+          )
+        : status.hasAssetChanges;
 
     // Where the CLI can't prompt, a change the user didn't allow fails the
     // patch, so its message is an error, not a warning.
@@ -316,6 +325,10 @@ If you don't know why you're seeing this, visit our troubleshooting page at ${na
         ),
       );
 
+      if (nativeChangeWarning != null) {
+        logger.warn(nativeChangeWarning);
+      }
+
       if (!allowNativeChanges) {
         if (!canPrompt) {
           if (isNonBlockingLayoutNoise) {
@@ -338,7 +351,7 @@ If you don't know why you're seeing this, visit our troubleshooting page at ${na
       }
     }
 
-    if (status.hasAssetChanges) {
+    if (hasUnpatchableAssetChanges && confirmAssetChanges) {
       const assetMessage =
           'Your app contains asset changes, which will not be included in the '
           'patch.';
@@ -348,7 +361,14 @@ If you don't know why you're seeing this, visit our troubleshooting page at ${na
         logger.warn(assetMessage);
       }
       logger.info(
-        yellow.wrap(archiveDiffer.assetsFileSetDiff(contentDiffs).prettyString),
+        yellow.wrap(
+          archiveDiffer
+              .assetsFileSetDiff(
+                contentDiffs,
+                excludeFlutterAssets: bundleAssets,
+              )
+              .prettyString,
+        ),
       );
 
       final diffs = await archiveDiffer.availableAssetDiffs(
