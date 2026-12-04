@@ -74,7 +74,8 @@ on:
         description: >-
           The Flutter release gate's cache key for this run: a hash of its
           inputs, shown in the run name so the gate can find it. The run
-          doesn't read it.
+          doesn't read it. Leave it empty when dispatching by hand: a
+          wrong key could make the gate count this run as a pass.
         required: false
         type: string
   schedule:
