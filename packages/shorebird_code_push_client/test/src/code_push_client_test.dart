@@ -2496,6 +2496,45 @@ void main() {
       });
     });
 
+    group('updateBuildRun', () {
+      const appId = 'test-app-id';
+
+      test('links the run to the release', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            const Stream.empty(),
+            HttpStatus.noContent,
+          ),
+        );
+
+        await codePushClient.updateBuildRun(
+          appId: appId,
+          runId: 7,
+          releaseId: 42,
+        );
+
+        final sent =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(sent.method, equals('PATCH'));
+        expect(sent.url, equals(v1('apps/$appId/runs/7')));
+        expect(sent.hasHeaders(expectedHeaders), isTrue);
+        expect(json.decode(sent.body), equals({'release_id': 42}));
+      });
+
+      test('throws a CodePushException when the server refuses', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async =>
+              http.StreamedResponse(const Stream.empty(), HttpStatus.conflict),
+        );
+
+        await expectLater(
+          codePushClient.updateBuildRun(appId: appId, runId: 7, releaseId: 42),
+          throwsA(isA<CodePushException>()),
+        );
+      });
+    });
+
     group('uploadRunArtifact', () {
       test('puts the file to the upload session', () async {
         final dir = Directory.systemTemp.createTempSync();

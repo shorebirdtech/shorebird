@@ -868,6 +868,33 @@ class CodePushClient {
     );
   }
 
+  /// Links the run [runId] of the app with the provided [appId], recorded
+  /// when its build ended (see [createBuildRun]), to [releaseId], the
+  /// release its build was published as.
+  ///
+  /// The run must be a `release` run that succeeded outside a dry run, and
+  /// the release must already have the run's platform, so call this once
+  /// the release is published on it. Linking the release the run already
+  /// names succeeds. The server refuses with a 409 (a [CodePushException]
+  /// carrying its code) when the run can't be linked
+  /// (`build_run_not_linkable`), already names another release
+  /// (`build_run_already_linked`), or the release lacks the run's platform
+  /// (`build_run_platform_mismatch`).
+  Future<void> updateBuildRun({
+    required String appId,
+    required int runId,
+    required int releaseId,
+  }) async {
+    final response = await _httpClient.patch(
+      Uri.parse('$_v1/apps/$appId/runs/$runId'),
+      body: json.encode(UpdateBuildRunRequest(releaseId: releaseId).toJson()),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+  }
+
   /// Uploads the file at [path] to [upload], the session the server opened
   /// for one of a run's artifacts in [CreateBuildRunResponse.artifactUploads].
   Future<void> uploadRunArtifact({

@@ -1590,6 +1590,76 @@ paths:
                 $ref: '#/components/schemas/CreateBuildRunResponse'
         default:
           $ref: '#/components/responses/Error'
+  /apps/{appId}/runs/{buildRunId}:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - $ref: '#/components/parameters/BuildRunId'
+    patch:
+      tags:
+        - build-history
+      summary: Link a release run to the release it published.
+      description: |
+        A `shorebird release` run records itself when its build ends,
+        before it has a release. Publishing the build later links that
+        record to the release it created. Until then build history shows it
+        as built, not released.
+
+        The record must be this app's, of a `release` run that succeeded and
+        was not a dry run. The release must be this app's and have the
+        record's platform. Linking the release the record already names
+        changes nothing and succeeds.
+
+        Requires `releases.create`, as recording a `release` run does.
+      operationId: updateBuildRun
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateBuildRunRequest'
+      responses:
+        '204':
+          description: The record names the release.
+        '400':
+          description: The body is malformed (`build_run_malformed_request_body`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: The caller lacks `releases.create`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |
+            No such app, or the caller has no standing in it (`app_not_found`),
+            or the app has no such record (`build_run_not_found`), or
+            `release_id` names no release of this app
+            (`build_run_release_not_found`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The record is not of a `release` run that succeeded outside a dry
+            run (`build_run_not_linkable`), or it already names another
+            release (`build_run_already_linked`), or the release does not
+            have the record's platform (`build_run_platform_mismatch`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          description: Linking the record failed (`build_run_update_error`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        default:
+          $ref: '#/components/responses/Error'
   /apps/{appId}/patches/{patchId}/artifacts:
     parameters:
       - $ref: '#/components/parameters/AppId'
@@ -5427,6 +5497,14 @@ components:
         type: integer
         format: int64
       description: The ID of the release.
+    BuildRunId:
+      name: buildRunId
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+      description: The id of a build run record.
     PatchId:
       name: patchId
       in: path
@@ -7048,6 +7126,16 @@ components:
           A patch run's `build/patch-debug.zip`. Shared when the run asked
           with `share_debug_info`, or when it failed and the organization's
           "Share debugging information with Shorebird" setting is on.
+    UpdateBuildRunRequest:
+      type: object
+      description: The request body for PATCH /apps/{appId}/runs/{buildRunId}.
+      required:
+        - release_id
+      properties:
+        release_id:
+          type: integer
+          format: int64
+          description: The release the run's build was published as.
     CreateBuildRunResponse:
       type: object
       description: The response body for POST /apps/{appId}/runs.
