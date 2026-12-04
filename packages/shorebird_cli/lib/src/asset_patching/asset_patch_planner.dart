@@ -17,6 +17,13 @@ const Set<String> poisonAssetKeys = {
   'NOTICES.Z',
 };
 
+/// The compiled `shorebird.yaml` (app_id, base_url, patch_public_key). It
+/// always comes from the release bundle: the engine and updater read it from
+/// there, and newer engines ignore a patched copy. So it is never uploaded. A
+/// real change to it is reported by the archive differ's asset-change check,
+/// not here.
+const String bundledShorebirdYamlKey = 'shorebird.yaml';
+
 /// Whether [key] is a canonical `flutter_assets`-relative POSIX path.
 bool isCanonicalAssetKey(String key) =>
     !key.contains(r'\') &&
@@ -76,6 +83,7 @@ class AssetPatchPlanner {
           _bytesEqual.equals(releaseBytes, patchBytes)) {
         continue;
       }
+      if (key == bundledShorebirdYamlKey) continue;
       if (poisonAssetKeys.contains(key)) {
         poisonKeys.add(key);
         continue;

@@ -4,6 +4,26 @@
 cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkishan appbundle proto tlsv kingdomseed Peetee Aditya serde bipatch GLES lipo impellerc cmdline symbolicate VoiceOver OverlayPortal Reorderable XCUITest rustls webpki xcconfig boringssl NSURLSession HttpURLConnection DWARF dSYM notarization ContextMenuButtonKind monorepos symlinked GHSA
  -->
 
+## 1.6.153 (December 4, 2026)
+
+- ✨ `shorebird account billing` shows your plan and overage settings, `shorebird
+  account billing update` changes patch overage, app overage and the monthly
+  spend cap, and `shorebird account billing portal` opens Stripe's billing
+  portal
+- ✨ `shorebird releases production` shows whether a release is production on
+  Android and iOS, and `--set` marks it production, not production or automatic
+- ✨ `shorebird release` and `shorebird patch` upload a symbol index for crash
+  symbolication without needing `--split-debug-info`
+- 🐛 `--verbose` works with `--json`, with verbose logs on stderr and only the
+  JSON on stdout
+- 🐛 `shorebird patch ios` and `shorebird patch macos` no longer flag native
+  changes when a rebuild moves or reorders constants and data pointers
+- 🔧 `shorebird release` warns when the patch-signing key is under 3072-bit RSA
+- 🔧 `shorebird usage` at the install limit points plan owners to `shorebird
+  account billing update` instead of the console
+
+Flutter 3.50.1 and Dart 3.14.0 are unchanged from 1.6.152.
+
 ## 1.6.152 (December 1, 2026)
 
 - ✨ iOS and macOS patches that remove a call, branch, class or tear-off keep

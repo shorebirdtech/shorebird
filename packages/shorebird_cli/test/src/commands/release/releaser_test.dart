@@ -510,9 +510,14 @@ void main() {
           () => codeSigner.base64PublicKeyFromPem('customer-pem'),
         ).thenReturn('Y3VzdG9tZXI=');
 
+        when(() => codeSigner.publicKeyBits('customer-pem')).thenReturn(2048);
+
         final key = await runWithOverrides(releaser.resolvePatchSigningKey);
 
         expect(key, equals('Y3VzdG9tZXI='));
+        verify(
+          () => logger.warn(any(that: contains('2048-bit RSA'))),
+        ).called(1);
         expect(
           releaser.signing,
           equals(

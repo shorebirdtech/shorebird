@@ -39,6 +39,10 @@ class InvalidPublicKeyException extends FormatException {
 /// SubjectPublicKeyInfo names as its algorithm for an RSA key.
 const _rsaEncryptionOid = '1.2.840.113549.1.1.1';
 
+/// The smallest RSA patch-signing key, in bits, the CLI uses without a
+/// warning: NIST SP 800-57's size for keys in use after 2030.
+const recommendedPublicKeyBits = 3072;
+
 /// {@template code_signer}
 /// Manages code signing operations.
 /// {@endtemplate}
@@ -153,6 +157,20 @@ class CodeSigner {
       ..add(ASN1BitString(stringValues: publicKey.encodedBytes))
       ..encode();
     return PemCodec(PemLabel.publicKey).encode(info.encodedBytes!);
+  }
+
+  /// The size in bits of the RSA modulus of [pem], a PEM public key
+  /// (`BEGIN PUBLIC KEY`), or null if [pem] is not one.
+  int? publicKeyBits(String pem) {
+    try {
+      return _RSAPublicKeyFromBytes.rsaPublicKeyFromBytes(
+        PemCodec(PemLabel.publicKey).decode(pem),
+      ).modulus!.bitLength;
+      // Malformed DER fails in ASN.1 parsing with errors, not exceptions.
+      // ignore: avoid_catches_without_on_clauses
+    } catch (_) {
+      return null;
+    }
   }
 
   /// Runs a command and returns its stdout, expected to be a PEM public key.

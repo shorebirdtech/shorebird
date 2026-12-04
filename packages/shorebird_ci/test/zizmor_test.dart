@@ -44,6 +44,64 @@ void main() {
     });
   });
 
+  group('zizmorArgsFor', () {
+    test('audits only .github/workflows when .github/actions is absent', () {
+      expect(
+        zizmorArgsFor(tempDir.path),
+        ['--offline', '.github/workflows'],
+      );
+    });
+
+    test('appends .github/actions when present', () {
+      Directory(
+        p.join(tempDir.path, '.github', 'actions'),
+      ).createSync(recursive: true);
+      expect(
+        zizmorArgsFor(tempDir.path),
+        ['--offline', '.github/workflows', '.github/actions'],
+      );
+    });
+  });
+
+  group('Zizmor.run', () {
+    test(
+      'passes .github/actions only when the directory exists',
+      () async {
+        final stub = File(p.join(tempDir.path, 'zizmor-stub'))
+          ..writeAsStringSync('''
+#!/bin/sh
+if [ "\$1" = "--version" ]; then
+  echo "zizmor $zizmorVersion"
+  exit 0
+fi
+echo "\$*"
+''');
+        Process.runSync('chmod', ['+x', stub.path]);
+
+        final repo = Directory(p.join(tempDir.path, 'repo'))..createSync();
+        final zizmor = Zizmor(cacheDir: tempDir.path, onPath: stub.path);
+
+        final withoutActions = await zizmor.run(repo.path);
+        expect(withoutActions.exitCode, 0);
+        expect(
+          withoutActions.stdout.trim(),
+          '--offline .github/workflows --color never',
+        );
+
+        Directory(
+          p.join(repo.path, '.github', 'actions'),
+        ).createSync(recursive: true);
+        final withActions = await zizmor.run(repo.path);
+        expect(withActions.exitCode, 0);
+        expect(
+          withActions.stdout.trim(),
+          '--offline .github/workflows .github/actions --color never',
+        );
+      },
+      skip: Platform.isWindows ? 'runs a shell script' : null,
+    );
+  });
+
   group('Zizmor.ensure', () {
     test('throws when zizmor publishes nothing for the platform', () {
       final zizmor = Zizmor(

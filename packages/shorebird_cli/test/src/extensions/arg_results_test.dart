@@ -13,6 +13,7 @@ import 'package:shorebird_cli/src/extensions/arg_results.dart';
 import 'package:shorebird_cli/src/flutter_build_options.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/release_type.dart';
+import 'package:shorebird_cli/src/shorebird_documentation.dart';
 import 'package:test/test.dart';
 
 import '../fakes.dart';
@@ -622,6 +623,77 @@ void main() {
           );
         },
       );
+
+      group('key size', () {
+        late ShorebirdLogger logger;
+        late ArgResults result;
+
+        setUp(() {
+          logger = MockShorebirdLogger();
+          result = parser.parse([
+            '--${CommonArguments.publicKeyArg.name}=${publicKeyFile.path}',
+          ]);
+        });
+
+        Future<void> resolve() => runScoped(
+          result.warnIfPublicKeyBelowRecommended,
+          values: {
+            codeSignerRef.overrideWith(() => codeSigner),
+            loggerRef.overrideWith(() => logger),
+          },
+        );
+
+        test('warns once about a key under 3072 bits', () async {
+          when(() => codeSigner.publicKeyBits(any())).thenReturn(2048);
+
+          await resolve();
+          await resolve();
+
+          verify(
+            () => logger.warn(
+              any(
+                that: allOf(
+                  contains('2048-bit RSA'),
+                  contains('at least 3072 bits'),
+                  contains(
+                    '$docsUrl/code-push/guides/patch-signing/',
+                  ),
+                ),
+              ),
+            ),
+          ).called(1);
+        });
+
+        test('says nothing about a 3072-bit key', () async {
+          when(() => codeSigner.publicKeyBits(any())).thenReturn(3072);
+
+          await resolve();
+
+          verifyNever(() => logger.warn(any()));
+        });
+
+        test('says nothing when the size is unknown', () async {
+          when(() => codeSigner.publicKeyBits(any())).thenReturn(null);
+
+          await resolve();
+
+          verifyNever(() => logger.warn(any()));
+        });
+
+        test('says nothing when resolving the key for a patch', () async {
+          when(() => codeSigner.publicKeyBits(any())).thenReturn(2048);
+
+          await runScoped(
+            result.resolvePublicKeyPem,
+            values: {
+              codeSignerRef.overrideWith(() => codeSigner),
+              loggerRef.overrideWith(() => logger),
+            },
+          );
+
+          verifyNever(() => logger.warn(any()));
+        });
+      });
 
       group('when the public key is malformed', () {
         late ShorebirdLogger logger;

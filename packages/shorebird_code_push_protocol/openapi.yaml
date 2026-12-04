@@ -1341,6 +1341,132 @@ paths:
                 $ref: '#/components/schemas/ErrorResponse'
         default:
           $ref: '#/components/responses/Error'
+  /apps/{appId}/releases/{releaseId}/production:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - $ref: '#/components/parameters/ReleaseId'
+    get:
+      tags:
+        - releases
+      summary: Get whether a release is production on each platform.
+      description: |
+        The release's production answer for each of its iOS and Android
+        platforms. Each of those platforms has an entry, Automatic and not
+        production included.
+
+        Requires the `releases.view` permission.
+      operationId: getReleaseProductionForRelease
+      responses:
+        '200':
+          description: The release's production answer per platform.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReleaseProduction'
+        '400':
+          description: |
+            The release id is not an integer
+            (`release_id_malformed`), or the release does not belong to
+            the app (`release_app_mismatch`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: The caller lacks the `releases.view` permission.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: The release does not exist (`release_not_found`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          description: |
+            A database read failed: looking up the release
+            (`release_lookup_error`) or its production answers
+            (`release_production_database_error`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /apps/{appId}/releases/{releaseId}/production/{platform}:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - $ref: '#/components/parameters/ReleaseId'
+      - name: platform
+        in: path
+        required: true
+        description: The release platform, `ios` or `android`.
+        schema:
+          type: string
+    put:
+      tags:
+        - releases
+      summary: Set whether a release platform is production.
+      description: |
+        Sets the platform's production setting. `production` and
+        `not_production` override what the store says; `automatic` lets the
+        store decide again. Answers the platform's production answer worked
+        out again with the new setting.
+
+        Requires the `releases.update` permission.
+      operationId: setReleasePlatformProduction
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetReleasePlatformProductionRequest'
+      responses:
+        '200':
+          description: The platform's production answer.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReleasePlatformProduction'
+        '400':
+          description: |
+            The release id is not an integer (`release_id_malformed`), the
+            release does not belong to the app (`release_app_mismatch`), the
+            platform is not `ios` or `android`
+            (`release_production_bad_platform`), or the body is not a
+            setting (`release_production_bad_request`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: The caller lacks the `releases.update` permission.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |
+            The release does not exist (`release_not_found`), or has no
+            row for the platform (`release_production_platform_not_found`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '424':
+          description: |
+            Looking up the release failed (`release_lookup_error`), the
+            write failed (`release_production_write_error`), or it was saved
+            and reading the answer back failed
+            (`release_production_saved_read_error`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        default:
+          $ref: '#/components/responses/Error'
   /apps/{appId}/releases/{releaseId}/patches:
     parameters:
       - $ref: '#/components/parameters/AppId'
@@ -1361,7 +1487,6 @@ paths:
           description: |
             Only the patches created with this `link_key`, so a client
             retrying a publish can tell which platforms already finished.
-            Unstable: this may change shape until patch linking ships.
       responses:
         '200':
           description: |
@@ -1415,8 +1540,6 @@ paths:
         says what happened. A request that repeats an unfinished publish
         (same platform and key, no artifacts uploaded yet, never on a
         channel) gets the same patch back with `created: false`.
-        Unstable: linking, `link_key` and `created` may change shape until
-        patch linking ships.
       requestBody:
         required: true
         content:
@@ -1783,7 +1906,6 @@ paths:
         the number. Without it, it moves every platform's patch under the
         number, and answers `409` (`patch_platforms_differ`) when they are
         on different channels.
-        Unstable: this may change shape until patch linking ships.
       requestBody:
         required: true
         content:
@@ -1797,7 +1919,6 @@ paths:
           description: |
             A platform in `platforms` has no patch under the number
             (`patch_platform_not_found`).
-            Unstable: this may change shape until patch linking ships.
           content:
             application/json:
               schema:
@@ -2004,7 +2125,6 @@ paths:
         `platforms` the request rolls back only those platforms' patches
         under the number. Without it, it rolls back every platform's patch
         under the number that is not rolled back yet.
-        Unstable: this may change shape until patch linking ships.
 
         Rolling back a patch that is already rolled back changes nothing
         and answers `304`. Either way the cached patch-check responses for
@@ -2078,7 +2198,6 @@ paths:
         under the number. Without it, it rolls forward every platform's
         patch under the number, and answers `409` (`patch_platforms_differ`)
         when some are rolled back and some are not.
-        Unstable: this may change shape until patch linking ships.
 
         Rolling forward a patch that is not rolled back changes nothing and
         answers `304`. Either way the cached patch-check responses for the
@@ -2174,7 +2293,6 @@ paths:
         answers `409` (`patch_platforms_differ`) when they are on different
         channels or only some are rolled back. Either way the patches are
         updated together or not at all.
-        Unstable: this may change shape until patch linking ships.
       operationId: setPatchRollout
       requestBody:
         required: true
@@ -5741,6 +5859,47 @@ components:
         fixed_in_version:
           type: string
           description: The Flutter version of `fixed_in_revision`, when known.
+    ReleasePlatformProduction:
+      type: object
+      description: Whether one release platform is production, and why.
+      required:
+        - setting
+      properties:
+        setting:
+          type: string
+          description: |
+            The platform's production setting: `automatic` (the store
+            decides), `production` or `not_production`. A string rather than
+            an enum so that a client meeting a value added after it was built
+            does not fail to read it.
+        source:
+          type: string
+          description: |
+            Why the platform is production: `app_store` (the App Store said
+            the version went live), `google_play` (Google Play said the
+            version code was published) or `user` (someone in the
+            organization, or an API key, marked it production). Absent when
+            the platform is not production. A string rather than an enum for
+            the same reason as `setting`.
+    SetReleasePlatformProductionRequest:
+      type: object
+      description: A release platform's new production setting.
+      required:
+        - setting
+      properties:
+        setting:
+          type: string
+          description: |
+            `automatic` (the store decides), `production` or
+            `not_production`.
+    ReleaseProduction:
+      type: object
+      description: A release's production answer for its iOS and Android platforms.
+      properties:
+        ios:
+          $ref: '#/components/schemas/ReleasePlatformProduction'
+        android:
+          $ref: '#/components/schemas/ReleasePlatformProduction'
     ReleasePlatformDetails:
       type: object
       description: A release on one platform.
@@ -6056,14 +6215,12 @@ components:
           description: |
             The platform the patch was built for. Absent on patches created
             before the server recorded it; read those from `artifacts`.
-            Unstable: this may change shape until patch linking ships.
         link_key:
           type: string
           description: |
             The key the patch was created with, which patches for other
             platforms under the same number share. Absent when it was
             created without one.
-            Unstable: this may change shape until patch linking ships.
     RolloutStep:
       type: object
       description: A step in a timed rollout schedule on a channel.
@@ -6962,7 +7119,6 @@ components:
           description: |
             The platform the patch is built for. Linking needs it; without
             it the server reads `metadata.release_platform`.
-            Unstable: this may change shape until patch linking ships.
         link_key:
           type: string
           description: |
@@ -6971,20 +7127,17 @@ components:
             number. Clients send one key for every platform built from one
             commit, usually its SHA. At most 255 characters; a blank key is
             refused.
-            Unstable: this may change shape until patch linking ships.
         git_sha:
           type: string
           description: |
             The commit the patch was built from, when it is built in a git
             checkout, as at most 64 hex characters. Recorded as provenance
             whether or not the patch is linked.
-            Unstable: this may change shape until patch linking ships.
         git_dirty:
           type: boolean
           description: |
             Whether the git working tree had uncommitted changes when the
             patch was built. Sent with `git_sha`.
-            Unstable: this may change shape until patch linking ships.
     CreatePatchResponse:
       type: object
       description: |
@@ -7011,7 +7164,6 @@ components:
             False when the server returned this platform's unfinished patch
             from an earlier request with the same `link_key` instead of
             creating one. Absent from servers that predate linking.
-            Unstable: this may change shape until patch linking ships.
         link:
           $ref: '#/components/schemas/PatchLink'
         supports_assets:
@@ -7025,7 +7177,6 @@ components:
       description: |
         What linking did for a created patch. Absent from servers that
         predate linking.
-        Unstable: this may change shape until patch linking ships.
       required:
         - result
       properties:
@@ -7045,7 +7196,6 @@ components:
               other patch on the release has the key.
             Clients should treat other values as a result they do not
             know; new ones may be added.
-            Unstable: this may change shape until patch linking ships.
         reason:
           type: string
           description: |
@@ -7057,7 +7207,6 @@ components:
             `number_rolled_back` (a patch under the key's newest number is
             rolled back). Clients should treat other values as a reason
             they do not know; new ones may be added.
-            Unstable: this may change shape until patch linking ships.
         platforms:
           type: array
           items:
@@ -7068,21 +7217,18 @@ components:
             values. Strings rather than `ReleasePlatform`, so a platform this
             client does not know does not make the response unreadable after
             the patch was created.
-            Unstable: this may change shape until patch linking ships.
         link_number:
           type: integer
           format: int64
           description: |
             When `result` is `not_linked`, the newest number on the release
             created with the same key, which the patch did not join.
-            Unstable: this may change shape until patch linking ships.
         platform_patch_number:
           type: integer
           format: int64
           description: |
             When `reason` is `platform_has_newer_patch`, the platform's
             newest patch number on the release.
-            Unstable: this may change shape until patch linking ships.
     CreatePatchArtifactRequest:
       type: object
       description: |
@@ -7445,7 +7591,6 @@ components:
           description: |
             The platforms whose patches under the number to promote, at
             least one. Omit to promote every platform's.
-            Unstable: this may change shape until patch linking ships.
     SetPatchRolloutRequest:
       description: |
         The request body for PUT
@@ -7475,7 +7620,6 @@ components:
           description: |
             The platforms whose patches under the number to set the rollout
             of, at least one. Omit to set every platform's.
-            Unstable: this may change shape until patch linking ships.
     SetPatchRolloutScheduleRequest:
       type: object
       description: Starts a timed rollout schedule for a patch.
@@ -7506,7 +7650,6 @@ components:
           description: |
             The platforms whose patches under the number to set the rollout
             of, at least one. Omit to set every platform's.
-            Unstable: this may change shape until patch linking ships.
     RollbackPatchRequest:
       type: object
       description: |
@@ -7520,7 +7663,6 @@ components:
           description: |
             The platforms whose patches under the number to roll back, at
             least one. Omit to roll back every platform's.
-            Unstable: this may change shape until patch linking ships.
     RollforwardPatchRequest:
       type: object
       description: |
@@ -7534,7 +7676,6 @@ components:
           description: |
             The platforms whose patches under the number to roll forward,
             at least one. Omit to roll forward every platform's.
-            Unstable: this may change shape until patch linking ships.
     PatchCheckRequest:
       type: object
       description: The request body for POST /patches/check.
@@ -7829,7 +7970,6 @@ components:
             $ref: '#/components/schemas/ReleasePlatform'
           description: |
             The platforms whose patch under this number is rolled back.
-            Unstable: this may change shape until patch linking ships.
         series:
           type: array
           items:

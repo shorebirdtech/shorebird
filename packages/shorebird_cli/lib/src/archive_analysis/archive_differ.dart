@@ -25,8 +25,17 @@ abstract class ArchiveDiffer {
 
   /// Whether there are asset differences between the archives that may cause
   /// issues when patching a release.
-  bool containsPotentiallyBreakingAssetDiffs(FileSetDiff fileSetDiff) {
-    final assetsDiff = assetsFileSetDiff(fileSetDiff);
+  ///
+  /// When [excludeFlutterAssets] is true, changes under `flutter_assets` are
+  /// excluded because they are bundled into the patch.
+  bool containsPotentiallyBreakingAssetDiffs(
+    FileSetDiff fileSetDiff, {
+    bool excludeFlutterAssets = false,
+  }) {
+    final assetsDiff = assetsFileSetDiff(
+      fileSetDiff,
+      excludeFlutterAssets: excludeFlutterAssets,
+    );
 
     // If assets were added, we need to warn the user about asset differences.
     // We don't care about removed assets, as they can't be removed by patch
@@ -51,6 +60,12 @@ abstract class ArchiveDiffer {
   /// Whether the provided file path represents a changed asset.
   bool isAssetFilePath(String filePath);
 
+  /// Whether [filePath] is a Flutter asset under `flutter_assets` that can be
+  /// bundled into an asset-capable patch (as opposed to platform-native asset
+  /// catalogs such as `Assets.car` or Android `res/`).
+  bool isFlutterAssetFilePath(String filePath) =>
+      isAssetFilePath(filePath) && p.split(filePath).contains('flutter_assets');
+
   /// Whether the provided file path represents changed Dart code.
   bool isDartFilePath(String filePath);
 
@@ -59,8 +74,17 @@ abstract class ArchiveDiffer {
 
   /// The subset of [fileSetDiff] that contains only changes that result from
   /// edited assets.
-  FileSetDiff assetsFileSetDiff(FileSetDiff fileSetDiff) =>
-      fileSetDiff.where(isAssetFilePath);
+  ///
+  /// When [excludeFlutterAssets] is true, paths under `flutter_assets` are
+  /// excluded because they are bundled into the patch.
+  FileSetDiff assetsFileSetDiff(
+    FileSetDiff fileSetDiff, {
+    bool excludeFlutterAssets = false,
+  }) => fileSetDiff.where(
+    (path) =>
+        isAssetFilePath(path) &&
+        (!excludeFlutterAssets || !isFlutterAssetFilePath(path)),
+  );
 
   /// The subset of [fileSetDiff] that contains only changes that result from
   /// edited Dart code.
