@@ -1,6 +1,3 @@
-import 'dart:io';
-
-import 'package:crypto/crypto.dart';
 import 'package:equatable/equatable.dart';
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 
@@ -40,7 +37,6 @@ class ReleaseArtifactSource extends Equatable {
     this.packaging = ReleaseArtifactPackaging.file,
     this.zipName,
     this.podfileLockHash,
-    this.sha256,
   });
 
   /// The absolute path of the file or directory.
@@ -68,11 +64,6 @@ class ReleaseArtifactSource extends Equatable {
   /// The hash of the Podfile.lock the release was built with, if any.
   final String? podfileLockHash;
 
-  /// The SHA-256 of the file at [path], for a file Shorebird wrote (one no
-  /// one should change before it is published). Null for the build's own
-  /// output, which may be re-signed or post-processed in place.
-  final String? sha256;
-
   @override
   List<Object?> get props => [
     path,
@@ -83,10 +74,5 @@ class ReleaseArtifactSource extends Equatable {
     packaging,
     zipName,
     podfileLockHash,
-    sha256,
   ];
 }
-
-/// The SHA-256 of [file]'s contents.
-Future<String> sha256OfFile(File file) async =>
-    (await sha256.bind(file.openRead()).first).toString();

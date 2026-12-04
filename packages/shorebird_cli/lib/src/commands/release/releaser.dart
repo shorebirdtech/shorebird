@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:args/args.dart';
-import 'package:io/io.dart' show copyPathSync;
 import 'package:mason_logger/mason_logger.dart';
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
@@ -257,23 +256,18 @@ abstract class Releaser {
     required Release release,
     required String appId,
   }) async {
-    final stagingDirectory = Directory.systemTemp.createTempSync();
+    final extrasDirectory = Directory.systemTemp.createTempSync();
     try {
-      final sources = await releaseArtifactSources(
-        extrasDirectory: stagingDirectory,
-      );
-      final artifacts = await codePushClientWrapper.packageReleaseArtifacts(
-        sources: sources,
-        stagingDirectory: stagingDirectory,
-      );
       await codePushClientWrapper.uploadReleaseArtifacts(
         appId: appId,
         releaseId: release.id,
-        artifacts: artifacts,
+        sources: await releaseArtifactSources(
+          extrasDirectory: extrasDirectory,
+        ),
         signing: signing,
       );
     } finally {
-      stagingDirectory.deleteTemporarySync();
+      extrasDirectory.deleteTemporarySync();
     }
   }
 
@@ -633,19 +627,14 @@ abstract class Releaser {
     return supplementDir;
   }
 
-  /// Returns the supplement artifact (e.g. obfuscation map), copied into
-  /// `<extrasDirectory>/supplement`, so a later patch build can't change it
-  /// before it is uploaded. Null if the build has no supplement.
-  ReleaseArtifactSource? supplementArtifactSource({
-    required Directory extrasDirectory,
-  }) {
+  /// Returns the supplement artifact (e.g. obfuscation map), assembled
+  /// where [assembleSupplementDirectory] puts it. Null if the build has no
+  /// supplement.
+  ReleaseArtifactSource? supplementArtifactSource() {
     final supplementDir = assembleSupplementDirectory();
     if (supplementDir == null) return null;
-    final copy = Directory(p.join(extrasDirectory.path, 'supplement'));
-    if (copy.existsSync()) copy.deleteSync(recursive: true);
-    copyPathSync(supplementDir.path, copy.path);
     return ReleaseArtifactSource(
-      path: copy.absolute.path,
+      path: supplementDir.absolute.path,
       packaging: ReleaseArtifactPackaging.zip,
       zipName: supplementArtifactArch,
       name: 'supplement',
@@ -698,26 +687,15 @@ abstract class Releaser {
     required String appId,
     required int releaseId,
   }) async {
-    final stagingDirectory = Directory.systemTemp.createTempSync();
-    try {
-      final supplement = supplementArtifactSource(
-        extrasDirectory: stagingDirectory,
-      );
-      if (supplement == null) return;
-      final artifacts = await codePushClientWrapper.packageReleaseArtifacts(
-        sources: [supplement],
-        stagingDirectory: stagingDirectory,
-      );
-      await codePushClientWrapper.uploadReleaseArtifacts(
-        appId: appId,
-        releaseId: releaseId,
-        artifacts: artifacts,
-        signing: signing,
-        message: 'Uploading supplement artifacts',
-      );
-    } finally {
-      stagingDirectory.deleteTemporarySync();
-    }
+    final supplement = supplementArtifactSource();
+    if (supplement == null) return;
+    await codePushClientWrapper.uploadReleaseArtifacts(
+      appId: appId,
+      releaseId: releaseId,
+      sources: [supplement],
+      signing: signing,
+      message: 'Uploading supplement artifacts',
+    );
   }
 
   /// Uploads each architecture's SBSY v1 symbol index when

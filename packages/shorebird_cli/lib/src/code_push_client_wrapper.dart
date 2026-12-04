@@ -36,50 +36,6 @@ import 'package:shorebird_cli/src/third_party/flutter_tools/lib/flutter_tools.da
 import 'package:shorebird_cli/src/version.dart';
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 
-/// {@template release_artifact_upload}
-/// A file to upload as one artifact of a release, and what the server is told
-/// about it.
-/// {@endtemplate}
-class ReleaseArtifactUpload extends Equatable {
-  /// {@macro release_artifact_upload}
-  const ReleaseArtifactUpload({
-    required this.file,
-    required this.name,
-    required this.arch,
-    required this.platform,
-    required this.canSideload,
-    this.podfileLockHash,
-  });
-
-  /// The file to upload.
-  final File file;
-
-  /// The artifact's name in log and error messages.
-  final String name;
-
-  /// The artifact's arch on the server (e.g. `aab`, `arm64-v8a`).
-  final String arch;
-
-  /// The platform of the release the artifact belongs to.
-  final ReleasePlatform platform;
-
-  /// Whether the artifact can be installed on a device as is.
-  final bool canSideload;
-
-  /// The hash of the Podfile.lock the release was built with, if any.
-  final String? podfileLockHash;
-
-  @override
-  List<Object?> get props => [
-    file.path,
-    name,
-    arch,
-    platform,
-    canSideload,
-    podfileLockHash,
-  ];
-}
-
 /// The server's error code when a request without `platforms` would act on
 /// platforms under one patch number that are in different states.
 const patchPlatformsDifferCode = 'patch_platforms_differ';
@@ -1341,7 +1297,6 @@ Looked in:
           arch: arch.arch,
           platform: platform,
           canSideload: false,
-          sha256: await sha256OfFile(copy),
         ),
       );
     }
@@ -1366,80 +1321,84 @@ to the architectures your project actually builds.''',
     return artifacts;
   }
 
-  /// Packages each of [sources] as it is uploaded (see
-  /// [ReleaseArtifactPackaging]), writing what it makes (a zip of a
-  /// directory) into [stagingDirectory].
-  Future<List<ReleaseArtifactUpload>> packageReleaseArtifacts({
-    required List<ReleaseArtifactSource> sources,
-    required Directory stagingDirectory,
-  }) async {
-    final needsPackaging = sources.any(
-      (source) => source.packaging != ReleaseArtifactPackaging.file,
-    );
-    final progress = needsPackaging
-        ? logger.progress('Preparing artifacts')
-        : null;
-    final uploads = <ReleaseArtifactUpload>[];
-    for (final source in sources) {
-      final File file;
-      switch (source.packaging) {
-        case ReleaseArtifactPackaging.file:
-          file = File(source.path);
-        case ReleaseArtifactPackaging.zip:
-          file = await Directory(
-            source.path,
-          ).zipInto(stagingDirectory, name: source.zipName);
-        case ReleaseArtifactPackaging.xcarchive:
-          final thinned = await _thinXcarchive(xcarchivePath: source.path);
-          try {
-            file = await thinned.zipInto(stagingDirectory);
-          } finally {
-            thinned.parent.deleteTemporarySync();
-          }
-        case ReleaseArtifactPackaging.ditto:
-          file = File(
-            p.join(stagingDirectory.path, '${p.basename(source.path)}.zip'),
-          );
-          await ditto.archive(source: source.path, destination: file.path);
-      }
-      uploads.add(
-        ReleaseArtifactUpload(
-          file: file,
-          name: source.name,
-          arch: source.arch,
-          platform: source.platform,
-          canSideload: source.canSideload,
-          podfileLockHash: source.podfileLockHash,
-        ),
-      );
-    }
-    progress?.complete();
-    return uploads;
-  }
-
-  /// Uploads [artifacts] to the release [releaseId], showing [message] while
-  /// it does.
+  /// Uploads each of [sources] to the release [releaseId], showing [message]
+  /// while it does.
+  ///
+  /// Each source is packaged as it is uploaded (see
+  /// [ReleaseArtifactPackaging]), one at a time: what packaging makes (a zip
+  /// of a directory) goes in a temporary directory deleted once that
+  /// artifact is uploaded, so at most one artifact's package is on disk at
+  /// once. A [ReleaseArtifactPackaging.file] source is uploaded in place.
   Future<void> uploadReleaseArtifacts({
     required String appId,
     required int releaseId,
-    required List<ReleaseArtifactUpload> artifacts,
+    required List<ReleaseArtifactSource> sources,
     ArtifactSigningRequest? signing,
     String message = 'Uploading artifacts',
   }) async {
     final progress = logger.progress(message);
-    for (final artifact in artifacts) {
-      await _uploadReleaseArtifact(
-        signing: signing,
-        appId: appId,
-        releaseId: releaseId,
-        artifact: artifact,
-        progress: progress,
-      );
+    for (final source in sources) {
+      if (source.packaging == ReleaseArtifactPackaging.file) {
+        await _uploadReleaseArtifact(
+          signing: signing,
+          appId: appId,
+          releaseId: releaseId,
+          source: source,
+          file: File(source.path),
+          progress: progress,
+        );
+        continue;
+      }
+      final stagingDirectory = Directory.systemTemp.createTempSync();
+      try {
+        await _uploadReleaseArtifact(
+          signing: signing,
+          appId: appId,
+          releaseId: releaseId,
+          source: source,
+          file: await _packageReleaseArtifact(
+            source,
+            stagingDirectory: stagingDirectory,
+          ),
+          progress: progress,
+        );
+      } finally {
+        stagingDirectory.deleteTemporarySync();
+      }
     }
     progress.complete();
   }
 
-  /// Uploads [artifact] to the release [releaseId].
+  /// Packages [source], which isn't uploaded as is, into
+  /// [stagingDirectory], and returns the file to upload.
+  Future<File> _packageReleaseArtifact(
+    ReleaseArtifactSource source, {
+    required Directory stagingDirectory,
+  }) async {
+    switch (source.packaging) {
+      case ReleaseArtifactPackaging.file:
+        return File(source.path);
+      case ReleaseArtifactPackaging.zip:
+        return Directory(
+          source.path,
+        ).zipInto(stagingDirectory, name: source.zipName);
+      case ReleaseArtifactPackaging.xcarchive:
+        final thinned = await _thinXcarchive(xcarchivePath: source.path);
+        try {
+          return await thinned.zipInto(stagingDirectory);
+        } finally {
+          thinned.parent.deleteTemporarySync();
+        }
+      case ReleaseArtifactPackaging.ditto:
+        final file = File(
+          p.join(stagingDirectory.path, '${p.basename(source.path)}.zip'),
+        );
+        await ditto.archive(source: source.path, destination: file.path);
+        return file;
+    }
+  }
+
+  /// Uploads [file], the package of [source], to the release [releaseId].
   ///
   /// The server reuses the artifacts of a release that is not yet active, so a
   /// retried release uploads over them rather than conflicting. A conflict
@@ -1449,23 +1408,23 @@ to the architectures your project actually builds.''',
   Future<void> _uploadReleaseArtifact({
     required String appId,
     required int releaseId,
-    required ReleaseArtifactUpload artifact,
+    required ReleaseArtifactSource source,
+    required File file,
     required Progress progress,
     ArtifactSigningRequest? signing,
   }) async {
-    final name = artifact.name;
-    final file = artifact.file;
+    final name = source.name;
     logger.detail('Uploading $name artifact from ${file.path}');
     try {
       await codePushClient.createReleaseArtifact(
         appId: appId,
         releaseId: releaseId,
         artifactPath: file.path,
-        arch: artifact.arch,
-        platform: artifact.platform,
+        arch: source.arch,
+        platform: source.platform,
         hash: sha256.convert(await file.readAsBytes()).toString(),
-        canSideload: artifact.canSideload,
-        podfileLockHash: artifact.podfileLockHash,
+        canSideload: source.canSideload,
+        podfileLockHash: source.podfileLockHash,
         signing: signing,
       );
     } on CodePushConflictException catch (error) {
