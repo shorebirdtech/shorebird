@@ -207,8 +207,8 @@ The command you are running must be run within a Flutter app project that suppor
 
   static const _executableMemoryHint =
       'Add the entitlement to that file, or build for Apple Silicon only '
-      '(flutter config --enable-macos-arm64-only) with Flutter 3.50.2 or '
-      'later.';
+      '(flutter config --enable-macos-arm64-only) with Flutter 3.50.1 or '
+      'later (not its first cut, f869ab4).';
 
   /// Flutter's setting that builds macOS release and profile apps for arm64
   /// only, rather than universal (arm64 and x86_64).
@@ -221,10 +221,16 @@ The command you are running must be run within a Flutter app project that suppor
   /// Whether the app needs the allow unsigned executable memory entitlement:
   /// unless its build is Apple Silicon only and the Flutter in scope runs
   /// arm64 patches through the interpreter.
+  ///
+  /// A Flutter revision with no release version (a release candidate in the
+  /// Flutter release gate, which isn't on a release branch yet, or a
+  /// development revision) can't be judged from its version, so an Apple
+  /// Silicon-only build on it goes ahead and the release's
+  /// [assertBuiltAppCanLoadPatches] decides from what was built.
   @visibleForTesting
   Future<bool> requiresExecutableMemory() async {
     final version = await shorebirdFlutter.getVersion();
-    if (version == null ||
+    if (version != null &&
         !macosArm64InterpreterConstraint.isSatisfiedBy(
           version: version,
           revision: shorebirdEnv.flutterRevision,
