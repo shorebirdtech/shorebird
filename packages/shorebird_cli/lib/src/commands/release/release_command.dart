@@ -95,19 +95,21 @@ class ReleaseCommand extends ShorebirdCommand {
             'Publish the release to Shorebird once it is built (the default). '
             'Advanced: with --no-upload, the release is built and checked, '
             'and its manifest is written under build/shorebird/, but it is '
-            'not published; `shorebird release --bundle <manifest>` publishes '
-            'it later. For pipelines that change the build before publishing '
-            'it (re-signing it, for one). Most apps should not need it.',
+            'not published; `shorebird release --upload-from <manifest>` '
+            'publishes it later. For pipelines that change the build before '
+            'publishing it (re-signing it, for one). Most apps should not need '
+            'it.',
       )
       ..addOption(
-        'bundle',
+        'upload-from',
         valueHelp: 'manifest',
         help:
             'Advanced: publish the release that `shorebird release '
             '--no-upload` built, from the manifest it wrote under '
-            'build/shorebird/. Run it in the project the release was built '
-            'in (or a copy of it). It takes no build options: they are fixed '
-            'in the manifest.',
+            'build/shorebird/. The manifest and the files it lists must be '
+            'at the paths it gives: in the project it was built in, or '
+            'carried elsewhere together (its --no-upload output says how). '
+            'It takes no build options: they are fixed in the manifest.',
       )
       ..addOption(
         CommonArguments.exportOptionsPlistArg.name,
@@ -228,8 +230,8 @@ Flutter, it must equal the version of the app that embeds the module.''',
 
   @override
   Future<int> run() async {
-    if (results.option('bundle') case final manifestPath?) {
-      return _publishBundle(manifestPath);
+    if (results.option('upload-from') case final manifestPath?) {
+      return _publishFromManifest(manifestPath);
     }
 
     final releaseTypes = releaseTypesOrUsageError(
@@ -271,6 +273,7 @@ Flutter, it must equal the version of the app that embeds the module.''',
                 'release_version': manifest.releaseVersion,
                 'path': manifest.file.path,
                 'files_to_sign': manifest.relativeFilesToSign,
+                'files_to_carry': manifest.relativeFilesToCarry,
               },
           ],
       });
@@ -278,13 +281,13 @@ Flutter, it must equal the version of the app that embeds the module.''',
     return ExitCode.success.code;
   }
 
-  /// `shorebird release --bundle <manifest>`: publishes the release the
+  /// `shorebird release --upload-from <manifest>`: publishes the release the
   /// manifest at [manifestPath] describes.
-  Future<int> _publishBundle(String manifestPath) async {
+  Future<int> _publishFromManifest(String manifestPath) async {
     // The build is fixed in the manifest, so any option that would change
     // it is refused rather than silently ignored. --no-confirm (a no-op) is
     // allowed: CI scripts pass it to every release.
-    const publishOptions = {'bundle', 'no-confirm'};
+    const publishOptions = {'upload-from', 'no-confirm'};
     final buildOptions = [
       for (final option in argParser.options.keys)
         if (!publishOptions.contains(option) && results.wasParsed(option))
@@ -292,8 +295,8 @@ Flutter, it must equal the version of the app that embeds the module.''',
     ];
     if (buildOptions.isNotEmpty) {
       usageException(
-        '--bundle publishes a release as it was built, so it takes no build '
-        'options (got ${buildOptions.join(', ')}).',
+        '--upload-from publishes a release as it was built, so it takes no '
+        'build options (got ${buildOptions.join(', ')}).',
       );
     }
 
@@ -318,7 +321,7 @@ Flutter, it must equal the version of the app that embeds the module.''',
         !(rest.length == 1 && rest.single == manifest.releaseType.cliName)) {
       usageException(
         '${manifest.file.path} is a release for '
-        '${manifest.releaseType.cliName}, and --bundle takes no other '
+        '${manifest.releaseType.cliName}, and --upload-from takes no other '
         'arguments (got ${rest.join(' ')}).',
       );
     }
@@ -366,12 +369,23 @@ Flutter, it must equal the version of the app that embeds the module.''',
   }
 
   /// Tells the user the release [manifest] describes was built but, with
-  /// `--no-upload`, not published: which files they may sign, and how to
-  /// publish it.
+  /// `--no-upload`, not published: which files they may sign, how to
+  /// publish it, and which files to carry to publish it elsewhere.
   void _reportBuiltNotPublished(ReleaseManifest manifest) {
     final path = p.relative(manifest.file.path);
     final quotedPath = shellQuote(path);
     final files = manifest.filesToSign.map(p.relative).toList();
+    final carry = manifest.relativeFilesToCarry;
+    final base = manifest.baseDirectory.path;
+    final inBase = p.equals(base, p.current)
+        ? ''
+        : ', in ${shellQuote(p.relative(base))}';
+    final archive = p.setExtension(carry.first, '.tar');
+    final tar = [
+      'tar -cf',
+      shellQuote(archive),
+      ...carry.map(shellQuote),
+    ].join(' ');
     logger
       ..success('''
 
@@ -383,7 +397,21 @@ Flutter, it must equal the version of the app that embeds the module.''',
       )
       ..info(files.map((file) => '  ${lightCyan.wrap(file)}').join('\n'))
       ..info('Then, in this project directory, publish it with:')
-      ..info('  ${lightCyan.wrap('shorebird release --bundle $quotedPath')}')
+      ..info(
+        '  ${lightCyan.wrap('shorebird release --upload-from $quotedPath')}',
+      )
+      ..info(
+        'To publish it on another machine, carry these there at the same '
+        'paths, relative to one directory:',
+      )
+      ..info(carry.map((file) => '  ${lightCyan.wrap(file)}').join('\n'))
+      ..info('For example, archive them with this command$inBase:')
+      ..info('  ${lightCyan.wrap(tar)}')
+      ..info(
+        'Then unpack it on the other machine with '
+        '`tar -xf ${shellQuote(p.posix.basename(archive))}` and run the '
+        'publish command in that directory.',
+      )
       ..info(
         '$path lists every file it publishes. Publish it before building '
         'again: another build replaces the files it lists. Patches can be '
@@ -1079,7 +1107,6 @@ Flutter, it must equal the version of the app that embeds the module.''',
         releaseType: manifest.releaseType,
         path: ReleaseBuildCheck.mainArtifact(manifest.artifacts).path,
         appId: manifest.appId,
-        releaseVersion: manifest.releaseVersion,
       );
       _buildCheck = {'result': 'passed'};
     } on ReleaseBuildCheckException catch (error) {
@@ -1118,7 +1145,7 @@ Flutter, it must equal the version of the app that embeds the module.''',
 
   /// Publishes the release [manifest] describes, of [app]: the publish half
   /// of `shorebird release`, for a release it just built with [releaser]
-  /// and for one `--no-upload` built (`--bundle`, with no [releaser]).
+  /// and for one `--no-upload` built (`--upload-from`, with no [releaser]).
   ///
   /// Creates or reuses the release, uploads its artifacts and symbols, and
   /// marks it active. Just built, the release's metadata is made as it is

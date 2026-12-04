@@ -164,8 +164,12 @@ void main() {
       });
     });
 
-    test('is in the project two directories above it', () {
-      expect(manifest().projectRoot.path, equals(projectRoot.absolute.path));
+    test('is relative to the project, two directories above it', () {
+      expect(manifest().root, equals('../..'));
+      expect(
+        manifest().baseDirectory.path,
+        equals(projectRoot.absolute.path),
+      );
     });
 
     test('names each file of the build to sign once', () {
@@ -213,6 +217,26 @@ void main() {
       );
     });
 
+    test('names the files to carry relative to the project', () {
+      expect(
+        manifest(
+          symbols: [
+            (
+              arch: 'aarch64',
+              path: inProject('build/shorebird/symbols/a.sbsymbols'),
+              sha256: 'symbols-hash',
+            ),
+          ],
+        ).relativeFilesToCarry,
+        equals([
+          'build/shorebird/release-android.json',
+          'build/app/outputs/app-release.aab',
+          'build/android/shorebird',
+          'build/shorebird/symbols/a.sbsymbols',
+        ]),
+      );
+    });
+
     test('explains itself to a person who opens it', () {
       final json = writtenJson(manifest());
       expect(
@@ -229,7 +253,7 @@ void main() {
       expect(
         json['to_publish'],
         equals(
-          'In the project directory, run: shorebird release --bundle '
+          'In the project directory, run: shorebird release --upload-from '
           'build/shorebird/release-android.json',
         ),
       );
@@ -250,6 +274,15 @@ void main() {
     test('writes paths relative to the project', () {
       final json = writtenJson(manifest());
       expect(json['format_version'], equals(ReleaseManifest.formatVersion));
+      expect(json['root'], equals('../..'));
+      expect(
+        json['files_to_carry'],
+        equals([
+          'build/shorebird/release-android.json',
+          'build/app/outputs/app-release.aab',
+          'build/android/shorebird',
+        ]),
+      );
       expect(
         (json['artifacts'] as List).map((a) => (a as Map)['path']),
         equals([
@@ -308,6 +341,23 @@ void main() {
           p.join(moved.path, 'build', 'app', 'outputs', 'app-release.aab'),
         ),
       );
+    });
+
+    test('reads a manifest carried beside its files, with root .', () {
+      final json = writtenJson(manifest())..['root'] = '.';
+      final pack = Directory.systemTemp.createTempSync();
+      final packed = File(p.join(pack.path, 'release-android.json'))
+        ..writeAsStringSync(jsonEncode(json));
+
+      final read = ReleaseManifest.read(packed);
+
+      expect(read.root, equals('.'));
+      expect(read.baseDirectory.path, equals(pack.absolute.path));
+      expect(
+        read.artifacts.last.path,
+        equals(p.join(pack.path, 'build', 'app', 'outputs', 'app-release.aab')),
+      );
+      expect(read.relativeFilesToCarry.first, equals('release-android.json'));
     });
 
     test('withBuildRunId sets only the build run id', () {
@@ -389,7 +439,11 @@ void main() {
           writeJson(json);
           expect(
             () => ReleaseManifest.read(file),
-            refusedWith(contains('which is not a path inside the project')),
+            refusedWith(
+              contains(
+                'which is not a path inside the directory it is relative to',
+              ),
+            ),
           );
         });
       }
@@ -427,6 +481,16 @@ void main() {
           refusedWith(contains('but not which entry')),
         );
       });
+
+      for (final root in ['', 'build', '../x', '/', r'..\..']) {
+        test('refuses the root "$root"', () {
+          writeJson(writtenJson(manifest())..['root'] = root);
+          expect(
+            () => ReleaseManifest.read(file),
+            refusedWith(contains('has root $root')),
+          );
+        });
+      }
 
       test('refuses a manifest with no artifacts', () {
         writeJson(writtenJson(manifest(artifacts: [])));

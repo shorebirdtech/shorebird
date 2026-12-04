@@ -614,13 +614,11 @@ void main() {
         aab = writeZip('build/app.aab', aabEntries());
       });
 
-      Future<void> checkBuilt({String releaseVersion = '1.0.0+1'}) =>
-          releaseBuildCheck.checkBuilt(
-            releaseType: ReleaseType.android,
-            path: aab.path,
-            appId: 'app-id',
-            releaseVersion: releaseVersion,
-          );
+      Future<void> checkBuilt() => releaseBuildCheck.checkBuilt(
+        releaseType: ReleaseType.android,
+        path: aab.path,
+        appId: 'app-id',
+      );
 
       Matcher refusedWith(ReleaseBuildCheckKind kind, Object problem) =>
           throwsA(
@@ -678,17 +676,14 @@ void main() {
         );
       });
 
-      test('finds another version', () async {
-        await expectLater(
-          checkBuilt(releaseVersion: '2.0.0+1'),
-          refusedWith(
-            ReleaseBuildCheckKind.version,
-            contains(
-              'is version 1.0.0+1 (from its AndroidManifest.xml), but the '
-              'release is 2.0.0+1',
-            ),
-          ),
+      // The release version was read from this same build.
+      test("doesn't read the version", () async {
+        writeZip(
+          'build/app.aab',
+          aabEntries()
+            ..['base/manifest/AndroidManifest.xml'] = utf8.encode('garbage'),
         );
+        await expectLater(checkBuilt(), completes);
       });
 
       test('finds a build it cannot read', () async {

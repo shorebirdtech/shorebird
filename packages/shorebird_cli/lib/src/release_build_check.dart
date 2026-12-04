@@ -62,8 +62,8 @@ class ReleaseBuildCheckException implements Exception {
   /// What is wrong, said so it stands alone.
   final String problem;
 
-  /// What to do about it, for `shorebird release --bundle`. Null for a build
-  /// just made, where there is nothing to put back.
+  /// What to do about it, for `shorebird release --upload-from`. Null for a
+  /// build just made, where there is nothing to put back.
   final String? hint;
 
   @override
@@ -104,7 +104,7 @@ class ReleaseBuildProbe {
 
 /// Checks that a build is the release Shorebird is publishing.
 ///
-/// Publishing a release manifest (`shorebird release --bundle`), [check]
+/// Publishing a release manifest (`shorebird release --upload-from`), [check]
 /// checks that the files the manifest points at are still the build it
 /// recorded. The build may be changed in place after `shorebird release
 /// --no-upload` (re-signed, or post-processed), so signatures and whole-file
@@ -147,7 +147,8 @@ class ReleaseBuildCheck {
   }
 
   /// Reads what [path], the main artifact of a [releaseType] build, holds:
-  /// with [dartCode], the hashes of its compiled Dart code too.
+  /// with [dartCode], the hashes of its compiled Dart code too, and with
+  /// [version], the version it reports.
   ///
   /// Throws a [ReleaseBuildCheckException] of
   /// [ReleaseBuildCheckKind.unreadable] if it can't be read.
@@ -155,29 +156,58 @@ class ReleaseBuildCheck {
     required ReleaseType releaseType,
     required String path,
     bool dartCode = true,
+    bool version = true,
   }) async {
     try {
       return switch (releaseType) {
         ReleaseType.android => await Isolate.run(
-          () => _probeAab(path, hashDartCode: dartCode),
+          () => _probeAab(
+            path,
+            hashDartCode: dartCode,
+            readVersion: version,
+          ),
         ),
         ReleaseType.aar => await Isolate.run(
-          () => _probeAar(path, hashDartCode: dartCode),
+          () => _probeAar(
+            path,
+            hashDartCode: dartCode,
+            readVersion: version,
+          ),
         ),
         ReleaseType.ios => await Isolate.run(
-          () => _probeXcarchive(path, hashDartCode: dartCode),
+          () => _probeXcarchive(
+            path,
+            hashDartCode: dartCode,
+            readVersion: version,
+          ),
         ),
         ReleaseType.iosFramework => await Isolate.run(
-          () => _probeXcframework(path, hashDartCode: dartCode),
+          () => _probeXcframework(
+            path,
+            hashDartCode: dartCode,
+            readVersion: version,
+          ),
         ),
         ReleaseType.macos => await Isolate.run(
-          () => _probeMacosApp(path, hashDartCode: dartCode),
+          () => _probeMacosApp(
+            path,
+            hashDartCode: dartCode,
+            readVersion: version,
+          ),
         ),
         ReleaseType.linux => await Isolate.run(
-          () => _probeLinuxBundle(path, hashDartCode: dartCode),
+          () => _probeLinuxBundle(
+            path,
+            hashDartCode: dartCode,
+            readVersion: version,
+          ),
         ),
         ReleaseType.windows => await Isolate.run(
-          () => _probeWindowsRelease(path, hashDartCode: dartCode),
+          () => _probeWindowsRelease(
+            path,
+            hashDartCode: dartCode,
+            readVersion: version,
+          ),
         ),
       };
     } on Object catch (error) {
@@ -192,8 +222,9 @@ class ReleaseBuildCheck {
 
   /// Checks the build `shorebird release` just made, whose main artifact is
   /// at [path]: that its engine has the Shorebird updater, and that it is
-  /// app [appId] at [releaseVersion]. Reads [path] (see [probe]), but not
-  /// its compiled Dart code.
+  /// for app [appId]. Reads [path] (see [probe]), but not its compiled Dart
+  /// code or its version: `shorebird release` read the release version from
+  /// this same build, so they can't differ.
   ///
   /// Throws a [ReleaseBuildCheckException], with no hint, saying what is
   /// wrong.
@@ -201,19 +232,14 @@ class ReleaseBuildCheck {
     required ReleaseType releaseType,
     required String path,
     required String appId,
-    required String releaseVersion,
   }) async {
     final probed = await probe(
       releaseType: releaseType,
       path: path,
       dartCode: false,
+      version: false,
     );
-    _checkProbe(
-      probed,
-      path: path,
-      appId: appId,
-      releaseVersion: releaseVersion,
-    );
+    _checkProbe(probed, path: path, appId: appId);
   }
 
   /// Checks the files [manifest] points at, as the class describes.
@@ -347,12 +373,13 @@ class ReleaseBuildCheck {
   }
 
   /// Checks [probed], read from the build at [path], has the Shorebird
-  /// engine and is app [appId] at [releaseVersion], where it says.
+  /// engine and is app [appId], and, if [releaseVersion] is given, at that
+  /// version where it says.
   static void _checkProbe(
     ReleaseBuildProbe probed, {
     required String path,
     required String appId,
-    required String releaseVersion,
+    String? releaseVersion,
   }) {
     final name = _display(path);
     if (probed.hasShorebirdEngine == false) {
@@ -375,7 +402,10 @@ class ReleaseBuildCheck {
         );
       }
     }
-    if (probed.version case final version?) {
+    if ((probed.version, releaseVersion) case (
+      final version?,
+      final releaseVersion?,
+    )) {
       if (version != releaseVersion) {
         throw ReleaseBuildCheckException(
           ReleaseBuildCheckKind.version,
@@ -407,6 +437,7 @@ class ReleaseBuildCheck {
   static ReleaseBuildProbe _probeAab(
     String path, {
     required bool hashDartCode,
+    required bool readVersion,
   }) {
     final input = InputFileStream(path);
     try {
@@ -436,7 +467,9 @@ class ReleaseBuildCheck {
         dartCode: dartCode,
         hasShorebirdEngine: engines.isNotEmpty && engines.every((e) => e),
         shorebirdYaml: shorebirdYaml,
-        version: AndroidManifestVersion.releaseVersion(manifest),
+        version: readVersion
+            ? AndroidManifestVersion.releaseVersion(manifest)
+            : null,
         versionSource: 'its AndroidManifest.xml',
       );
     } finally {
@@ -449,6 +482,7 @@ class ReleaseBuildCheck {
   static ReleaseBuildProbe _probeAar(
     String path, {
     required bool hashDartCode,
+    required bool readVersion,
   }) {
     final input = InputFileStream(path);
     try {
@@ -477,6 +511,7 @@ class ReleaseBuildCheck {
   static ReleaseBuildProbe _probeXcarchive(
     String path, {
     required bool hashDartCode,
+    required bool readVersion,
   }) {
     final applications = Directory(p.join(path, 'Products', 'Applications'));
     final app = applications.existsSync()
@@ -504,7 +539,9 @@ class ReleaseBuildCheck {
       shorebirdYaml: _readIfExists(
         p.join(appFramework, 'flutter_assets', 'shorebird.yaml'),
       ),
-      version: Plist(file: File(p.join(path, 'Info.plist'))).versionNumber,
+      version: readVersion
+          ? Plist(file: File(p.join(path, 'Info.plist'))).versionNumber
+          : null,
       versionSource: 'its Info.plist',
     );
   }
@@ -513,6 +550,7 @@ class ReleaseBuildCheck {
   static ReleaseBuildProbe _probeXcframework(
     String path, {
     required bool hashDartCode,
+    required bool readVersion,
   }) {
     final slices = Directory(path)
         .listSync()
@@ -553,6 +591,7 @@ class ReleaseBuildCheck {
   static ReleaseBuildProbe _probeMacosApp(
     String path, {
     required bool hashDartCode,
+    required bool readVersion,
   }) {
     final frameworks = p.join(path, 'Contents', 'Frameworks');
     final appFramework = p.join(frameworks, 'App.framework', 'Versions', 'A');
@@ -575,9 +614,11 @@ class ReleaseBuildCheck {
       shorebirdYaml: _readIfExists(
         p.join(appFramework, 'Resources', 'flutter_assets', 'shorebird.yaml'),
       ),
-      version: Plist(
-        file: File(p.join(path, 'Contents', 'Info.plist')),
-      ).versionNumber,
+      version: readVersion
+          ? Plist(
+              file: File(p.join(path, 'Contents', 'Info.plist')),
+            ).versionNumber
+          : null,
       versionSource: 'its Info.plist',
     );
   }
@@ -585,12 +626,13 @@ class ReleaseBuildCheck {
   static ReleaseBuildProbe _probeLinuxBundle(
     String path, {
     required bool hashDartCode,
+    required bool readVersion,
   }) {
     final versionJson = File(
       p.join(path, 'data', 'flutter_assets', 'version.json'),
     );
     String? version;
-    if (versionJson.existsSync()) {
+    if (readVersion && versionJson.existsSync()) {
       final json = jsonDecode(versionJson.readAsStringSync()) as Map;
       version = '${json['version']}+${json['build_number']}';
     }
@@ -615,6 +657,7 @@ class ReleaseBuildCheck {
   static ReleaseBuildProbe _probeWindowsRelease(
     String path, {
     required bool hashDartCode,
+    required bool readVersion,
   }) => ReleaseBuildProbe(
     dartCode: {
       if (hashDartCode) 'app.so': _sha256(p.join(path, 'data', 'app.so')),

@@ -173,7 +173,6 @@ void main() {
           releaseType: any(named: 'releaseType'),
           path: any(named: 'path'),
           appId: any(named: 'appId'),
-          releaseVersion: any(named: 'releaseVersion'),
         ),
       ).thenAnswer((_) async {});
       logger = MockShorebirdLogger();
@@ -628,7 +627,6 @@ void main() {
           releaseType: ReleaseType.android,
           path: aab.path,
           appId: appId,
-          releaseVersion: releaseVersion,
         ),
         () => codePushClientWrapper.createRelease(
           appId: appId,
@@ -948,7 +946,6 @@ void main() {
             releaseType: any(named: 'releaseType'),
             path: any(named: 'path'),
             appId: any(named: 'appId'),
-            releaseVersion: any(named: 'releaseVersion'),
           ),
         ).thenThrow(
           const ReleaseBuildCheckException(
@@ -985,7 +982,6 @@ void main() {
               releaseType: any(named: 'releaseType'),
               path: any(named: 'path'),
               appId: any(named: 'appId'),
-              releaseVersion: any(named: 'releaseVersion'),
             ),
           ).thenThrow(StateError('bad'));
 
@@ -1361,6 +1357,10 @@ void main() {
         );
 
         final manifestPath = p.relative(manifestFile.path);
+        final carry = ReleaseManifest.read(manifestFile).relativeFilesToCarry;
+        final publish = 'shorebird release --upload-from $manifestPath';
+        expect(carry.first, equals('build/shorebird/release-android.json'));
+        expect(carry, contains(p.relative(aab.path, from: projectRoot.path)));
         verifyInOrder([
           () => logger.success(
             '''
@@ -1375,7 +1375,28 @@ void main() {
           () =>
               logger.info('Then, in this project directory, publish it with:'),
           () => logger.info(
-            '  ${lightCyan.wrap('shorebird release --bundle $manifestPath')}',
+            '  ${lightCyan.wrap(publish)}',
+          ),
+          () => logger.info(
+            'To publish it on another machine, carry these there at the same '
+            'paths, relative to one directory:',
+          ),
+          () => logger.info(
+            carry.map((file) => '  ${lightCyan.wrap(file)}').join('\n'),
+          ),
+          // The project isn't the working directory here.
+          () => logger.info(
+            'For example, archive them with this command, in '
+            '${p.relative(projectRoot.path)}:',
+          ),
+          () => logger.info(
+            '  ${lightCyan.wrap('tar -cf build/shorebird/release-android.tar '
+            '${carry.join(' ')}')}',
+          ),
+          () => logger.info(
+            'Then unpack it on the other machine with '
+            '`tar -xf release-android.tar` and run the publish command in that '
+            'directory.',
           ),
           () => logger.info(
             '$manifestPath lists every file it publishes. Publish it before '
@@ -1392,7 +1413,6 @@ void main() {
             releaseType: any(named: 'releaseType'),
             path: any(named: 'path'),
             appId: any(named: 'appId'),
-            releaseVersion: any(named: 'releaseVersion'),
           ),
         );
       });
@@ -1443,7 +1463,7 @@ void main() {
           final quoted = "'${path.replaceAll("'", r"'\''")}'";
           verify(
             () => logger.info(
-              any(that: contains('shorebird release --bundle $quoted')),
+              any(that: contains('shorebird release --upload-from $quoted')),
             ),
           ).called(1);
         });
@@ -1452,7 +1472,7 @@ void main() {
           await runOn(NativePlatform.windows);
           verify(
             () => logger.info(
-              any(that: contains('shorebird release --bundle "$path"')),
+              any(that: contains('shorebird release --upload-from "$path"')),
             ),
           ).called(1);
         });
@@ -1712,6 +1732,10 @@ void main() {
                 'release_version': releaseVersion,
                 'path': manifestAt('release-android.json').path,
                 'files_to_sign': ['build/app/app-release.aab'],
+                'files_to_carry': [
+                  'build/shorebird/release-android.json',
+                  'build/app/app-release.aab',
+                ],
               },
             ],
           }),
@@ -1773,7 +1797,7 @@ void main() {
       });
     });
 
-    group('with --bundle', () {
+    group('with --upload-from', () {
       late File manifestFile;
       late ReleaseManifest manifest;
 
@@ -1811,9 +1835,11 @@ void main() {
           dartCode: const {'arm64-v8a': 'code'},
           buildRunId: 5,
         )..write();
-        when(() => argResults.option('bundle')).thenReturn(manifestFile.path);
+        when(
+          () => argResults.option('upload-from'),
+        ).thenReturn(manifestFile.path);
         when(() => argResults.wasParsed(any())).thenReturn(false);
-        when(() => argResults.wasParsed('bundle')).thenReturn(true);
+        when(() => argResults.wasParsed('upload-from')).thenReturn(true);
         when(() => argResults.rest).thenReturn([]);
         when(
           () => shorebirdValidator.validatePreconditions(

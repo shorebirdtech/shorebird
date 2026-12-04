@@ -36,16 +36,21 @@ typedef ReleaseManifestSymbols = ({String arch, String path, String? sha256});
 ///
 /// `shorebird release` publishes one as soon as it is built, from memory.
 /// `shorebird release --no-upload` writes it instead, as a small JSON file
-/// under `build/shorebird/`, and `shorebird release --bundle <manifest>`
+/// under `build/shorebird/`, and `shorebird release --upload-from <manifest>`
 /// publishes it later, from the same project directory (or a copy of it),
 /// after the build's own files may have been re-signed or replaced in place.
 /// Nothing is copied out of the build: a file Shorebird uploads that is
 /// derived from the build (each architecture's libapp.so, in an .aab) is
 /// taken from it when it is published.
 ///
-/// Paths are relative to the project, which is two directories above the
-/// manifest. [formatVersion] is the stable contract between the CLI that
-/// writes a manifest and the one that reads it.
+/// Paths are relative to the manifest's base directory, [baseDirectory]:
+/// [root], said relative to the manifest's own directory. `shorebird release
+/// --no-upload` writes the manifest under `build/shorebird/`, with root
+/// `../..`, the project. A manifest and the files it lists can be carried
+/// elsewhere together, at the same paths relative to that base directory
+/// (it need not be a project), and published from there. A manifest beside
+/// its files would have root `.`. [formatVersion] is the stable contract
+/// between the CLI that writes a manifest and the one that reads it.
 ///
 /// The checks on a manifest catch accidents (a file rebuilt or overwritten
 /// since the manifest was written), not tampering: the manifest is not
@@ -63,6 +68,7 @@ class ReleaseManifest {
     required this.artifacts,
     required this.signing,
     required this.dartCode,
+    this.root = defaultRoot,
     this.flutterVersion,
     this.flavor,
     this.target,
@@ -99,11 +105,22 @@ class ReleaseManifest {
     return File(p.join(projectRoot.path, 'build', 'shorebird', '$name.json'));
   }
 
-  /// The manifest file. Paths in it are relative to [projectRoot].
+  /// The manifest file. Paths in it are relative to [baseDirectory].
   final File file;
 
-  /// The project the build was made in: two directories above [file].
-  Directory get projectRoot => file.absolute.parent.parent.parent;
+  /// The [root] of a manifest `shorebird release --no-upload` writes under
+  /// `build/shorebird/`: the project, two directories above it.
+  static const defaultRoot = '../..';
+
+  /// The directory paths in the manifest are relative to, said relative to
+  /// the directory [file] is in, `/`-separated: `.` or `..` segments only,
+  /// so the base directory is [file]'s directory or one above it.
+  final String root;
+
+  /// The directory paths in the manifest are relative to: [root], resolved
+  /// against the directory [file] is in.
+  Directory get baseDirectory =>
+      Directory(_resolve(file.absolute.parent, root));
 
   /// The Shorebird app ID the release belongs to.
   final String appId;
@@ -174,6 +191,7 @@ class ReleaseManifest {
   /// This manifest, with [buildRunId] set to [id].
   ReleaseManifest withBuildRunId(int? id) => ReleaseManifest(
     file: file,
+    root: root,
     appId: appId,
     flavor: flavor,
     target: target,
@@ -193,14 +211,14 @@ class ReleaseManifest {
     postReleaseInstructions: postReleaseInstructions,
   );
 
-  /// [path], relative to [projectRoot] and `/`-separated.
+  /// [path], relative to [baseDirectory] and `/`-separated.
   String _relative(String path) =>
-      p.split(p.relative(path, from: projectRoot.path)).join('/');
+      p.split(p.relative(path, from: baseDirectory.path)).join('/');
 
-  /// [path], as stored in a manifest, resolved against the project at
-  /// [projectRoot].
-  static String _resolve(Directory projectRoot, String path) =>
-      p.normalize(p.joinAll([projectRoot.path, ...path.split('/')]));
+  /// [path], as stored in a manifest, resolved against the directory
+  /// [base].
+  static String _resolve(Directory base, String path) =>
+      p.normalize(p.joinAll([base.path, ...path.split('/')]));
 
   /// The files of the build that may be re-signed or replaced in place
   /// before it is published: the paths of [artifacts], without those inside
@@ -218,10 +236,21 @@ class ReleaseManifest {
     return paths;
   }
 
-  /// [filesToSign], as the manifest lists them: relative to the project,
-  /// `/`-separated.
+  /// [filesToSign], as the manifest lists them: relative to
+  /// [baseDirectory], `/`-separated.
   List<String> get relativeFilesToSign => [
     for (final path in filesToSign) _relative(path),
+  ];
+
+  /// What publishing the manifest reads, relative to [baseDirectory] and
+  /// `/`-separated: the manifest itself, [filesToSign], the supplement and
+  /// the symbol indexes. Carried elsewhere at these paths, together, they
+  /// can be published from there.
+  List<String> get relativeFilesToCarry => [
+    _relative(file.absolute.path),
+    ...relativeFilesToSign,
+    if (supplement case final supplement?) _relative(supplement.path),
+    for (final entry in symbols) _relative(entry.path),
   ];
 
   /// The command that builds a release of this platform without publishing
@@ -260,14 +289,20 @@ class ReleaseManifest {
           '$release, built but not yet published to Shorebird. It lists the '
           'files that are published, where the build left them.',
       'to_publish':
-          'In the project directory, run: shorebird release --bundle '
+          'In the project directory, run: shorebird release --upload-from '
           '$manifestPath',
       'files_to_sign': relativeFilesToSign,
       're_signing':
           'You may re-sign or replace the files_to_sign before publishing: put '
           'each back at the same path. Every other file listed must not '
           'change.',
+      'files_to_carry': relativeFilesToCarry,
+      'carrying':
+          'To publish from another directory or machine, copy the '
+          'files_to_carry there at the same paths, relative to one '
+          'directory, and run the to_publish command in it.',
       'format_version': formatVersion,
+      'root': root,
       'app_id': appId,
       'flavor': flavor,
       'target': target,
@@ -356,17 +391,25 @@ class ReleaseManifest {
         ),
       );
       final platform = releaseType.releasePlatform;
-      final projectRoot = file.absolute.parent.parent.parent;
+      final root = manifest['root'] as String;
+      if (root.isEmpty ||
+          !root.split('/').every((part) => part == '.' || part == '..')) {
+        throw ReleaseManifestException(
+          '${file.path} has root $root, which is not `.` or a directory '
+          'above the manifest (such as `../..`).',
+        );
+      }
+      final base = Directory(_resolve(file.absolute.parent, root));
 
       String resolvePath(Json json) {
         final path = json['path'] as String;
         if (!_isSafeRelativePath(path)) {
           throw ReleaseManifestException(
             '${file.path} lists $path, which is not a path inside the '
-            'project.',
+            'directory it is relative to.',
           );
         }
-        return _resolve(projectRoot, path);
+        return _resolve(base, path);
       }
 
       ReleaseArtifactSource readArtifact(Json json) {
@@ -438,6 +481,7 @@ class ReleaseManifest {
       final supplementJson = manifest['supplement'] as Json?;
       return ReleaseManifest(
         file: file,
+        root: root,
         appId: manifest['app_id'] as String,
         flavor: manifest['flavor'] as String?,
         target: manifest['target'] as String?,
