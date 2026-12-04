@@ -181,7 +181,19 @@ Future<void> checkCrashRecovery(
       '$updateLog',
     );
   }
-  await install.breakPatch(2);
+  // The pattern stops at a failed update too, so it ends the wait early;
+  // patch 2 isn't installed then, and breaking it proves nothing.
+  if (updateLog.contains('Update failed')) {
+    throw Exception(
+      'Installing patch 2: the update failed. Its output:\n$updateLog',
+    );
+  }
+  try {
+    await install.breakPatch(2);
+  } on Exception {
+    print('--- launch installing patch 2\n$updateLog');
+    rethrow;
+  }
 
   // If patch 2 didn't crash, the next launch proves nothing about recovery.
   final crash = await install.run(until: labelPattern, timeout: bootTimeout);
