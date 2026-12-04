@@ -1435,37 +1435,41 @@ This may indicate that the patch contains native changes, which cannot be applie
           expectTemporaryDirectoriesDeleted();
         });
 
-        group('when the release has only an arm64 slice', () {
-          setUp(() {
-            when(
-              () => ditto.extract(
-                source: any(named: 'source'),
-                destination: any(named: 'destination'),
-              ),
-            ).thenAnswer((invocation) async {
-              final releaseAppDirectory = Directory(
-                invocation.namedArguments[#destination] as String,
+        /// Makes the extracted release's App a thin arm64 Mach-O, as an
+        /// Apple Silicon-only app's is.
+        void stubArm64OnlyRelease() {
+          when(
+            () => ditto.extract(
+              source: any(named: 'source'),
+              destination: any(named: 'destination'),
+            ),
+          ).thenAnswer((invocation) async {
+            final releaseAppDirectory = Directory(
+              invocation.namedArguments[#destination] as String,
+            );
+            // A thin 64-bit Mach-O header: magic, then the arm64 CPU type.
+            File(
+                p.join(
+                  releaseAppDirectory.path,
+                  'Contents',
+                  'Frameworks',
+                  'App.framework',
+                  'App',
+                ),
+              )
+              ..createSync(recursive: true)
+              ..writeAsBytesSync(
+                (ByteData(8)
+                      ..setUint32(0, 0xfeedfacf, Endian.little)
+                      ..setUint32(4, 0x0100000c, Endian.little))
+                    .buffer
+                    .asUint8List(),
               );
-              // A thin 64-bit Mach-O header: magic, then the arm64 CPU type.
-              File(
-                  p.join(
-                    releaseAppDirectory.path,
-                    'Contents',
-                    'Frameworks',
-                    'App.framework',
-                    'App',
-                  ),
-                )
-                ..createSync(recursive: true)
-                ..writeAsBytesSync(
-                  (ByteData(8)
-                        ..setUint32(0, 0xfeedfacf, Endian.little)
-                        ..setUint32(4, 0x0100000c, Endian.little))
-                      .buffer
-                      .asUint8List(),
-                );
-            });
           });
+        }
+
+        group('when the release has only an arm64 slice', () {
+          setUp(stubArm64OnlyRelease);
 
           test('diffs and returns only the arm64 patch', () async {
             final artifacts = await runWithOverrides(
@@ -1557,6 +1561,33 @@ This may indicate that the patch contains native changes, which cannot be applie
               ),
             );
           });
+
+          test(
+            'links and diffs only arm64 for an arm64-only release',
+            () async {
+              stubArm64OnlyRelease();
+
+              final artifacts = await createPatchArtifacts();
+
+              expect(artifacts.keys, equals([Arch.arm64]));
+              verify(
+                () => artifactManager.createDiff(
+                  releaseArtifactPath: arm64DiffBase.path,
+                  patchArtifactPath: any(
+                    named: 'patchArtifactPath',
+                    that: endsWith('out.arm64.vmcode'),
+                  ),
+                ),
+              ).called(1);
+              verifyNever(
+                () => aotTools.generatePatchDiffBase(
+                  releaseSnapshot: any(named: 'releaseSnapshot'),
+                  analyzeSnapshotPath: x64AnalyzeSnapshot.path,
+                  outputDirectory: any(named: 'outputDirectory'),
+                ),
+              );
+            },
+          );
 
           test('links arm64 with the macOS arm64 tools', () async {
             await createPatchArtifacts();

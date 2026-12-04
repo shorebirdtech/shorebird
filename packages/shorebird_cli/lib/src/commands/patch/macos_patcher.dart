@@ -290,7 +290,7 @@ class MacosPatcher extends Patcher
   }
 
   /// The file a patch is diffed against for one architecture of
-  /// [releaseArtifact] (the release's universal App.framework/App).
+  /// [releaseArtifact] (the release's App.framework/App).
   ///
   /// Engines that publish the macOS analyze_snapshot executables apply
   /// patches to just the Dart snapshot regions of the installed binary, so
