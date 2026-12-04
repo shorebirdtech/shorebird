@@ -228,7 +228,7 @@ Future<void> run(
     'host A updated',
     checked
         ? updateLog
-        : 'Update failed: no update check within $updateTimeout',
+        : 'Update failed: no update check within $updateTimeout\n$updateLog',
   );
   checkPatchCheck(hostA2, updateLog, releaseVersion, hostVersions);
 }

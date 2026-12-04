@@ -294,7 +294,8 @@ Future<({String updateLog, String bootLog, String label})> updateAndBoot(
   }
   // The wait above stops at a failed update too.
   if (!updateMayFail && updateLog.contains('Update failed')) {
-    throw Exception('$name: the update failed. Its output:\n$updateLog');
+    final reason = RegExp('Update failed.*').firstMatch(updateLog)!.group(0);
+    throw Exception('$name: $reason. Its output:\n$updateLog');
   }
   final (booted, bootLog) = await launch(
     until: RegExp('e2e-label: '),
