@@ -254,6 +254,12 @@ Flutter, it must equal the version of the app that embeds the module.''',
       siblingCommand: 'releases',
       versionHint: _versionHint,
     );
+    if (exportDir != null && releaseTypes.length > 1) {
+      usageException(
+        '--export-dir exports one platform at a time: build each platform '
+        'with its own --export-dir.',
+      );
+    }
 
     // One Release can carry several platforms, so releases are collected by
     // id: each platform's pass re-fetches the release, and the last fetch is
@@ -581,6 +587,13 @@ Flutter, it must equal the version of the app that embeds the module.''',
       return exported;
     } on FileSystemException catch (error) {
       progress.fail();
+      // It was new or empty: leave it so, so the export can be retried.
+      final directory = Directory(dir);
+      if (directory.existsSync()) {
+        for (final entity in directory.listSync(followLinks: false)) {
+          entity.deleteSync(recursive: true);
+        }
+      }
       throw CommandError(
         message: 'Could not export the build to $dir: $error',
         exitCode: ExitCode.ioError,
@@ -1367,7 +1380,16 @@ Flutter, it must equal the version of the app that embeds the module.''',
     logger.success('''
 
 ✅ Published Release ${release.version}!''');
-    if (manifest.postReleaseInstructions case final instructions?) {
+    if (manifest.root != ReleaseManifest.defaultRoot) {
+      // Published from an export: the platform's instructions name paths
+      // in the project it was built in, not the files signed here.
+      final files = manifest.filesToSign.map(p.relative).toList();
+      logger
+        ..info(
+          'Ship the build you published, as you signed it here:',
+        )
+        ..info(files.map((file) => '  ${lightCyan.wrap(file)}').join('\n'));
+    } else if (manifest.postReleaseInstructions case final instructions?) {
       logger.info(instructions);
     }
     printPatchInstructions(manifest);

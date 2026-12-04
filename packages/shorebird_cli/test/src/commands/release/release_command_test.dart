@@ -14,6 +14,7 @@ import 'package:shorebird_cli/src/artifact_builder/shorebird_tracer.dart';
 import 'package:shorebird_cli/src/build_history.dart';
 import 'package:shorebird_cli/src/cache.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/commands/release/release.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/config/config.dart';
@@ -1469,6 +1470,53 @@ void main() {
           );
         });
 
+        test('refuses several platforms', () async {
+          when(() => argResults['platforms']).thenReturn(['android', 'ios']);
+          await expectLater(
+            runWithOverrides(command.run),
+            throwsA(
+              isA<UsageException>().having(
+                (e) => e.message,
+                'message',
+                contains('--export-dir exports one platform at a time'),
+              ),
+            ),
+          );
+          verifyNever(() => releaser.buildReleaseArtifacts());
+        });
+
+        test('empties the directory again when the export fails', () async {
+          when(() => releaser.releaseArtifactSources()).thenAnswer(
+            (_) async => [
+              ReleaseArtifactSource(
+                path: aab.path,
+                name: 'aab',
+                arch: 'aab',
+                platform: ReleasePlatform.android,
+                canSideload: true,
+              ),
+              ReleaseArtifactSource(
+                path: p.join(projectRoot.path, 'build', 'missing.txt'),
+                name: 'missing',
+                arch: 'missing',
+                platform: ReleasePlatform.android,
+                canSideload: false,
+              ),
+            ],
+          );
+          await expectLater(
+            runWithOverrides(command.run),
+            throwsA(
+              isA<CommandError>().having(
+                (e) => e.message,
+                'message',
+                startsWith('Could not export the build to ${export.path}'),
+              ),
+            ),
+          );
+          expect(export.listSync(), isEmpty);
+        });
+
         test('refuses it without --no-upload', () async {
           when(() => argResults['upload']).thenReturn(true);
           await expectLater(
@@ -1912,6 +1960,31 @@ void main() {
           ),
         ).thenAnswer((_) async {});
       });
+
+      test(
+        'names the signed files to ship, published from an export',
+        () async {
+          final export = Directory(p.join(projectRoot.path, 'export'));
+          final exported = manifest.exportTo(export);
+          when(
+            () => argResults.option('upload-from'),
+          ).thenReturn(export.path);
+          expect(
+            await runWithOverrides(command.run),
+            equals(ExitCode.success.code),
+          );
+          verify(
+            () => logger.info(
+              'Ship the build you published, as you signed it here:',
+            ),
+          ).called(1);
+          verify(
+            () => logger.info(
+              '  ${lightCyan.wrap(p.relative(exported.filesToSign.single))}',
+            ),
+          ).called(1);
+        },
+      );
 
       test('publishes from the directory holding the manifest', () async {
         when(

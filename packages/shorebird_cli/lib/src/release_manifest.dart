@@ -439,11 +439,25 @@ class ReleaseManifest {
   static File find(String path) {
     final directory = Directory(path);
     if (!directory.existsSync()) return File(path);
+    // Only release manifests: a project has other .json files
+    // (firebase.json, package.json, ...).
+    bool isManifest(File file) {
+      try {
+        final json = jsonDecode(file.readAsStringSync());
+        return json is Json &&
+            json.containsKey('format_version') &&
+            json.containsKey('release_type');
+      } on Exception {
+        return false;
+      }
+    }
+
     List<File> manifestsIn(Directory directory) => directory.existsSync()
         ? (directory
               .listSync()
               .whereType<File>()
               .where((file) => p.extension(file.path) == '.json')
+              .where(isManifest)
               .toList()
             ..sort((a, b) => a.path.compareTo(b.path)))
         : const [];

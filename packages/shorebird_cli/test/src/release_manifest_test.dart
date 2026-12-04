@@ -482,6 +482,20 @@ void main() {
         );
       });
 
+      test('ignores other .json files', () {
+        manifest().write();
+        File(
+          p.join(projectRoot.path, 'firebase.json'),
+        ).writeAsStringSync('{"hosting": {}}');
+        File(
+          p.join(projectRoot.path, 'broken.json'),
+        ).writeAsStringSync('not json');
+        expect(
+          ReleaseManifest.find(projectRoot.path).path,
+          equals(file.path),
+        );
+      });
+
       test('refuses a directory with no manifest', () {
         expect(
           () => ReleaseManifest.find(projectRoot.path),
@@ -499,7 +513,7 @@ void main() {
         manifest().write();
         File(
           p.join(file.parent.path, 'release-ios.json'),
-        ).writeAsStringSync('{}');
+        ).writeAsStringSync(file.readAsStringSync());
         expect(
           () => ReleaseManifest.find(file.parent.path),
           throwsA(
