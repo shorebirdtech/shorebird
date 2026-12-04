@@ -134,11 +134,11 @@ class ReleaseBuildCheck {
     orElse: () => artifacts.first,
   );
 
-  /// [path] as it is shown: relative to the working directory, the project
-  /// directory a release is published from.
-  /// Absolute when there is no relative path to it (another drive, on
-  /// Windows).
+  /// [path] as it is shown: relative to the working directory if it is
+  /// inside it (the project, or the export, a release is published from),
+  /// otherwise absolute (a manifest given by its full path).
   static String _display(String path) {
+    if (!p.isWithin(p.current, p.absolute(path))) return p.absolute(path);
     try {
       return p.relative(path);
     } on p.PathException {

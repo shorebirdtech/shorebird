@@ -833,7 +833,7 @@ void main() {
       Matcher putBack(String path) => allOf(
         contains(
           'Put the build `shorebird release --no-upload` made back at '
-          '${p.relative(path)} (re-signed is fine)',
+          '${p.absolute(path)} (re-signed is fine)',
         ),
         contains(
           'build it again with `$rebuild` and the same options you used',
@@ -865,9 +865,29 @@ void main() {
           releaseBuildCheck.check(androidManifest()),
           refusedWith(
             ReleaseBuildCheckKind.files,
-            allOf(contains(p.relative(aab.path)), contains('is missing')),
+            allOf(contains(p.absolute(aab.path)), contains('is missing')),
             hint: putBack(aab.path),
           ),
+        );
+      });
+
+      test('names a file inside the working directory relative to it', () {
+        return IOOverrides.runZoned(
+          () async {
+            aab.deleteSync();
+            await expectLater(
+              releaseBuildCheck.check(androidManifest()),
+              refusedWith(
+                ReleaseBuildCheckKind.files,
+                startsWith(
+                  '${p.join('build', 'app.aab')} is missing. '
+                  '${p.join('build', 'shorebird', 'release-android.json')} '
+                  'lists it',
+                ),
+              ),
+            );
+          },
+          getCurrentDirectory: () => projectRoot,
         );
       });
 
@@ -926,7 +946,7 @@ void main() {
           refusedWith(
             ReleaseBuildCheckKind.files,
             allOf(
-              contains(p.relative(supplement.path)),
+              contains(p.absolute(supplement.path)),
               contains('changed since'),
               contains('must not change'),
             ),
@@ -960,7 +980,7 @@ void main() {
           releaseBuildCheck.check(androidManifest()),
           refusedWith(
             ReleaseBuildCheckKind.unreadable,
-            startsWith('Could not read ${p.relative(aab.path)}'),
+            startsWith('Could not read ${p.absolute(aab.path)}'),
             hint: putBack(aab.path),
           ),
         );
