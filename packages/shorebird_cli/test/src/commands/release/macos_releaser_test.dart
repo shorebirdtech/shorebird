@@ -364,10 +364,10 @@ void main() {
         });
 
         test('fails before building with the target Flutter '
-            'before 3.50.2', () async {
+            'before 3.50.1', () async {
           when(
             () => shorebirdFlutter.getVersion(),
-          ).thenAnswer((_) async => Version(3, 50, 1));
+          ).thenAnswer((_) async => Version(3, 50, 0));
           await expectLater(
             () => runWithOverrides(releaser.buildReleaseArtifacts),
             throwsA(

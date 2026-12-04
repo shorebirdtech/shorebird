@@ -604,10 +604,10 @@ This may indicate that the patch contains native changes, which cannot be applie
         });
 
         test("fails before building with the release's Flutter before "
-            '3.50.2', () async {
+            '3.50.1', () async {
           when(
             () => shorebirdFlutter.getVersion(),
-          ).thenAnswer((_) async => Version(3, 50, 1));
+          ).thenAnswer((_) async => Version(3, 50, 0));
           await expectLater(
             () => runWithOverrides(patcher.buildPatchArtifact),
             throwsA(isA<CommandError>()),

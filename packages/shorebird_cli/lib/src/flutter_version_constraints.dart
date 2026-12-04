@@ -110,12 +110,17 @@ bool patchesLinkAgainstRelease(ReleasePlatform platform) =>
 ///
 /// Append a hash to [allowedRevisions] every time Shorebird re-ships the
 /// pre-floor Flutter version with the feature still included.
+///
+/// The reverse also happens: a feature lands in a re-cut of version N, so
+/// the floor is N, and the earlier cuts of N that lack it are listed in
+/// [excludedRevisions].
 class FlutterSupportConstraint {
   /// Creates a constraint with the given [minVersion] floor and optional
-  /// [allowedRevisions] bridge.
+  /// [allowedRevisions] bridge and [excludedRevisions].
   const FlutterSupportConstraint({
     required this.minVersion,
     this.allowedRevisions = const {},
+    this.excludedRevisions = const {},
   });
 
   /// Minimum Flutter version that satisfies this constraint.
@@ -125,9 +130,16 @@ class FlutterSupportConstraint {
   /// this constraint.
   final Set<String> allowedRevisions;
 
+  /// Shorebird-fork engine revisions at or above [minVersion] that don't
+  /// satisfy this constraint: cuts of the floor version made before the
+  /// feature landed.
+  final Set<String> excludedRevisions;
+
   /// Whether the given [version]/[revision] pair satisfies this constraint.
   bool isSatisfiedBy({required Version version, required String revision}) =>
-      version.satisfiesFloor(minVersion) || allowedRevisions.contains(revision);
+      !excludedRevisions.contains(revision) &&
+      (version.satisfiesFloor(minVersion) ||
+          allowedRevisions.contains(revision));
 }
 
 /// Flutter versions that include the fix for a bug where Android apps that
@@ -187,9 +199,22 @@ final libappStrippedByAgpConstraint = FlutterSupportConstraint(
 /// (shorebirdtech/flutter#395). An Apple Silicon-only app on these versions
 /// doesn't need the `allow-unsigned-executable-memory` entitlement; an app
 /// that includes x86_64 still does, since x86_64 loads the patch directly.
+///
+/// #395 first ships in a re-cut of 3.50.1, so the 3.50.1 cut made before it
+/// is excluded by revision.
 final macosArm64InterpreterConstraint = FlutterSupportConstraint(
-  minVersion: Version(3, 50, 2),
+  minVersion: Version(3, 50, 1),
+  excludedRevisions: {
+    // The flutter_release/3.50.1 head from 2026-12-01 to this re-cut.
+    macosArm64InterpreterFirst3501Revision,
+  },
 );
+
+/// The first flutter_release/3.50.1 head, cut before
+/// shorebirdtech/flutter#395: its macOS arm64 engine loads patch machine
+/// code.
+const macosArm64InterpreterFirst3501Revision =
+    'f869ab46a4cd881c9d7ce688d17614d530a8711f';
 
 /// Flutter versions that build iOS snapshots with `aot_tools gen-snapshot`
 /// (shorebirdtech/flutter#245, shorebirdtech/dart-sdk#899), which runs the
