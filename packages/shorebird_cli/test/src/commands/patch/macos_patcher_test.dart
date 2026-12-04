@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:args/args.dart';
 import 'package:mason_logger/mason_logger.dart';
@@ -1434,6 +1435,84 @@ This may indicate that the patch contains native changes, which cannot be applie
           expectTemporaryDirectoriesDeleted();
         });
 
+        /// Makes the extracted release's App a thin arm64 Mach-O, as an
+        /// Apple Silicon-only app's is.
+        void stubArm64OnlyRelease() {
+          when(
+            () => ditto.extract(
+              source: any(named: 'source'),
+              destination: any(named: 'destination'),
+            ),
+          ).thenAnswer((invocation) async {
+            final releaseAppDirectory = Directory(
+              invocation.namedArguments[#destination] as String,
+            );
+            // A thin 64-bit Mach-O header: magic, then the arm64 CPU type.
+            File(
+                p.join(
+                  releaseAppDirectory.path,
+                  'Contents',
+                  'Frameworks',
+                  'App.framework',
+                  'App',
+                ),
+              )
+              ..createSync(recursive: true)
+              ..writeAsBytesSync(
+                (ByteData(8)
+                      ..setUint32(0, 0xfeedfacf, Endian.little)
+                      ..setUint32(4, 0x0100000c, Endian.little))
+                    .buffer
+                    .asUint8List(),
+              );
+          });
+        }
+
+        group('when the release has only an arm64 slice', () {
+          setUp(stubArm64OnlyRelease);
+
+          test('diffs and returns only the arm64 patch', () async {
+            final artifacts = await runWithOverrides(
+              () => patcher.createPatchArtifacts(
+                appId: appId,
+                releaseId: releaseId,
+                releaseArtifact: releaseArtifactFile,
+              ),
+            );
+
+            expect(artifacts.keys, equals([Arch.arm64]));
+            verify(
+              () => aotTools.generatePatchDiffBase(
+                releaseSnapshot: any(named: 'releaseSnapshot'),
+                analyzeSnapshotPath: arm64AnalyzeSnapshot.path,
+                outputDirectory: any(named: 'outputDirectory'),
+              ),
+            ).called(1);
+            verifyNever(
+              () => aotTools.generatePatchDiffBase(
+                releaseSnapshot: any(named: 'releaseSnapshot'),
+                analyzeSnapshotPath: x64AnalyzeSnapshot.path,
+                outputDirectory: any(named: 'outputDirectory'),
+              ),
+            );
+            verify(
+              () => artifactManager.createDiff(
+                releaseArtifactPath: arm64DiffBase.path,
+                patchArtifactPath: any(
+                  named: 'patchArtifactPath',
+                  that: endsWith(arm64ElfAotSnapshotFileName),
+                ),
+              ),
+            ).called(1);
+            verifyNever(
+              () => artifactManager.createDiff(
+                releaseArtifactPath: x64DiffBase.path,
+                patchArtifactPath: any(named: 'patchArtifactPath'),
+              ),
+            );
+          });
+        });
+
         group('when the release links arm64', () {
           late Directory supplementDirectory;
 
@@ -1482,6 +1561,33 @@ This may indicate that the patch contains native changes, which cannot be applie
               ),
             );
           });
+
+          test(
+            'links and diffs only arm64 for an arm64-only release',
+            () async {
+              stubArm64OnlyRelease();
+
+              final artifacts = await createPatchArtifacts();
+
+              expect(artifacts.keys, equals([Arch.arm64]));
+              verify(
+                () => artifactManager.createDiff(
+                  releaseArtifactPath: arm64DiffBase.path,
+                  patchArtifactPath: any(
+                    named: 'patchArtifactPath',
+                    that: endsWith('out.arm64.vmcode'),
+                  ),
+                ),
+              ).called(1);
+              verifyNever(
+                () => aotTools.generatePatchDiffBase(
+                  releaseSnapshot: any(named: 'releaseSnapshot'),
+                  analyzeSnapshotPath: x64AnalyzeSnapshot.path,
+                  outputDirectory: any(named: 'outputDirectory'),
+                ),
+              );
+            },
+          );
 
           test('links arm64 with the macOS arm64 tools', () async {
             await createPatchArtifacts();
