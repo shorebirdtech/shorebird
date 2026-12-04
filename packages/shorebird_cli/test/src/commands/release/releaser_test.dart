@@ -82,14 +82,9 @@ class _TestReleaser extends Releaser {
   /// What [releaseArtifactSources] returns.
   List<ReleaseArtifactSource> artifacts = const [];
 
-  /// What [releaseArtifactSources] throws, if anything.
-  Exception? prepareError;
-
   @override
-  Future<List<ReleaseArtifactSource>> releaseArtifactSources() async {
-    if (prepareError != null) throw prepareError!;
-    return artifacts;
-  }
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources() async =>
+      artifacts;
 }
 
 void main() {
@@ -300,6 +295,27 @@ void main() {
           final secondArgs = <String>[];
           releaser.addSplitDebugInfoDefault(secondArgs);
           expect(splitDebugInfoDirectory(secondArgs), equals(tempPath));
+        },
+      );
+
+      test(
+        'adds build/shorebird/symbols when crash reporting is on and the '
+        'symbol indexes must be kept',
+        () {
+          releaser
+            ..crashReportingEnabled = true
+            ..keepsSymbolIndexes = true;
+          final buildArgs = <String>[];
+          releaser.addSplitDebugInfoDefault(buildArgs);
+
+          expect(
+            buildArgs,
+            equals(['--split-debug-info=$defaultSplitDebugInfoPath']),
+          );
+          expect(
+            releaser.splitDebugInfoPath,
+            equals(defaultSplitDebugInfoPath),
+          );
         },
       );
 
@@ -967,233 +983,10 @@ void main() {
       });
     });
 
-    group('uploadSymbolArtifacts', () {
-      const releaseId = 42;
-
-      setUp(() {
+    group('deleteTempSplitDebugInfoDirectory', () {
+      test('deletes the temporary debug info of a default build, and forgets '
+          'its indexes', () async {
         releaser.crashReportingEnabled = true;
-        setObfuscate(enabled: true);
-        when(
-          () => codePushClientWrapper.createReleaseSymbols(
-            appId: any(named: 'appId'),
-            releaseId: any(named: 'releaseId'),
-            platform: any(named: 'platform'),
-            arch: any(named: 'arch'),
-            format: any(named: 'format'),
-            symbols: any(named: 'symbols'),
-          ),
-        ).thenAnswer((_) async {});
-      });
-
-      File debugInfo(String name) =>
-          File(p.join(projectRoot.path, defaultSplitDebugInfoPath, name))
-            ..createSync(recursive: true)
-            ..writeAsStringSync('debug info');
-
-      test('uploads each extracted SBSY v1 index without raw DWARF', () async {
-        final arm64 = debugInfo('app.test-arm64.symbols');
-        runWithOverrides(releaser.extractSymbolIndexes);
-
-        await runWithOverrides(
-          () => releaser.uploadSymbolArtifacts(
-            appId: appId,
-            releaseId: releaseId,
-          ),
-        );
-
-        verify(
-          () => codePushClientWrapper.createReleaseSymbols(
-            appId: appId,
-            releaseId: releaseId,
-            platform: ReleasePlatform.linux,
-            arch: 'aarch64',
-            format: SymbolsFormat.sbsymbols,
-            symbols: any(
-              named: 'symbols',
-              that: isA<File>().having(
-                (f) => f.path,
-                'path',
-                p.setExtension(arm64.path, '.sbsymbols'),
-              ),
-            ),
-          ),
-        ).called(1);
-      });
-
-      test('uploads nothing when crash reporting is off', () async {
-        debugInfo('app.test-arm64.symbols');
-        runWithOverrides(releaser.extractSymbolIndexes);
-        releaser.crashReportingEnabled = false;
-
-        await runWithOverrides(
-          () => releaser.uploadSymbolArtifacts(
-            appId: appId,
-            releaseId: releaseId,
-          ),
-        );
-
-        verifyNever(
-          () => codePushClientWrapper.createReleaseSymbols(
-            appId: any(named: 'appId'),
-            releaseId: any(named: 'releaseId'),
-            platform: any(named: 'platform'),
-            arch: any(named: 'arch'),
-            format: any(named: 'format'),
-            symbols: any(named: 'symbols'),
-          ),
-        );
-      });
-
-      test('uploads nothing when no index was extracted', () async {
-        debugInfo('app.test-arm64.symbols');
-
-        await runWithOverrides(
-          () => releaser.uploadSymbolArtifacts(
-            appId: appId,
-            releaseId: releaseId,
-          ),
-        );
-
-        verifyNever(
-          () => codePushClientWrapper.createReleaseSymbols(
-            appId: any(named: 'appId'),
-            releaseId: any(named: 'releaseId'),
-            platform: any(named: 'platform'),
-            arch: any(named: 'arch'),
-            format: any(named: 'format'),
-            symbols: any(named: 'symbols'),
-          ),
-        );
-      });
-
-      test(
-        "uploads nothing when the index on disk is a previous build's",
-        () async {
-          final arm64 = debugInfo('app.test-arm64.symbols');
-          File(p.setExtension(arm64.path, '.sbsymbols'))
-            ..createSync(recursive: true)
-            ..writeAsStringSync('an index from an earlier build');
-          when(
-            () => symbolExtractor.writeIndex(
-              debugInfo: any(named: 'debugInfo'),
-              output: any(named: 'output'),
-              image: any(named: 'image'),
-            ),
-          ).thenReturn(null);
-          runWithOverrides(releaser.extractSymbolIndexes);
-
-          await runWithOverrides(
-            () => releaser.uploadSymbolArtifacts(
-              appId: appId,
-              releaseId: releaseId,
-            ),
-          );
-
-          verifyNever(
-            () => codePushClientWrapper.createReleaseSymbols(
-              appId: any(named: 'appId'),
-              releaseId: any(named: 'releaseId'),
-              platform: any(named: 'platform'),
-              arch: any(named: 'arch'),
-              format: any(named: 'format'),
-              symbols: any(named: 'symbols'),
-            ),
-          );
-        },
-      );
-
-      test('uploads nothing when the build wrote no symbols', () async {
-        setObfuscate(enabled: false);
-
-        await runWithOverrides(
-          () => releaser.uploadSymbolArtifacts(
-            appId: appId,
-            releaseId: releaseId,
-          ),
-        );
-
-        verifyNever(
-          () => codePushClientWrapper.createReleaseSymbols(
-            appId: any(named: 'appId'),
-            releaseId: any(named: 'releaseId'),
-            platform: any(named: 'platform'),
-            arch: any(named: 'arch'),
-            format: any(named: 'format'),
-            symbols: any(named: 'symbols'),
-          ),
-        );
-      });
-
-      test(
-        'generates, uploads, and cleans up temporary debug info on default '
-        'builds',
-        () async {
-          setObfuscate(enabled: false);
-          late Directory tempDir;
-          late File tempSymbols;
-
-          await runWithOverrides(
-            () => releaser.runReleaseBuild((buildArgs, _) async {
-              final dirPath = splitDebugInfoDirectory(buildArgs);
-              expect(dirPath, isNotNull);
-              tempDir = Directory(dirPath!);
-              tempSymbols = File(p.join(dirPath, 'app.test-arm64.symbols'))
-                ..createSync(recursive: true)
-                ..writeAsStringSync('debug info');
-            }),
-          );
-
-          runWithOverrides(releaser.extractSymbolIndexes);
-          await runWithOverrides(
-            () => releaser.uploadSymbolArtifacts(
-              appId: appId,
-              releaseId: releaseId,
-            ),
-          );
-
-          verify(
-            () => symbolExtractor.writeIndex(
-              debugInfo: any(
-                named: 'debugInfo',
-                that: isA<File>().having(
-                  (f) => f.path,
-                  'path',
-                  tempSymbols.path,
-                ),
-              ),
-              output: any(
-                named: 'output',
-                that: isA<File>().having(
-                  (f) => f.path,
-                  'path',
-                  p.setExtension(tempSymbols.path, '.sbsymbols'),
-                ),
-              ),
-              image: SymbolImage.release,
-            ),
-          ).called(1);
-          verify(
-            () => codePushClientWrapper.createReleaseSymbols(
-              appId: appId,
-              releaseId: releaseId,
-              platform: ReleasePlatform.linux,
-              arch: 'aarch64',
-              format: SymbolsFormat.sbsymbols,
-              symbols: any(
-                named: 'symbols',
-                that: isA<File>().having(
-                  (f) => f.path,
-                  'path',
-                  p.setExtension(tempSymbols.path, '.sbsymbols'),
-                ),
-              ),
-            ),
-          ).called(1);
-          expect(tempDir.existsSync(), isFalse);
-        },
-      );
-
-      test('cleans up temporary debug info when upload fails', () async {
         setObfuscate(enabled: false);
         late Directory tempDir;
 
@@ -1206,31 +999,16 @@ void main() {
           }),
         );
         runWithOverrides(releaser.extractSymbolIndexes);
+        expect(releaser.symbolIndexes, isNotEmpty);
 
-        when(
-          () => codePushClientWrapper.createReleaseSymbols(
-            appId: any(named: 'appId'),
-            releaseId: any(named: 'releaseId'),
-            platform: any(named: 'platform'),
-            arch: any(named: 'arch'),
-            format: any(named: 'format'),
-            symbols: any(named: 'symbols'),
-          ),
-        ).thenThrow(Exception('upload failed'));
+        releaser.deleteTempSplitDebugInfoDirectory();
 
-        await expectLater(
-          () => runWithOverrides(
-            () => releaser.uploadSymbolArtifacts(
-              appId: appId,
-              releaseId: releaseId,
-            ),
-          ),
-          throwsException,
-        );
         expect(tempDir.existsSync(), isFalse);
+        expect(releaser.symbolIndexes, isEmpty);
       });
 
       test('cleans up temporary debug info when release build fails', () async {
+        releaser.crashReportingEnabled = true;
         setObfuscate(enabled: false);
         late Directory tempDir;
 
@@ -1246,103 +1024,21 @@ void main() {
         expect(tempDir.existsSync(), isFalse);
       });
 
-      test(
-        'does not delete user-provided --split-debug-info after upload',
-        () async {
-          setObfuscate(enabled: false);
-          final userDir = Directory(p.join(projectRoot.path, 'my', 'symbols'))
-            ..createSync(recursive: true);
-          when(
-            () => argResults.wasParsed('split-debug-info'),
-          ).thenReturn(true);
-          when(() => argResults['split-debug-info']).thenReturn('my/symbols');
-          File(p.join(userDir.path, 'app.test-arm64.symbols'))
-            ..createSync(recursive: true)
-            ..writeAsStringSync('debug info');
+      test('does not delete user-provided --split-debug-info', () async {
+        releaser.crashReportingEnabled = true;
+        setObfuscate(enabled: false);
+        final userDir = Directory(p.join(projectRoot.path, 'my', 'symbols'))
+          ..createSync(recursive: true);
+        when(() => argResults.wasParsed('split-debug-info')).thenReturn(true);
+        when(() => argResults['split-debug-info']).thenReturn('my/symbols');
+        File(p.join(userDir.path, 'app.test-arm64.symbols'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('debug info');
 
-          runWithOverrides(releaser.extractSymbolIndexes);
-          await runWithOverrides(
-            () => releaser.uploadSymbolArtifacts(
-              appId: appId,
-              releaseId: releaseId,
-            ),
-          );
+        runWithOverrides(releaser.extractSymbolIndexes);
+        releaser.deleteTempSplitDebugInfoDirectory();
 
-          expect(userDir.existsSync(), isTrue);
-        },
-      );
-    });
-
-    group('uploadReleaseArtifacts', () {
-      const appId = 'test-app-id';
-      late Release release;
-      late List<ReleaseArtifactSource> sources;
-
-      setUp(() {
-        release = MockRelease();
-        when(() => release.id).thenReturn(42);
-        sources = [
-          const ReleaseArtifactSource(
-            path: 'bundle',
-            packaging: ReleaseArtifactPackaging.zip,
-            name: 'bundle',
-            arch: 'bundle',
-            platform: ReleasePlatform.linux,
-            canSideload: true,
-          ),
-        ];
-        releaser.artifacts = sources;
-        when(
-          () => codePushClientWrapper.uploadReleaseArtifacts(
-            appId: any(named: 'appId'),
-            releaseId: any(named: 'releaseId'),
-            sources: any(named: 'sources'),
-            signing: any(named: 'signing'),
-          ),
-        ).thenAnswer((_) async {});
-      });
-
-      test('uploads the release artifact sources to the release, with how '
-          'the build is signed', () async {
-        const signing = ArtifactSigningRequest(
-          mode: ReleaseSigningMode.managed,
-          keyId: 7,
-        );
-        releaser.signing = signing;
-
-        await runWithOverrides(
-          () => releaser.uploadReleaseArtifacts(release: release, appId: appId),
-        );
-
-        verify(
-          () => codePushClientWrapper.uploadReleaseArtifacts(
-            appId: appId,
-            releaseId: 42,
-            sources: sources,
-            signing: signing,
-          ),
-        ).called(1);
-      });
-
-      test('uploads nothing when describing the artifacts fails', () async {
-        releaser.prepareError = Exception('oops');
-
-        await expectLater(
-          () => runWithOverrides(
-            () =>
-                releaser.uploadReleaseArtifacts(release: release, appId: appId),
-          ),
-          throwsA(isA<Exception>()),
-        );
-
-        verifyNever(
-          () => codePushClientWrapper.uploadReleaseArtifacts(
-            appId: any(named: 'appId'),
-            releaseId: any(named: 'releaseId'),
-            sources: any(named: 'sources'),
-            signing: any(named: 'signing'),
-          ),
-        );
+        expect(userDir.existsSync(), isTrue);
       });
     });
 
@@ -1396,94 +1092,6 @@ void main() {
           ).existsSync(),
           isTrue,
         );
-      });
-    });
-
-    group('uploadSupplementArtifact', () {
-      setUp(() {
-        when(
-          () => codePushClientWrapper.uploadReleaseArtifacts(
-            appId: any(named: 'appId'),
-            releaseId: any(named: 'releaseId'),
-            sources: any(named: 'sources'),
-            signing: any(named: 'signing'),
-            message: any(named: 'message'),
-          ),
-        ).thenAnswer((_) async {});
-      });
-
-      test('uploads nothing when there is no supplement', () async {
-        when(
-          () => artifactManager.getReleaseSupplementDirectory(
-            platformSubdir: any(named: 'platformSubdir'),
-            create: any(named: 'create'),
-          ),
-        ).thenReturn(null);
-
-        await runWithOverrides(
-          () => releaser.uploadSupplementArtifact(appId: 'app', releaseId: 1),
-        );
-
-        verifyNever(
-          () => codePushClientWrapper.uploadReleaseArtifacts(
-            appId: any(named: 'appId'),
-            releaseId: any(named: 'releaseId'),
-            sources: any(named: 'sources'),
-            signing: any(named: 'signing'),
-            message: any(named: 'message'),
-          ),
-        );
-      });
-
-      group('when there is a supplement', () {
-        late Directory supplementDir;
-
-        setUp(() {
-          setObfuscate(enabled: true);
-          File(obfuscationMapPath()).createSync(recursive: true);
-          supplementDir = Directory(
-            p.join(projectRoot.path, 'build', 'test', 'shorebird'),
-          )..createSync(recursive: true);
-          when(
-            () => artifactManager.getReleaseSupplementDirectory(
-              platformSubdir: any(named: 'platformSubdir'),
-              create: any(named: 'create'),
-            ),
-          ).thenReturn(supplementDir);
-        });
-
-        test('uploads the supplement directory, with how the build is '
-            'signed', () async {
-          const signing = ArtifactSigningRequest(
-            mode: ReleaseSigningMode.managed,
-            keyId: 7,
-          );
-          releaser.signing = signing;
-
-          await runWithOverrides(
-            () => releaser.uploadSupplementArtifact(appId: 'app', releaseId: 1),
-          );
-
-          verify(
-            () => codePushClientWrapper.uploadReleaseArtifacts(
-              appId: 'app',
-              releaseId: 1,
-              sources: [
-                ReleaseArtifactSource(
-                  path: supplementDir.absolute.path,
-                  packaging: ReleaseArtifactPackaging.zip,
-                  zipName: 'test_supplement',
-                  name: 'supplement',
-                  arch: 'test_supplement',
-                  platform: ReleasePlatform.linux,
-                  canSideload: false,
-                ),
-              ],
-              signing: signing,
-              message: 'Uploading supplement artifacts',
-            ),
-          ).called(1);
-        });
       });
     });
   });

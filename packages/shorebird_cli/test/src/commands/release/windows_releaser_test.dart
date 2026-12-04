@@ -167,6 +167,17 @@ void main() {
       });
     });
 
+    group('manifestNameSuffix', () {
+      test('is x64 on an x64 machine', () {
+        expect(runWithOverrides(() => releaser.manifestNameSuffix), 'x64');
+      });
+
+      test('is arm64 on an arm64 machine', () {
+        when(() => abi.hostArchitecture).thenReturn('arm64');
+        expect(runWithOverrides(() => releaser.manifestNameSuffix), 'arm64');
+      });
+    });
+
     group('addsToActiveRelease', () {
       final release = Release(
         id: 3,

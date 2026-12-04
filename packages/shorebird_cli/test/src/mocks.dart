@@ -32,6 +32,7 @@ import 'package:shorebird_cli/src/os/os.dart';
 import 'package:shorebird_cli/src/patch_diff_checker.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/pubspec_editor.dart';
+import 'package:shorebird_cli/src/release_build_check.dart';
 import 'package:shorebird_cli/src/shorebird_android_artifacts.dart';
 import 'package:shorebird_cli/src/shorebird_artifacts.dart';
 import 'package:shorebird_cli/src/shorebird_cli_command_runner.dart';
@@ -166,6 +167,8 @@ class MockPubspec extends Mock implements Pubspec {}
 class MockPubspecEditor extends Mock implements PubspecEditor {}
 
 class MockRelease extends Mock implements Release {}
+
+class MockReleaseBuildCheck extends Mock implements ReleaseBuildCheck {}
 
 class MockReleaser extends Mock implements Releaser {}
 

@@ -182,6 +182,29 @@ void main() {
         expect(request.metadata, equals({'from': 'run'}));
       });
 
+      test('keeps the id the server gave the record', () async {
+        final run = startRun();
+        expect(run.recordedId, isNull);
+
+        await recordRun(run, () async {});
+
+        expect(run.recordedId, equals(1));
+      });
+
+      test('has no id when the record could not be sent', () async {
+        when(
+          () => codePushClient.createBuildRun(
+            appId: any(named: 'appId'),
+            request: any(named: 'request'),
+          ),
+        ).thenThrow(Exception('offline'));
+        final run = startRun();
+
+        await recordRun(run, () async {});
+
+        expect(run.recordedId, isNull);
+      });
+
       test('returns what the run returns', () async {
         final result = await runWithOverrides(
           () => buildHistory.record(
@@ -598,6 +621,54 @@ void main() {
         verify(
           () => logger.warn(
             'Could not share debugging information with Shorebird.',
+          ),
+        ).called(1);
+      });
+    });
+
+    group('link', () {
+      setUp(() {
+        when(
+          () => codePushClient.updateBuildRun(
+            appId: any(named: 'appId'),
+            runId: any(named: 'runId'),
+            releaseId: any(named: 'releaseId'),
+          ),
+        ).thenAnswer((_) async {});
+      });
+
+      test('links the record to the release', () async {
+        await runWithOverrides(
+          () => buildHistory.link(appId: 'app-id', runId: 7, releaseId: 42),
+        );
+
+        verify(
+          () => codePushClient.updateBuildRun(
+            appId: 'app-id',
+            runId: 7,
+            releaseId: 42,
+          ),
+        ).called(1);
+      });
+
+      test('never fails the release', () async {
+        when(
+          () => codePushClient.updateBuildRun(
+            appId: any(named: 'appId'),
+            runId: any(named: 'runId'),
+            releaseId: any(named: 'releaseId'),
+          ),
+        ).thenThrow(Exception('conflict'));
+
+        await expectLater(
+          runWithOverrides(
+            () => buildHistory.link(appId: 'app-id', runId: 7, releaseId: 42),
+          ),
+          completes,
+        );
+        verify(
+          () => logger.detail(
+            'Could not link this build to its release: Exception: conflict',
           ),
         ).called(1);
       });

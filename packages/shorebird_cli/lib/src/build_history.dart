@@ -73,6 +73,10 @@ class BuildRun {
   /// The run's dart-define and target hashes.
   BuildRunBuildFlags? buildFlags;
 
+  /// The id the server gave this record, once it is sent. Null until then,
+  /// and if it couldn't be sent.
+  int? recordedId;
+
   /// Why the run failed, set where the command stops. A failure with none is
   /// classified by its exit (see [BuildHistory.record]).
   BuildRunFailureReason? get reason => _reason;
@@ -262,6 +266,24 @@ class BuildHistory {
     return result;
   }
 
+  /// Links the record [runId] of the app [appId], sent when its build ended,
+  /// to [releaseId], the release that build was published as.
+  ///
+  /// Best effort, like the record: a failed link never fails the release.
+  Future<void> link({
+    required String appId,
+    required int runId,
+    required int releaseId,
+  }) async {
+    try {
+      await codePushClientWrapper.codePushClient
+          .updateBuildRun(appId: appId, runId: runId, releaseId: releaseId)
+          .timeout(sendTimeout);
+    } on Object catch (error) {
+      logger.detail('Could not link this build to its release: $error');
+    }
+  }
+
   /// The hashes of the dart-defines and target in [results], or null if they
   /// can't be read, such as a `--dart-define-from-file` that is missing (the
   /// build reports that, not the record).
@@ -328,6 +350,7 @@ class BuildHistory {
       response = await codePushClientWrapper.codePushClient
           .createBuildRun(appId: appId, request: request)
           .timeout(offered == null ? sendTimeout : sendWithBundleTimeout);
+      run.recordedId = response.id;
     } on Object catch (error) {
       // Build history is a record for the customer, not part of the run: a
       // run that worked must not fail because it couldn't be recorded.

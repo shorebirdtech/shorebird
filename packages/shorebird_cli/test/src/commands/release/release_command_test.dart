@@ -6,6 +6,7 @@ import 'package:args/command_runner.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as p;
+import 'package:platform/testing.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/artifact_builder/build_trace_session.dart';
@@ -13,14 +14,19 @@ import 'package:shorebird_cli/src/artifact_builder/shorebird_tracer.dart';
 import 'package:shorebird_cli/src/build_history.dart';
 import 'package:shorebird_cli/src/cache.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/commands/release/release.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/config/config.dart';
 import 'package:shorebird_cli/src/extensions/arg_results.dart';
-import 'package:shorebird_cli/src/flutter_version_constraints.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
+import 'package:shorebird_cli/src/platform.dart';
+import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
+import 'package:shorebird_cli/src/release_build_check.dart';
+import 'package:shorebird_cli/src/release_manifest.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_documentation.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
@@ -34,6 +40,8 @@ import '../../fakes.dart';
 import '../../helpers.dart';
 import '../../matchers.dart';
 import '../../mocks.dart';
+
+class _FakeReleaseManifest extends Fake implements ReleaseManifest {}
 
 void main() {
   useTempWorkingDirectory();
@@ -76,6 +84,8 @@ void main() {
     late ShorebirdLogger logger;
     late Progress progress;
     late Releaser releaser;
+    late ReleaseBuildCheck releaseBuildCheck;
+    late File aab;
     late ShorebirdEnv shorebirdEnv;
     late ShorebirdFlutter shorebirdFlutter;
     late ShorebirdValidator shorebirdValidator;
@@ -94,6 +104,7 @@ void main() {
           buildHistoryRef.overrideWith(() => buildHistory),
           codePushClientWrapperRef.overrideWith(() => codePushClientWrapper),
           loggerRef.overrideWith(() => logger),
+          releaseBuildCheckRef.overrideWith(() => releaseBuildCheck),
           shorebirdEnvRef.overrideWith(() => shorebirdEnv),
           shorebirdTracerRef.overrideWith(ShorebirdTracer.new),
           shorebirdFlutterRef.overrideWith(() => shorebirdFlutter),
@@ -109,6 +120,14 @@ void main() {
       registerFallbackValue(ReleasePlatform.android);
       registerFallbackValue(ReleaseStatus.draft);
       registerFallbackValue(UpdateReleaseMetadata.forTest());
+      registerFallbackValue(ReleaseType.android);
+      registerFallbackValue(_FakeReleaseManifest());
+      registerFallbackValue(<ReleaseArtifactSource>[]);
+      registerFallbackValue(File(''));
+      registerFallbackValue(SymbolsFormat.sbsymbols);
+      registerFallbackValue(
+        const ArtifactSigningRequest(mode: ReleaseSigningMode.unsigned),
+      );
     });
 
     setUp(() {
@@ -133,6 +152,31 @@ void main() {
           request: any(named: 'request'),
         ),
       ).thenAnswer((_) async => const CreateBuildRunResponse(id: 1));
+      when(
+        () => codePushClient.updateBuildRun(
+          appId: any(named: 'appId'),
+          runId: any(named: 'runId'),
+          releaseId: any(named: 'releaseId'),
+        ),
+      ).thenAnswer((_) async {});
+      releaseBuildCheck = MockReleaseBuildCheck();
+      when(
+        () => releaseBuildCheck.probe(
+          releaseType: any(named: 'releaseType'),
+          path: any(named: 'path'),
+          version: any(named: 'version'),
+        ),
+      ).thenAnswer(
+        (_) async => const ReleaseBuildProbe(dartCode: {'arm64-v8a': 'code'}),
+      );
+      when(() => releaseBuildCheck.check(any())).thenAnswer((_) async {});
+      when(
+        () => releaseBuildCheck.checkBuilt(
+          releaseType: any(named: 'releaseType'),
+          path: any(named: 'path'),
+          appId: any(named: 'appId'),
+        ),
+      ).thenAnswer((_) async {});
       logger = MockShorebirdLogger();
       progress = MockProgress();
       releaser = MockReleaser();
@@ -173,9 +217,29 @@ void main() {
           appId: any(named: 'appId'),
           version: any(named: 'version'),
           flutterRevision: any(named: 'flutterRevision'),
+          flutterVersion: any(named: 'flutterVersion'),
           platform: any(named: 'platform'),
         ),
       ).thenAnswer((_) async => release);
+      when(
+        () => codePushClientWrapper.uploadReleaseArtifacts(
+          appId: any(named: 'appId'),
+          releaseId: any(named: 'releaseId'),
+          sources: any(named: 'sources'),
+          signing: any(named: 'signing'),
+          message: any(named: 'message'),
+        ),
+      ).thenAnswer((_) async {});
+      when(
+        () => codePushClientWrapper.createReleaseSymbols(
+          appId: any(named: 'appId'),
+          releaseId: any(named: 'releaseId'),
+          platform: any(named: 'platform'),
+          arch: any(named: 'arch'),
+          format: any(named: 'format'),
+          symbols: any(named: 'symbols'),
+        ),
+      ).thenAnswer((_) async {});
       when(
         () => codePushClientWrapper.updateReleaseStatus(
           appId: any(named: 'appId'),
@@ -199,24 +263,34 @@ void main() {
           releaseArtifactRoot: any(named: 'releaseArtifactRoot'),
         ),
       ).thenAnswer((_) async => releaseVersion);
-      when(
-        () => releaser.uploadReleaseArtifacts(
-          release: any(named: 'release'),
-          appId: any(named: 'appId'),
+      aab = File(
+        p.join(projectRoot.path, 'build', 'app', 'app-release.aab'),
+      )..createSync(recursive: true);
+      when(() => releaser.projectRoot).thenReturn(projectRoot);
+      when(() => releaser.manifestNameSuffix).thenReturn(null);
+      when(() => releaser.signing).thenReturn(
+        const ArtifactSigningRequest(
+          mode: ReleaseSigningMode.managed,
+          keyId: 7,
         ),
-      ).thenAnswer((_) async => {});
+      );
       when(
-        () => releaser.uploadSupplementArtifact(
-          appId: any(named: 'appId'),
-          releaseId: any(named: 'releaseId'),
-        ),
-      ).thenAnswer((_) async {});
+        () => releaser.releaseArtifactSources(),
+      ).thenAnswer(
+        (_) async => [
+          ReleaseArtifactSource(
+            path: aab.path,
+            name: 'aab',
+            arch: 'aab',
+            platform: ReleasePlatform.android,
+            canSideload: true,
+          ),
+        ],
+      );
       when(
-        () => releaser.uploadSymbolArtifacts(
-          appId: any(named: 'appId'),
-          releaseId: any(named: 'releaseId'),
-        ),
-      ).thenAnswer((_) async {});
+        () => releaser.supplementArtifactSource(),
+      ).thenReturn(null);
+      when(() => releaser.symbolIndexes).thenReturn(const {});
       when(
         () => releaser.postReleaseInstructions,
       ).thenReturn(postReleaseInstructions);
@@ -248,6 +322,21 @@ void main() {
         () => shorebirdFlutter.getVersionAndRevision(),
       ).thenAnswer((_) async => flutterRevision);
       when(
+        () => shorebirdFlutter.getVersionForRevision(
+          flutterRevision: any(named: 'flutterRevision'),
+        ),
+      ).thenAnswer((_) async => flutterVersionString);
+      when(
+        () => shorebirdFlutter.formatVersion(
+          revision: any(named: 'revision'),
+          version: any(named: 'version'),
+        ),
+      ).thenAnswer(
+        (invocation) =>
+            '${invocation.namedArguments[#version]} '
+            '(${invocation.namedArguments[#revision]})',
+      );
+      when(
         () =>
             shorebirdFlutter.installRevision(revision: any(named: 'revision')),
       ).thenAnswer((_) async => {});
@@ -272,6 +361,12 @@ void main() {
 
     test('has non-empty description', () {
       expect(command.description, isNotEmpty);
+    });
+
+    test('presents --no-upload as the advanced path, uploading by default', () {
+      final option = command.argParser.options['upload']!;
+      expect(option.defaultsTo, isTrue);
+      expect(option.help, contains('Advanced'));
     });
 
     test('accepts a hidden --dd-max-bytes option with no default', () {
@@ -391,11 +486,55 @@ void main() {
         verifyNever(() => releaser.buildReleaseArtifacts());
       });
 
-      group('when the releaser adds to the active release', () {
+      group('when the build adds an architecture to the active release', () {
         setUp(() {
+          // Windows builds one architecture per machine.
+          final windowsRelease = Release(
+            id: existingRelease.id,
+            appId: appId,
+            version: releaseVersion,
+            flutterRevision: flutterRevision,
+            flutterVersion: flutterVersionString,
+            displayName: '1.2.3+1',
+            platforms: const {
+              ReleasePlatform.windows: ReleasePlatformDetails(
+                status: ReleaseStatus.active,
+              ),
+            },
+            createdAt: DateTime(2023),
+            updatedAt: DateTime(2023),
+          );
           when(
-            () => releaser.addsToActiveRelease(existingRelease),
+            () => codePushClientWrapper.maybeGetRelease(
+              appId: appId,
+              releaseVersion: releaseVersion,
+            ),
+          ).thenAnswer((_) async => windowsRelease);
+          when(() => releaser.releaseType).thenReturn(ReleaseType.windows);
+          when(
+            () => releaser.addsToActiveRelease(any()),
           ).thenAnswer((_) async => true);
+          when(
+            () => releaser.releaseArtifactSources(),
+          ).thenAnswer(
+            (_) async => [
+              ReleaseArtifactSource(
+                path: aab.path,
+                name: 'Windows release (exe)',
+                arch: 'win_archive_arm64',
+                platform: ReleasePlatform.windows,
+                canSideload: true,
+              ),
+            ],
+          );
+          when(
+            () => codePushClientWrapper.maybeGetReleaseArtifact(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              arch: any(named: 'arch'),
+              platform: any(named: 'platform'),
+            ),
+          ).thenAnswer((_) async => null);
         });
 
         test('uploads to it without making it a draft', () async {
@@ -416,21 +555,51 @@ void main() {
               status: ReleaseStatus.draft,
             ),
           );
-          verify(
-            () => releaser.uploadReleaseArtifacts(
-              release: existingRelease,
-              appId: appId,
+          // The releaser decided, before and after building, that it may
+          // add to it.
+          verify(() => releaser.addsToActiveRelease(any())).called(2);
+          verifyNever(
+            () => codePushClientWrapper.maybeGetReleaseArtifact(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              arch: any(named: 'arch'),
+              platform: any(named: 'platform'),
             ),
-          ).called(1);
+          );
           verify(
             () => codePushClientWrapper.updateReleaseStatus(
               appId: appId,
               releaseId: existingRelease.id,
-              platform: ReleasePlatform.android,
+              platform: ReleasePlatform.windows,
               status: ReleaseStatus.active,
               metadata: any(named: 'metadata'),
             ),
           ).called(1);
+        });
+
+        test('refuses a build the releaser says may not add to it', () async {
+          when(
+            () => releaser.addsToActiveRelease(any()),
+          ).thenAnswer((_) async => false);
+          when(
+            () => codePushClientWrapper.ensureReleaseIsNotActive(
+              release: any(named: 'release'),
+              platform: ReleasePlatform.windows,
+            ),
+          ).thenThrow(ProcessExit(ExitCode.software.code));
+
+          await expectLater(
+            () => runWithOverrides(command.run),
+            exitsWithCode(ExitCode.software),
+          );
+          verifyNever(
+            () => codePushClientWrapper.uploadReleaseArtifacts(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              sources: any(named: 'sources'),
+              signing: any(named: 'signing'),
+            ),
+          );
         });
       });
     });
@@ -455,10 +624,42 @@ void main() {
         () => releaser.getReleaseVersion(
           releaseArtifactRoot: any(named: 'releaseArtifactRoot'),
         ),
-        () => releaser.uploadReleaseArtifacts(release: release, appId: appId),
-        () => releaser.uploadSupplementArtifact(
+        () => releaser.releaseArtifactSources(),
+        () => releaseBuildCheck.checkBuilt(
+          releaseType: ReleaseType.android,
+          path: aab.path,
+          appId: appId,
+        ),
+        () => codePushClientWrapper.createRelease(
+          appId: appId,
+          version: releaseVersion,
+          flutterRevision: flutterRevision,
+          flutterVersion: flutterVersionString,
+          platform: ReleasePlatform.android,
+        ),
+        () => codePushClientWrapper.uploadReleaseArtifacts(
           appId: appId,
           releaseId: release.id,
+          sources: [
+            ReleaseArtifactSource(
+              path: aab.path,
+              name: 'aab',
+              arch: 'aab',
+              platform: ReleasePlatform.android,
+              canSideload: true,
+            ),
+          ],
+          signing: const ArtifactSigningRequest(
+            mode: ReleaseSigningMode.managed,
+            keyId: 7,
+          ),
+        ),
+        () => codePushClientWrapper.updateReleaseStatus(
+          appId: appId,
+          releaseId: release.id,
+          platform: ReleasePlatform.android,
+          status: ReleaseStatus.active,
+          metadata: any(named: 'metadata'),
         ),
         () => logger.success('''
 
@@ -467,12 +668,47 @@ void main() {
         () => logger.info(
           '''To create a patch for this release, run ${lightCyan.wrap('shorebird patch --platforms=android --release-version=${release.version}')}''',
         ),
+        // Recorded once, at the end, with the release it made.
+        () => codePushClient.createBuildRun(
+          appId: appId,
+          request: any(
+            named: 'request',
+            that: isA<CreateBuildRunRequest>()
+                .having((r) => r.releaseId, 'releaseId', release.id)
+                .having((r) => r.outcome, 'outcome', BuildRunOutcome.succeeded),
+          ),
+        ),
       ]);
+      // Plain release neither hashes the build nor links a run.
       verifyNever(
-        () => releaser.uploadSymbolArtifacts(
+        () => releaseBuildCheck.probe(
+          releaseType: any(named: 'releaseType'),
+          path: any(named: 'path'),
+          version: any(named: 'version'),
+        ),
+      );
+      verifyNever(() => releaseBuildCheck.check(any()));
+      verifyNever(
+        () => codePushClient.updateBuildRun(
           appId: any(named: 'appId'),
+          runId: any(named: 'runId'),
           releaseId: any(named: 'releaseId'),
         ),
+      );
+      verifyNever(
+        () => codePushClientWrapper.createReleaseSymbols(
+          appId: any(named: 'appId'),
+          releaseId: any(named: 'releaseId'),
+          platform: any(named: 'platform'),
+          arch: any(named: 'arch'),
+          format: any(named: 'format'),
+          symbols: any(named: 'symbols'),
+        ),
+      );
+      // Nothing is written under build/shorebird/.
+      expect(
+        Directory(p.join(projectRoot.path, 'build', 'shorebird')).existsSync(),
+        isFalse,
       );
     });
 
@@ -492,19 +728,86 @@ void main() {
       });
 
       test('enables symbol extraction and uploads symbol artifacts', () async {
+        final index = File(
+          p.join(Directory.systemTemp.createTempSync().path, 'a.sbsymbols'),
+        )..createSync(recursive: true);
+        when(() => releaser.symbolIndexes).thenReturn({Arch.arm64: index});
+
         final exitCode = await runWithOverrides(command.run);
         expect(exitCode, equals(ExitCode.success.code));
 
         verifyInOrder([
           () => codePushClientWrapper.getApp(appId: appId),
           () => releaser.crashReportingEnabled = true,
-          () => releaser.uploadSupplementArtifact(
+          () => releaser.keepsSymbolIndexes = false,
+          () => codePushClientWrapper.uploadReleaseArtifacts(
             appId: appId,
             releaseId: release.id,
+            sources: any(named: 'sources'),
+            signing: any(named: 'signing'),
           ),
-          () => releaser.uploadSymbolArtifacts(
+          () => codePushClientWrapper.createReleaseSymbols(
             appId: appId,
             releaseId: release.id,
+            platform: ReleasePlatform.android,
+            arch: 'aarch64',
+            format: SymbolsFormat.sbsymbols,
+            symbols: any(
+              named: 'symbols',
+              that: isA<File>().having((f) => f.path, 'path', index.path),
+            ),
+          ),
+          releaser.deleteTempSplitDebugInfoDirectory,
+        ]);
+      });
+
+      test('uploads the supplement after the artifacts', () async {
+        final supplement = Directory(
+          p.join(projectRoot.path, 'build', 'shorebird', 'supplement'),
+        )..createSync(recursive: true);
+        when(
+          () => releaser.supplementArtifactSource(),
+        ).thenReturn(
+          ReleaseArtifactSource(
+            path: supplement.path,
+            packaging: ReleaseArtifactPackaging.zip,
+            zipName: 'android_supplement',
+            name: 'supplement',
+            arch: 'android_supplement',
+            platform: ReleasePlatform.android,
+            canSideload: false,
+          ),
+        );
+
+        await runWithOverrides(command.run);
+
+        verifyInOrder([
+          () => codePushClientWrapper.uploadReleaseArtifacts(
+            appId: appId,
+            releaseId: release.id,
+            sources: any(
+              named: 'sources',
+              that: isA<List<ReleaseArtifactSource>>().having(
+                (sources) => sources.map((u) => u.arch),
+                'archs',
+                ['aab'],
+              ),
+            ),
+            signing: any(named: 'signing'),
+          ),
+          () => codePushClientWrapper.uploadReleaseArtifacts(
+            appId: appId,
+            releaseId: release.id,
+            sources: any(
+              named: 'sources',
+              that: isA<List<ReleaseArtifactSource>>().having(
+                (sources) => sources.map((u) => u.arch),
+                'archs',
+                ['android_supplement'],
+              ),
+            ),
+            signing: any(named: 'signing'),
+            message: 'Uploading supplement artifacts',
           ),
         ]);
       });
@@ -596,7 +899,8 @@ void main() {
               ).captured.single
               as CreateBuildRunRequest;
 
-      test('records a published release as succeeded', () async {
+      test('records the run once, when it ends, with the release it made, '
+          'and never links it', () async {
         await runWithOverrides(command.run);
 
         final run = sentRun();
@@ -608,7 +912,118 @@ void main() {
         expect(run.releaseId, equals(release.id));
         expect(run.patchId, isNull);
         expect(run.dryRun, isFalse);
-        expect(run.metadata, isNotNull);
+        verifyNever(
+          () => codePushClient.updateBuildRun(
+            appId: any(named: 'appId'),
+            runId: any(named: 'runId'),
+            releaseId: any(named: 'releaseId'),
+          ),
+        );
+      });
+
+      test('records that the build check passed in the run only', () async {
+        await runWithOverrides(command.run);
+
+        expect(
+          sentRun().metadata,
+          equals({
+            ...UpdateReleaseMetadata.forTest().toJson(),
+            'build_check': {'result': 'passed'},
+          }),
+        );
+        // The release's own metadata doesn't carry it.
+        verify(
+          () => codePushClientWrapper.updateReleaseStatus(
+            appId: appId,
+            releaseId: release.id,
+            platform: ReleasePlatform.android,
+            status: ReleaseStatus.active,
+            metadata: UpdateReleaseMetadata.forTest().toJson(),
+          ),
+        ).called(1);
+      });
+
+      test('records which check warned, and releases anyway', () async {
+        when(
+          () => releaseBuildCheck.checkBuilt(
+            releaseType: any(named: 'releaseType'),
+            path: any(named: 'path'),
+            appId: any(named: 'appId'),
+          ),
+        ).thenThrow(
+          const ReleaseBuildCheckException(
+            ReleaseBuildCheckKind.engine,
+            'app.aab was built without Shorebird.',
+            hint: 'Not shown.',
+          ),
+        );
+
+        expect(
+          await runWithOverrides(command.run),
+          equals(ExitCode.success.code),
+        );
+
+        expect(
+          sentRun().metadata?['build_check'],
+          equals({'result': 'warned', 'check': 'engine'}),
+        );
+        verify(
+          () => logger.warn(
+            "Shorebird's check of this build found a problem: app.aab was "
+            'built without Shorebird.\n'
+            "This is only a warning: it doesn't stop the release.",
+          ),
+        ).called(1);
+        verifyNever(() => logger.warn(any(that: contains('Not shown'))));
+      });
+
+      test(
+        'warns, and releases, when the check fails some other way',
+        () async {
+          when(
+            () => releaseBuildCheck.checkBuilt(
+              releaseType: any(named: 'releaseType'),
+              path: any(named: 'path'),
+              appId: any(named: 'appId'),
+            ),
+          ).thenThrow(StateError('bad'));
+
+          expect(
+            await runWithOverrides(command.run),
+            equals(ExitCode.success.code),
+          );
+
+          expect(
+            sentRun().metadata?['build_check'],
+            equals({'result': 'warned', 'check': 'unreadable'}),
+          );
+        },
+      );
+
+      test('publishes a build whose record could not be sent', () async {
+        when(
+          () => codePushClient.createBuildRun(
+            appId: any(named: 'appId'),
+            request: any(named: 'request'),
+          ),
+        ).thenThrow(Exception('offline'));
+
+        expect(
+          await runWithOverrides(command.run),
+          equals(ExitCode.success.code),
+        );
+      });
+
+      test('records the build of --no-upload when it ends, with no '
+          'release', () async {
+        when(() => argResults['upload']).thenReturn(false);
+
+        await runWithOverrides(command.run);
+
+        final run = sentRun();
+        expect(run.outcome, equals(BuildRunOutcome.succeeded));
+        expect(run.releaseId, isNull);
+        expect(run.metadata, equals(UpdateReleaseMetadata.forTest().toJson()));
       });
 
       test('records a dry run that found no issues', () async {
@@ -641,11 +1056,13 @@ void main() {
         expect(run.reason, equals(BuildRunFailureReason.buildFailed));
       });
 
-      test('records a failed upload', () async {
+      test('records a failed upload, with its release', () async {
         when(
-          () => releaser.uploadReleaseArtifacts(
-            release: any(named: 'release'),
+          () => codePushClientWrapper.uploadReleaseArtifacts(
             appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            sources: any(named: 'sources'),
+            signing: any(named: 'signing'),
           ),
         ).thenThrow(ProcessExit(ExitCode.software.code));
 
@@ -655,8 +1072,13 @@ void main() {
         );
 
         final run = sentRun();
+        expect(run.outcome, equals(BuildRunOutcome.failed));
         expect(run.reason, equals(BuildRunFailureReason.uploadFailed));
         expect(run.releaseId, equals(release.id));
+        expect(
+          run.metadata?['build_check'],
+          equals({'result': 'passed'}),
+        );
       });
 
       test('records nothing before the app is confirmed', () async {
@@ -861,6 +1283,1176 @@ void main() {
       });
     });
 
+    group('with --no-upload', () {
+      File manifestAt(String name) =>
+          File(p.join(projectRoot.path, 'build', 'shorebird', name));
+
+      setUp(() {
+        when(() => argResults['upload']).thenReturn(false);
+      });
+
+      test('writes the manifest instead of publishing', () async {
+        expect(
+          await runWithOverrides(command.run),
+          equals(ExitCode.success.code),
+        );
+
+        verifyNever(
+          () => codePushClientWrapper.createRelease(
+            appId: any(named: 'appId'),
+            version: any(named: 'version'),
+            flutterRevision: any(named: 'flutterRevision'),
+            flutterVersion: any(named: 'flutterVersion'),
+            platform: any(named: 'platform'),
+          ),
+        );
+        verifyNever(
+          () => codePushClientWrapper.updateReleaseStatus(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            platform: any(named: 'platform'),
+            status: any(named: 'status'),
+            metadata: any(named: 'metadata'),
+          ),
+        );
+        verifyNever(
+          () => codePushClientWrapper.uploadReleaseArtifacts(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            sources: any(named: 'sources'),
+            signing: any(named: 'signing'),
+          ),
+        );
+        verifyNever(() => releaseBuildCheck.check(any()));
+
+        final manifestFile = manifestAt('release-android.json');
+        final manifest = ReleaseManifest.read(manifestFile);
+        expect(manifest.appId, equals(appId));
+        expect(manifest.flavor, isNull);
+        expect(manifest.releaseType, equals(ReleaseType.android));
+        expect(manifest.releaseVersion, equals(releaseVersion));
+        expect(manifest.flutterRevision, equals(flutterRevision));
+        expect(manifest.flutterVersion, equals(flutterVersionString));
+        expect(
+          manifest.metadata,
+          equals(UpdateReleaseMetadata.forTest().toJson()),
+        );
+        expect(manifest.artifacts.single.path, equals(aab.path));
+        expect(manifest.dartCode, equals({'arm64-v8a': 'code'}));
+        expect(
+          manifest.signing,
+          equals(
+            const ArtifactSigningRequest(
+              mode: ReleaseSigningMode.managed,
+              keyId: 7,
+            ),
+          ),
+        );
+        // The build is in the app's build history, not yet linked to a
+        // release.
+        expect(manifest.buildRunId, equals(1));
+        verifyNever(
+          () => codePushClient.updateBuildRun(
+            appId: any(named: 'appId'),
+            runId: any(named: 'runId'),
+            releaseId: any(named: 'releaseId'),
+          ),
+        );
+
+        final manifestPath = p.relative(manifestFile.path);
+        final publish = 'shorebird release --upload-from $manifestPath';
+        verifyInOrder([
+          () => logger.success(
+            '''
+
+✅ Built release $releaseVersion (Android). It has not been published to Shorebird yet.''',
+          ),
+          () => logger.info(
+            'To sign it first, sign or replace this file and put it back at '
+            'the same path:',
+          ),
+          () => logger.info('  ${lightCyan.wrap(p.relative(aab.path))}'),
+          () =>
+              logger.info('Then, in this project directory, publish it with:'),
+          () => logger.info(
+            '  ${lightCyan.wrap(publish)}',
+          ),
+          () => logger.info(
+            'To publish it on another machine, build with --export-dir <dir> '
+            'too: it copies the build and its manifest into <dir>, which can '
+            'be moved and published from anywhere.',
+          ),
+          () => logger.info(
+            '$manifestPath lists every file it publishes. Publish it before '
+            'building again: another build replaces the files it lists. '
+            'Patches can be made once it is published.',
+          ),
+        ]);
+        // Printed once it is published.
+        verifyNever(() => logger.info(postReleaseInstructions));
+        verify(artifactBuilder.writeBuildTraceSummary).called(1);
+        // The build check of a plain release is not run.
+        verifyNever(
+          () => releaseBuildCheck.checkBuilt(
+            releaseType: any(named: 'releaseType'),
+            path: any(named: 'path'),
+            appId: any(named: 'appId'),
+          ),
+        );
+      });
+
+      group('with --export-dir', () {
+        late Directory export;
+
+        setUp(() {
+          export = Directory(p.join(projectRoot.path, 'export'));
+          when(
+            () => argResults.option('export-dir'),
+          ).thenReturn(export.path);
+        });
+
+        test('copies the build and its manifest into the directory', () async {
+          expect(
+            await runWithOverrides(command.run),
+            equals(ExitCode.success.code),
+          );
+
+          final exported = ReleaseManifest.read(
+            ReleaseManifest.find(export.path),
+          );
+          expect(exported.root, equals('.'));
+          expect(exported.baseDirectory.path, equals(export.absolute.path));
+          expect(
+            File(exported.filesToSign.single).readAsBytesSync(),
+            equals(aab.readAsBytesSync()),
+          );
+          // The project's manifest is written too.
+          expect(manifestAt('release-android.json').existsSync(), isTrue);
+          verify(
+            () => logger.success(
+              any(that: contains('exported it to ${p.relative(export.path)}')),
+            ),
+          ).called(1);
+          verify(
+            () => logger.info(
+              any(
+                that: contains(
+                  'shorebird release --upload-from ${p.relative(export.path)}',
+                ),
+              ),
+            ),
+          ).called(1);
+          verifyNever(
+            () => logger.info(any(that: contains('build with --export-dir'))),
+          );
+        });
+
+        test('refuses a directory that is not empty', () async {
+          File(p.join(export.path, 'old.txt')).createSync(recursive: true);
+          await expectLater(
+            runWithOverrides(command.run),
+            throwsA(
+              isA<UsageException>().having(
+                (e) => e.message,
+                'message',
+                contains('is not empty'),
+              ),
+            ),
+          );
+          verifyNever(() => releaser.buildReleaseArtifacts());
+        });
+
+        test('takes an empty directory', () async {
+          export.createSync(recursive: true);
+          expect(
+            await runWithOverrides(command.run),
+            equals(ExitCode.success.code),
+          );
+        });
+
+        test('refuses several platforms', () async {
+          when(() => argResults['platforms']).thenReturn(['android', 'ios']);
+          await expectLater(
+            runWithOverrides(command.run),
+            throwsA(
+              isA<UsageException>().having(
+                (e) => e.message,
+                'message',
+                contains('--export-dir exports one platform at a time'),
+              ),
+            ),
+          );
+          verifyNever(() => releaser.buildReleaseArtifacts());
+        });
+
+        test('empties the directory again when the export fails', () async {
+          when(() => releaser.releaseArtifactSources()).thenAnswer(
+            (_) async => [
+              ReleaseArtifactSource(
+                path: aab.path,
+                name: 'aab',
+                arch: 'aab',
+                platform: ReleasePlatform.android,
+                canSideload: true,
+              ),
+              ReleaseArtifactSource(
+                path: p.join(projectRoot.path, 'build', 'missing.txt'),
+                name: 'missing',
+                arch: 'missing',
+                platform: ReleasePlatform.android,
+                canSideload: false,
+              ),
+            ],
+          );
+          await expectLater(
+            runWithOverrides(command.run),
+            throwsA(
+              isA<CommandError>().having(
+                (e) => e.message,
+                'message',
+                startsWith('Could not export the build to ${export.path}'),
+              ),
+            ),
+          );
+          expect(export.listSync(), isEmpty);
+        });
+
+        test('refuses it without --no-upload', () async {
+          when(() => argResults['upload']).thenReturn(true);
+          await expectLater(
+            runWithOverrides(command.run),
+            throwsA(
+              isA<UsageException>().having(
+                (e) => e.message,
+                'message',
+                contains('--export-dir needs --no-upload'),
+              ),
+            ),
+          );
+          verifyNever(() => releaser.buildReleaseArtifacts());
+        });
+      });
+
+      test('keeps the symbol indexes in the build', () async {
+        await runWithOverrides(command.run);
+        verify(() => releaser.keepsSymbolIndexes = true).called(1);
+      });
+
+      test(
+        'records the target, and names the manifest after the release type',
+        () async {
+          when(() => argResults['target']).thenReturn('lib/main_dev.dart');
+          when(() => releaser.releaseType).thenReturn(ReleaseType.aar);
+          await runWithOverrides(command.run);
+          final manifest = ReleaseManifest.read(manifestAt('release-aar.json'));
+          expect(manifest.target, equals('lib/main_dev.dart'));
+          expect(manifest.releaseType, equals(ReleaseType.aar));
+        },
+      );
+
+      group('quotes the printed path when it needs it', () {
+        late String path;
+
+        Future<void> runOn(String operatingSystem) {
+          final platform = TestNativePlatform(
+            operatingSystem: operatingSystem,
+            operatingSystemVersion: 'test',
+            environment: {},
+          );
+          return runScoped(
+            () => runWithOverrides(command.run),
+            values: {platformRef.overrideWith(() => platform)},
+          );
+        }
+
+        setUp(() {
+          final spaced = Directory(p.join(projectRoot.path, "Bob's App"))
+            ..createSync();
+          when(() => releaser.projectRoot).thenReturn(spaced);
+          path = p.relative(
+            p.join(spaced.path, 'build', 'shorebird', 'release-android.json'),
+          );
+        });
+
+        test('in single quotes on macOS and Linux', () async {
+          await runOn(NativePlatform.linux);
+          final quoted = "'${path.replaceAll("'", r"'\''")}'";
+          verify(
+            () => logger.info(
+              any(that: contains('shorebird release --upload-from $quoted')),
+            ),
+          ).called(1);
+        });
+
+        test('in double quotes on Windows', () async {
+          await runOn(NativePlatform.windows);
+          verify(
+            () => logger.info(
+              any(that: contains('shorebird release --upload-from "$path"')),
+            ),
+          ).called(1);
+        });
+
+        // The tests run on a posix host, where paths have `/` separators,
+        // so a Windows path with `\` is quoted directly.
+        group('a Windows path', () {
+          String quoteOnWindows(String path) => runScoped(
+            () => ReleaseCommand.shellQuote(path),
+            values: {
+              platformRef.overrideWith(
+                () => TestNativePlatform(
+                  operatingSystem: NativePlatform.windows,
+                  operatingSystemVersion: 'test',
+                  environment: {},
+                ),
+              ),
+            },
+          );
+
+          test('is left alone when it needs no quotes', () {
+            expect(
+              quoteOnWindows(r'build\shorebird\release-android.json'),
+              equals(r'build\shorebird\release-android.json'),
+            );
+            expect(
+              quoteOnWindows(r'C:\app\build\shorebird\release-android.json'),
+              equals(r'C:\app\build\shorebird\release-android.json'),
+            );
+          });
+
+          test('is quoted when it has a space', () {
+            expect(
+              quoteOnWindows(r'My App\build\shorebird\release-android.json'),
+              equals(r'"My App\build\shorebird\release-android.json"'),
+            );
+          });
+        });
+      });
+
+      test('lists the symbol indexes where the build left them, with their '
+          'hashes', () async {
+        final index =
+            File(
+                p.join(
+                  projectRoot.path,
+                  'build',
+                  'shorebird',
+                  'symbols',
+                  'app.android-arm64.sbsymbols',
+                ),
+              )
+              ..createSync(recursive: true)
+              ..writeAsStringSync('index');
+        when(() => releaser.symbolIndexes).thenReturn({Arch.arm64: index});
+        await runWithOverrides(command.run);
+        final manifest = ReleaseManifest.read(
+          manifestAt('release-android.json'),
+        );
+        expect(manifest.symbols.single.arch, equals('aarch64'));
+        expect(manifest.symbols.single.path, equals(index.path));
+        expect(
+          manifest.symbols.single.sha256,
+          equals(await ReleaseManifest.sha256OfFile(index)),
+        );
+        expect(index.existsSync(), isTrue);
+        verify(releaser.deleteTempSplitDebugInfoDirectory).called(1);
+      });
+
+      test(
+        'copies a symbol index from a --split-debug-info outside the '
+        'project into build/shorebird/symbols, so it can be published',
+        () async {
+          final outside = Directory.systemTemp.createTempSync();
+          final index = File(
+            p.join(outside.path, 'app.android-arm64.sbsymbols'),
+          )..writeAsStringSync('index');
+          when(() => releaser.symbolIndexes).thenReturn({Arch.arm64: index});
+
+          await runWithOverrides(command.run);
+
+          final manifest = ReleaseManifest.read(
+            manifestAt('release-android.json'),
+          );
+          final kept = File(
+            p.join(
+              projectRoot.path,
+              'build',
+              'shorebird',
+              'symbols',
+              'app.android-arm64.sbsymbols',
+            ),
+          );
+          expect(manifest.symbols.single.path, equals(kept.path));
+          expect(kept.readAsStringSync(), equals('index'));
+          expect(
+            manifest.symbols.single.sha256,
+            equals(await ReleaseManifest.sha256OfFile(kept)),
+          );
+        },
+      );
+
+      group('when an earlier build left a manifest', () {
+        late File earlier;
+
+        setUp(() {
+          earlier = manifestAt('release-android.dev.json');
+          ReleaseManifest(
+            file: earlier,
+            appId: appId,
+            flavor: 'dev',
+            releaseType: ReleaseType.android,
+            releaseVersion: releaseVersion,
+            flutterRevision: flutterRevision,
+            shorebirdVersion: '1.0.0',
+            metadata: const {},
+            artifacts: [
+              ReleaseArtifactSource(
+                path: aab.path,
+                name: 'aab',
+                arch: 'aab',
+                platform: ReleasePlatform.android,
+                canSideload: true,
+              ),
+            ],
+            signing: const ArtifactSigningRequest(
+              mode: ReleaseSigningMode.unsigned,
+            ),
+            dartCode: const {},
+          ).write();
+          // Not a manifest: ignored.
+          manifestAt('notes.json').writeAsStringSync('{}');
+        });
+
+        test('warns that it can no longer be published when this build '
+            'replaced files it lists', () async {
+          await runWithOverrides(command.run);
+
+          verify(
+            () => logger.warn(
+              'This build replaced files that an earlier build lists, so it '
+              'can no longer be published:\n'
+              '  ${p.relative(earlier.path)}\n'
+              'Build and publish one release at a time.',
+            ),
+          ).called(1);
+        });
+
+        test('says nothing when they share no file', () async {
+          final other = File(p.join(projectRoot.path, 'other.aab'))
+            ..createSync();
+          when(() => releaser.releaseArtifactSources()).thenAnswer(
+            (_) async => [
+              ReleaseArtifactSource(
+                path: other.path,
+                name: 'aab',
+                arch: 'aab',
+                platform: ReleasePlatform.android,
+                canSideload: true,
+              ),
+            ],
+          );
+
+          await runWithOverrides(command.run);
+
+          verifyNever(
+            () =>
+                logger.warn(any(that: contains('can no longer be published'))),
+          );
+        });
+      });
+
+      test('copies nothing out of the build', () async {
+        await runWithOverrides(command.run);
+        expect(
+          Directory(
+            p.join(projectRoot.path, 'build', 'shorebird'),
+          ).listSync().map((e) => p.basename(e.path)),
+          equals(['release-android.json']),
+        );
+      });
+
+      test('names a Windows manifest after its architecture', () async {
+        when(() => releaser.releaseType).thenReturn(ReleaseType.windows);
+        when(() => releaser.manifestNameSuffix).thenReturn('arm64');
+        await runWithOverrides(command.run);
+        expect(manifestAt('release-windows-arm64.json').existsSync(), isTrue);
+      });
+
+      test('names the manifest after the flavor', () async {
+        when(() => argResults['flavor']).thenReturn('internal');
+        await runWithOverrides(command.run);
+        expect(
+          manifestAt('release-android.internal.json').existsSync(),
+          isTrue,
+        );
+      });
+
+      test('records the post-release instructions', () async {
+        await runWithOverrides(command.run);
+        expect(
+          ReleaseManifest.read(
+            manifestAt('release-android.json'),
+          ).postReleaseInstructions,
+          equals(postReleaseInstructions),
+        );
+      });
+
+      test('hashes the supplement, where it was assembled', () async {
+        final supplement = Directory(
+          p.join(projectRoot.path, 'build', 'android', 'shorebird'),
+        );
+        when(
+          () => releaser.supplementArtifactSource(),
+        ).thenAnswer((_) {
+          File(p.join(supplement.path, 'map.json'))
+            ..createSync(recursive: true)
+            ..writeAsStringSync('{}');
+          return ReleaseArtifactSource(
+            path: supplement.path,
+            packaging: ReleaseArtifactPackaging.zip,
+            zipName: 'android_supplement',
+            name: 'supplement',
+            arch: 'android_supplement',
+            platform: ReleasePlatform.android,
+            canSideload: false,
+          );
+        });
+        await runWithOverrides(command.run);
+        final manifest = ReleaseManifest.read(
+          manifestAt('release-android.json'),
+        );
+        expect(manifest.supplement?.path, equals(supplement.path));
+        expect(
+          manifest.supplementSha256,
+          equals(await ReleaseManifest.sha256OfDirectory(supplement)),
+        );
+      });
+
+      test('emits the manifests with --json', () async {
+        final (:exitCode, :json) = await captureJson(
+          () => runScoped(
+            () => runWithOverrides(command.run),
+            values: {isJsonModeRef.overrideWith(() => true)},
+          ),
+        );
+        expect(exitCode, equals(ExitCode.success.code));
+        expect(
+          json['data'],
+          equals({
+            'app_id': appId,
+            'platforms': ['android'],
+            'manifests': [
+              {
+                'platform': 'android',
+                'release_type': 'android',
+                'release_version': releaseVersion,
+                'path': manifestAt('release-android.json').path,
+                'files_to_sign': ['build/app/app-release.aab'],
+              },
+            ],
+          }),
+        );
+      });
+
+      test('exits when the build cannot be read', () async {
+        when(
+          () => releaseBuildCheck.probe(
+            releaseType: any(named: 'releaseType'),
+            path: any(named: 'path'),
+            version: any(named: 'version'),
+          ),
+        ).thenThrow(
+          const ReleaseBuildCheckException(
+            ReleaseBuildCheckKind.unreadable,
+            'Could not read it.',
+          ),
+        );
+        await expectLater(
+          runWithOverrides(command.run),
+          exitsWithError(
+            message: 'Could not read it.',
+            hint: contains("records the build's compiled Dart code"),
+            exitCode: ExitCode.software,
+          ),
+        );
+      });
+
+      test('exits when the manifest cannot be written', () async {
+        // A directory where the manifest should be.
+        Directory(
+          p.join(
+            projectRoot.path,
+            'build',
+            'shorebird',
+            'release-android.json',
+          ),
+        ).createSync(recursive: true);
+        await expectLater(
+          runWithOverrides(command.run),
+          exitsWithError(
+            message: startsWith('Could not write the release manifest'),
+            exitCode: ExitCode.software,
+          ),
+        );
+      });
+
+      test('cannot be combined with --dry-run', () async {
+        when(() => argResults['dry-run']).thenReturn(true);
+        await expectLater(
+          runWithOverrides(command.run),
+          exitsWithCode(ExitCode.usage),
+        );
+        verify(
+          () => logger.err(
+            any(that: contains('--dry-run and --no-upload cannot be used')),
+          ),
+        ).called(1);
+      });
+    });
+
+    group('with --upload-from', () {
+      late File manifestFile;
+      late ReleaseManifest manifest;
+
+      setUp(() {
+        manifestFile = File(
+          p.join(
+            projectRoot.path,
+            'build',
+            'shorebird',
+            'release-android.json',
+          ),
+        );
+        manifest = ReleaseManifest(
+          file: manifestFile,
+          appId: appId,
+          releaseType: ReleaseType.android,
+          releaseVersion: releaseVersion,
+          flutterRevision: flutterRevision,
+          flutterVersion: flutterVersionString,
+          shorebirdVersion: '1.0.0',
+          metadata: const {'built': 'elsewhere'},
+          artifacts: [
+            ReleaseArtifactSource(
+              path: aab.path,
+              name: 'aab',
+              arch: 'aab',
+              platform: ReleasePlatform.android,
+              canSideload: true,
+            ),
+          ],
+          signing: const ArtifactSigningRequest(
+            mode: ReleaseSigningMode.managed,
+            keyId: 7,
+          ),
+          dartCode: const {'arm64-v8a': 'code'},
+          buildRunId: 5,
+        )..write();
+        when(
+          () => argResults.option('upload-from'),
+        ).thenReturn(manifestFile.path);
+        when(() => argResults.wasParsed(any())).thenReturn(false);
+        when(() => argResults.wasParsed('upload-from')).thenReturn(true);
+        when(() => argResults.rest).thenReturn([]);
+        when(
+          () => shorebirdValidator.validatePreconditions(
+            checkUserIsAuthenticated: true,
+          ),
+        ).thenAnswer((_) async {});
+      });
+
+      test(
+        'names the signed files to ship, published from an export',
+        () async {
+          final export = Directory(p.join(projectRoot.path, 'export'));
+          final exported = manifest.exportTo(export);
+          when(
+            () => argResults.option('upload-from'),
+          ).thenReturn(export.path);
+          expect(
+            await runWithOverrides(command.run),
+            equals(ExitCode.success.code),
+          );
+          verify(
+            () => logger.info(
+              'Ship the build you published, as you signed it here:',
+            ),
+          ).called(1);
+          verify(
+            () => logger.info(
+              '  ${lightCyan.wrap(p.relative(exported.filesToSign.single))}',
+            ),
+          ).called(1);
+        },
+      );
+
+      test('publishes from the directory holding the manifest', () async {
+        when(
+          () => argResults.option('upload-from'),
+        ).thenReturn(manifestFile.parent.path);
+        expect(
+          await runWithOverrides(command.run),
+          equals(ExitCode.success.code),
+        );
+        verify(
+          () => releaseBuildCheck.check(
+            any(
+              that: isA<ReleaseManifest>().having(
+                (m) => m.file.path,
+                'file',
+                manifestFile.path,
+              ),
+            ),
+          ),
+        ).called(1);
+      });
+
+      test(
+        'publishes the release the manifest describes, without building',
+        () async {
+          expect(
+            await runWithOverrides(command.run),
+            equals(ExitCode.success.code),
+          );
+
+          verifyNever(() => releaser.buildReleaseArtifacts());
+          verifyNever(
+            () => codePushClient.createBuildRun(
+              appId: any(named: 'appId'),
+              request: any(named: 'request'),
+            ),
+          );
+          verifyInOrder([
+            () => releaseBuildCheck.check(
+              any(
+                that: isA<ReleaseManifest>().having(
+                  (m) => m.file.path,
+                  'file',
+                  manifestFile.path,
+                ),
+              ),
+            ),
+            () => codePushClientWrapper.createRelease(
+              appId: appId,
+              version: releaseVersion,
+              flutterRevision: flutterRevision,
+              flutterVersion: flutterVersionString,
+              platform: ReleasePlatform.android,
+            ),
+            () => codePushClientWrapper.updateReleaseStatus(
+              appId: appId,
+              releaseId: release.id,
+              platform: ReleasePlatform.android,
+              status: ReleaseStatus.draft,
+            ),
+            () => codePushClientWrapper.uploadReleaseArtifacts(
+              appId: appId,
+              releaseId: release.id,
+              sources: [
+                ReleaseArtifactSource(
+                  path: aab.path,
+                  name: 'aab',
+                  arch: 'aab',
+                  platform: ReleasePlatform.android,
+                  canSideload: true,
+                ),
+              ],
+              signing: const ArtifactSigningRequest(
+                mode: ReleaseSigningMode.managed,
+                keyId: 7,
+              ),
+            ),
+            () => codePushClientWrapper.updateReleaseStatus(
+              appId: appId,
+              releaseId: release.id,
+              platform: ReleasePlatform.android,
+              status: ReleaseStatus.active,
+              metadata: const {'built': 'elsewhere'},
+            ),
+            () => codePushClient.updateBuildRun(
+              appId: appId,
+              runId: 5,
+              releaseId: release.id,
+            ),
+            () => logger.info(
+              'To create a patch for this release, run '
+              '${lightCyan.wrap('shorebird patch --platforms=android '
+              '--release-version=$releaseVersion')}',
+            ),
+          ]);
+        },
+      );
+
+      test(
+        'shows the post-release instructions recorded at build time',
+        () async {
+          ReleaseManifest(
+            file: manifestFile,
+            appId: appId,
+            releaseType: ReleaseType.android,
+            releaseVersion: releaseVersion,
+            flutterRevision: flutterRevision,
+            shorebirdVersion: '1.0.0',
+            metadata: const {},
+            artifacts: manifest.artifacts,
+            signing: manifest.signing,
+            dartCode: const {},
+            postReleaseInstructions: 'Upload the aab.',
+          ).write();
+          await runWithOverrides(command.run);
+          verify(() => logger.info('Upload the aab.')).called(1);
+        },
+      );
+
+      test("accepts the manifest's own platform", () async {
+        when(() => argResults.rest).thenReturn(['android']);
+        expect(
+          await runWithOverrides(command.run),
+          equals(ExitCode.success.code),
+        );
+      });
+
+      test('refuses another platform', () async {
+        when(() => argResults.rest).thenReturn(['ios']);
+        await expectLater(
+          runWithOverrides(command.run),
+          throwsA(
+            isA<UsageException>().having(
+              (e) => e.message,
+              'message',
+              contains('is a release for android'),
+            ),
+          ),
+        );
+      });
+
+      test('refuses build options', () async {
+        when(() => argResults.wasParsed('flavor')).thenReturn(true);
+        when(() => argResults.wasParsed('obfuscate')).thenReturn(true);
+        await expectLater(
+          runWithOverrides(command.run),
+          throwsA(
+            isA<UsageException>().having(
+              (e) => e.message,
+              'message',
+              contains('takes no build options (got --flavor, --obfuscate)'),
+            ),
+          ),
+        );
+        verifyNever(() => releaseBuildCheck.check(any()));
+      });
+
+      test('accepts --no-confirm', () async {
+        when(() => argResults.wasParsed('no-confirm')).thenReturn(true);
+        expect(
+          await runWithOverrides(command.run),
+          equals(ExitCode.success.code),
+        );
+      });
+
+      test('exits when the manifest cannot be read', () async {
+        manifestFile.writeAsStringSync('not json');
+        expect(
+          await runWithOverrides(command.run),
+          equals(ExitCode.data.code),
+        );
+        verify(
+          () => logger.err(any(that: contains('is not a release manifest'))),
+        ).called(1);
+      });
+
+      test(
+        'exits when the build is not the one the manifest recorded',
+        () async {
+          when(() => releaseBuildCheck.check(any())).thenThrow(
+            const ReleaseBuildCheckException(
+              ReleaseBuildCheckKind.dartCode,
+              'It was rebuilt.',
+              hint: 'Put it back.',
+            ),
+          );
+          await expectLater(
+            runWithOverrides(command.run),
+            exitsWithError(
+              message: 'It was rebuilt.',
+              hint: 'Put it back.',
+              exitCode: ExitCode.data,
+            ),
+          );
+          verify(() => progress.fail()).called(1);
+          verifyNever(
+            () => codePushClientWrapper.createRelease(
+              appId: any(named: 'appId'),
+              version: any(named: 'version'),
+              flutterRevision: any(named: 'flutterRevision'),
+              flutterVersion: any(named: 'flutterVersion'),
+              platform: any(named: 'platform'),
+            ),
+          );
+        },
+      );
+
+      test(
+        'refuses an unsigned build when the enterprise requires signing',
+        () async {
+          ReleaseManifest(
+            file: manifestFile,
+            appId: appId,
+            releaseType: ReleaseType.android,
+            releaseVersion: releaseVersion,
+            flutterRevision: flutterRevision,
+            shorebirdVersion: '1.0.0',
+            metadata: const {},
+            artifacts: manifest.artifacts,
+            signing: const ArtifactSigningRequest(
+              mode: ReleaseSigningMode.unsigned,
+            ),
+            dartCode: const {},
+          ).write();
+          when(
+            () => codePushClientWrapper.getApp(appId: any(named: 'appId')),
+          ).thenAnswer(
+            (_) async => AppMetadata(
+              appId: appId,
+              displayName: appDisplayName,
+              createdAt: DateTime(2023),
+              updatedAt: DateTime(2023),
+              patchSigningRequired: true,
+              enterpriseName: 'Acme Corp',
+            ),
+          );
+          await expectLater(
+            runWithOverrides(command.run),
+            exitsWithError(
+              message:
+                  'Acme Corp requires patch signing, but this release was '
+                  'built without it.',
+              hint:
+                  'Build it again with `shorebird release android '
+                  '--no-upload` and the same options you used, without '
+                  '--no-patch-signing.',
+              exitCode: ExitCode.noPerm,
+            ),
+          );
+        },
+      );
+
+      test('refuses a release built with another Flutter', () async {
+        when(
+          () => codePushClientWrapper.maybeGetRelease(
+            appId: any(named: 'appId'),
+            releaseVersion: any(named: 'releaseVersion'),
+          ),
+        ).thenAnswer(
+          (_) async => Release(
+            id: 0,
+            appId: appId,
+            version: releaseVersion,
+            flutterRevision: 'other',
+            flutterVersion: '3.12.1',
+            displayName: releaseVersion,
+            platforms: const {},
+            createdAt: DateTime(2023),
+            updatedAt: DateTime(2023),
+          ),
+        );
+        await expectLater(
+          runWithOverrides(command.run),
+          exitsWithError(
+            message:
+                'Release $releaseVersion was built with Flutter 3.12.1 '
+                '(other), not $flutterVersionString ($flutterRevision). All '
+                'platforms of a release must use the same Flutter.',
+            hint:
+                'Build it again with `shorebird release android --no-upload '
+                '--flutter-version=other` and the same options you used, or '
+                'bump the version and build again to use another Flutter.',
+            exitCode: ExitCode.software,
+          ),
+        );
+      });
+
+      test('says to bump the version and build again when the release is '
+          'already published', () async {
+        when(
+          () => codePushClientWrapper.maybeGetRelease(
+            appId: any(named: 'appId'),
+            releaseVersion: any(named: 'releaseVersion'),
+          ),
+        ).thenAnswer(
+          (_) async => Release(
+            id: 0,
+            appId: appId,
+            version: releaseVersion,
+            flutterRevision: flutterRevision,
+            displayName: releaseVersion,
+            platforms: const {
+              ReleasePlatform.android: ReleasePlatformDetails(
+                status: ReleaseStatus.active,
+              ),
+            },
+            createdAt: DateTime(2023),
+            updatedAt: DateTime(2023),
+          ),
+        );
+        await expectLater(
+          runWithOverrides(command.run),
+          exitsWithError(
+            message:
+                'Release $releaseVersion is already published for Android.',
+            hint:
+                'Bump the version, then build again with `shorebird release '
+                'android --no-upload` and the same options you used.',
+            exitCode: ExitCode.software,
+          ),
+        );
+      });
+
+      group('when the release is active with another Windows '
+          'architecture', () {
+        setUp(() {
+          ReleaseManifest(
+            file: manifestFile,
+            appId: appId,
+            releaseType: ReleaseType.windows,
+            releaseVersion: releaseVersion,
+            flutterRevision: flutterRevision,
+            shorebirdVersion: '1.0.0',
+            metadata: const {},
+            artifacts: [
+              ReleaseArtifactSource(
+                path: aab.path,
+                name: 'Windows release (exe)',
+                arch: 'win_archive_arm64',
+                platform: ReleasePlatform.windows,
+                canSideload: true,
+              ),
+            ],
+            signing: manifest.signing,
+            dartCode: const {},
+          ).write();
+          when(() => argResults.rest).thenReturn([]);
+          when(
+            () => codePushClientWrapper.maybeGetRelease(
+              appId: any(named: 'appId'),
+              releaseVersion: any(named: 'releaseVersion'),
+            ),
+          ).thenAnswer(
+            (_) async => Release(
+              id: release.id,
+              appId: appId,
+              version: releaseVersion,
+              flutterRevision: flutterRevision,
+              displayName: releaseVersion,
+              platforms: const {
+                ReleasePlatform.windows: ReleasePlatformDetails(
+                  status: ReleaseStatus.active,
+                ),
+              },
+              createdAt: DateTime(2023),
+              updatedAt: DateTime(2023),
+            ),
+          );
+          when(
+            () => codePushClientWrapper.ensureReleaseIsNotActive(
+              release: any(named: 'release'),
+              platform: any(named: 'platform'),
+            ),
+          ).thenThrow(ProcessExit(ExitCode.software.code));
+        });
+
+        test('adds this architecture without making it a draft', () async {
+          when(
+            () => codePushClientWrapper.maybeGetReleaseArtifact(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              arch: any(named: 'arch'),
+              platform: any(named: 'platform'),
+            ),
+          ).thenAnswer((_) async => null);
+
+          expect(
+            await runWithOverrides(command.run),
+            equals(ExitCode.success.code),
+          );
+          verifyNever(
+            () => codePushClientWrapper.updateReleaseStatus(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              platform: any(named: 'platform'),
+              status: ReleaseStatus.draft,
+            ),
+          );
+        });
+
+        test('refuses an architecture the release already has', () async {
+          when(
+            () => codePushClientWrapper.maybeGetReleaseArtifact(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              arch: any(named: 'arch'),
+              platform: any(named: 'platform'),
+            ),
+          ).thenAnswer((_) async => FakeReleaseArtifact());
+
+          await expectLater(
+            runWithOverrides(command.run),
+            exitsWithCode(ExitCode.software),
+          );
+        });
+      });
+
+      test('uploads the symbols only while crash reporting is on', () async {
+        final index = File(
+          p.join(projectRoot.path, 'build', 'shorebird', 'aarch64.sbsymbols'),
+        )..createSync(recursive: true);
+        ReleaseManifest(
+          file: manifestFile,
+          appId: appId,
+          releaseType: ReleaseType.android,
+          releaseVersion: releaseVersion,
+          flutterRevision: flutterRevision,
+          shorebirdVersion: '1.0.0',
+          metadata: const {},
+          artifacts: manifest.artifacts,
+          signing: manifest.signing,
+          dartCode: const {},
+          symbols: [(arch: 'aarch64', path: index.path, sha256: 'hash')],
+        ).write();
+
+        await runWithOverrides(command.run);
+
+        verifyNever(
+          () => codePushClientWrapper.createReleaseSymbols(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            platform: any(named: 'platform'),
+            arch: any(named: 'arch'),
+            format: any(named: 'format'),
+            symbols: any(named: 'symbols'),
+          ),
+        );
+      });
+
+      test('emits the published release with --json', () async {
+        final (:exitCode, :json) = await captureJson(
+          () => runScoped(
+            () => runWithOverrides(command.run),
+            values: {isJsonModeRef.overrideWith(() => true)},
+          ),
+        );
+        expect(exitCode, equals(ExitCode.success.code));
+        expect(
+          json['data'],
+          equals({
+            'app_id': appId,
+            'platforms': ['android'],
+            'releases': [release.toJson()],
+          }),
+        );
+      });
+    });
+
     group('when dry-run is specified', () {
       setUp(() {
         when(() => argResults['dry-run']).thenReturn(true);
@@ -913,7 +2505,12 @@ void main() {
           () => releaser.getReleaseVersion(
             releaseArtifactRoot: any(named: 'releaseArtifactRoot'),
           ),
-          () => releaser.uploadReleaseArtifacts(release: release, appId: appId),
+          () => codePushClientWrapper.uploadReleaseArtifacts(
+            appId: appId,
+            releaseId: release.id,
+            sources: any(named: 'sources'),
+            signing: any(named: 'signing'),
+          ),
           () => logger.success('''
 
 ✅ Published Release ${release.version}!'''),
@@ -1033,6 +2630,7 @@ void main() {
             await runWithOverrides(command.run),
             equals(ExitCode.success.code),
           );
+          // Checked once, right after the build, as on main.
           verify(
             () => codePushClientWrapper.ensureReleaseIsNotActive(
               release: any(named: 'release'),
@@ -1526,15 +3124,24 @@ Did you mean --release-version=1.0.0+1?''',
     });
 
     group('printReleaseSummary', () {
-      Future<void> printSummary(ReleaseSigningMode mode) => runWithOverrides(
-        () => command.printReleaseSummary(
-          app: appMetadata,
-          releaseVersion: '1.0.0+1',
-          flutterVersion: 'deadbeef',
-          releasePlatform: ReleasePlatform.android,
-          signing: ArtifactSigningRequest(mode: mode),
-        ),
-      );
+      Future<void> printSummary(ReleaseSigningMode mode) async =>
+          runWithOverrides(
+            () => command.printReleaseSummary(
+              app: appMetadata,
+              manifest: ReleaseManifest(
+                file: File('release-android.json'),
+                appId: appId,
+                releaseType: ReleaseType.android,
+                releaseVersion: '1.0.0+1',
+                flutterRevision: 'deadbeef',
+                shorebirdVersion: '1.0.0',
+                metadata: const {},
+                artifacts: const [],
+                signing: ArtifactSigningRequest(mode: mode),
+                dartCode: const {},
+              ),
+            ),
+          );
 
       for (final (mode, description) in [
         (ReleaseSigningMode.managed, 'Shorebird-managed key'),
@@ -1821,7 +3428,7 @@ Did you mean --release-version=1.0.0+1?''',
       });
     });
 
-    group('finalizeRelease', () {
+    group('releaseMetadata', () {
       group('when a public key is provided', () {
         setUp(() {
           when(
@@ -1830,12 +3437,7 @@ Did you mean --release-version=1.0.0+1?''',
         });
 
         test('completes successfully', () async {
-          await runWithOverrides(
-            () => command.finalizeRelease(
-              release: release,
-              releaser: releaser,
-            ),
-          );
+          await runWithOverrides(() => command.releaseMetadata(releaser));
           verify(
             () => releaser.updatedReleaseMetadata(
               any(
@@ -1858,12 +3460,7 @@ Did you mean --release-version=1.0.0+1?''',
         });
 
         test('completes successfully', () async {
-          await runWithOverrides(
-            () => command.finalizeRelease(
-              release: release,
-              releaser: releaser,
-            ),
-          );
+          await runWithOverrides(() => command.releaseMetadata(releaser));
           verify(
             () => releaser.updatedReleaseMetadata(
               any(
