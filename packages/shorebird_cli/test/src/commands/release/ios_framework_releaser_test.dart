@@ -638,17 +638,9 @@ void main() {
     });
 
     group('releaseArtifactSources', () {
-      late Directory stagingDirectory;
-
-      setUp(() {
-        stagingDirectory = Directory.systemTemp.createTempSync();
-      });
-
       test('returns the xcframework, to be zipped', () async {
         final result = await runWithOverrides(
-          () => iosFrameworkReleaser.releaseArtifactSources(
-            extrasDirectory: stagingDirectory,
-          ),
+          () => iosFrameworkReleaser.releaseArtifactSources(),
         );
 
         expect(

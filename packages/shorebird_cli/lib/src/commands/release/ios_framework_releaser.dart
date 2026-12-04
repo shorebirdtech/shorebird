@@ -109,9 +109,7 @@ class IosFrameworkReleaser extends Releaser with AppleReleaserMixin {
       (argResults['release-version'] as String).trim();
 
   @override
-  Future<List<ReleaseArtifactSource>> releaseArtifactSources({
-    required Directory extrasDirectory,
-  }) async => [
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources() async => [
     ReleaseArtifactSource(
       path: p.join(releaseDirectory.absolute.path, 'App.xcframework'),
       packaging: ReleaseArtifactPackaging.zip,

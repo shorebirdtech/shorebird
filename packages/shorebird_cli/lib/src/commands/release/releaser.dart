@@ -235,16 +235,15 @@ abstract class Releaser {
     }
   }
 
-  /// Returns the artifacts of the release that was built: the files and
-  /// directories the build left, and any file Shorebird has to write for
-  /// them (e.g. each architecture's compiled Dart code, copied out of an
-  /// app bundle), written into [extrasDirectory].
+  /// Returns the artifacts of the release that was built, where the build
+  /// left them, and how each is packaged for upload. Nothing is copied or
+  /// written: a file Shorebird uploads that the build didn't write as is
+  /// (e.g. each architecture's compiled Dart code, inside an app bundle) is
+  /// taken from the build's output as it is uploaded.
   ///
   /// The supplement artifact is described separately, by
   /// [supplementArtifactSource].
-  Future<List<ReleaseArtifactSource>> releaseArtifactSources({
-    required Directory extrasDirectory,
-  });
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources();
 
   /// Uploads the release artifacts to the CodePush server: each of
   /// [releaseArtifactSources], packaged as it is uploaded (see
@@ -256,19 +255,12 @@ abstract class Releaser {
     required Release release,
     required String appId,
   }) async {
-    final extrasDirectory = Directory.systemTemp.createTempSync();
-    try {
-      await codePushClientWrapper.uploadReleaseArtifacts(
-        appId: appId,
-        releaseId: release.id,
-        sources: await releaseArtifactSources(
-          extrasDirectory: extrasDirectory,
-        ),
-        signing: signing,
-      );
-    } finally {
-      extrasDirectory.deleteTemporarySync();
-    }
+    await codePushClientWrapper.uploadReleaseArtifacts(
+      appId: appId,
+      releaseId: release.id,
+      sources: await releaseArtifactSources(),
+      signing: signing,
+    );
   }
 
   /// Creates a copy of [metadata] with releaser-specific fields updated.

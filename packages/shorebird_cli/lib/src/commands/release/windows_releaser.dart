@@ -91,9 +91,7 @@ class WindowsReleaser extends Releaser {
   }
 
   @override
-  Future<List<ReleaseArtifactSource>> releaseArtifactSources({
-    required Directory extrasDirectory,
-  }) async {
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources() async {
     final releaseDir = artifactManager.getWindowsReleaseDirectory();
 
     if (!releaseDir.existsSync()) {

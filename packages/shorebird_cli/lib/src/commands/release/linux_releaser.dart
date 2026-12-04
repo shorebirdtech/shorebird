@@ -72,9 +72,7 @@ Linux release created at ${artifactManager.linuxBundleDirectory.path}.
 ''';
 
   @override
-  Future<List<ReleaseArtifactSource>> releaseArtifactSources({
-    required Directory extrasDirectory,
-  }) async => [
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources() async => [
     ReleaseArtifactSource(
       path: artifactManager.linuxBundleDirectory.absolute.path,
       packaging: ReleaseArtifactPackaging.zip,

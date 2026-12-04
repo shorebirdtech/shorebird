@@ -178,9 +178,7 @@ The likely cause is Xcode 27's linker with a Flutter version that doesn't suppor
   );
 
   @override
-  Future<List<ReleaseArtifactSource>> releaseArtifactSources({
-    required Directory extrasDirectory,
-  }) async {
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources() async {
     final xcarchiveDirectory = artifactManager.getXcarchiveDirectory()!;
     final podfileLockHash = shorebirdEnv.iosPodfileLockHash;
     return [

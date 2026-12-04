@@ -14,7 +14,14 @@ enum ReleaseArtifactPackaging {
 
   /// A macOS .app, archived with `ditto` so its symbolic links and extended
   /// attributes survive.
-  ditto('ditto');
+  ditto('ditto'),
+
+  /// The file [ReleaseArtifactSource.entry] inside the zip archive at
+  /// [ReleaseArtifactSource.path] (e.g. an architecture's libapp.so in an
+  /// .aab), extracted when it is uploaded. So it is always taken from the
+  /// archive as it is then, re-signed or replaced included, and nothing is
+  /// copied out of the build before.
+  zipEntry('zip_entry');
 
   const ReleaseArtifactPackaging(this.jsonName);
 
@@ -36,6 +43,7 @@ class ReleaseArtifactSource extends Equatable {
     required this.canSideload,
     this.packaging = ReleaseArtifactPackaging.file,
     this.zipName,
+    this.entry,
     this.podfileLockHash,
   });
 
@@ -61,6 +69,10 @@ class ReleaseArtifactSource extends Equatable {
   /// extension, if not the directory's name.
   final String? zipName;
 
+  /// For [ReleaseArtifactPackaging.zipEntry], the name of the entry in the
+  /// archive at [path] that is uploaded (e.g. `base/lib/arm64-v8a/libapp.so`).
+  final String? entry;
+
   /// The hash of the Podfile.lock the release was built with, if any.
   final String? podfileLockHash;
 
@@ -73,6 +85,7 @@ class ReleaseArtifactSource extends Equatable {
     canSideload,
     packaging,
     zipName,
+    entry,
     podfileLockHash,
   ];
 }

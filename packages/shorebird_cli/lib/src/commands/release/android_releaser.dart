@@ -168,9 +168,7 @@ class AndroidReleaser extends Releaser {
   }
 
   @override
-  Future<List<ReleaseArtifactSource>> releaseArtifactSources({
-    required Directory extrasDirectory,
-  }) async {
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources() async {
     final aabFile = shorebirdAndroidArtifacts.findAab(
       project: projectRoot,
       flavor: flavor,
@@ -180,7 +178,6 @@ class AndroidReleaser extends Releaser {
       aabPath: aabFile.path,
       platform: releaseType.releasePlatform,
       architectures: architectures,
-      extrasDirectory: extrasDirectory,
       flavor: flavor,
     );
     _preparedArchitectures = {

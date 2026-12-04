@@ -737,12 +737,10 @@ void main() {
 
     group('releaseArtifactSources', () {
       late File aabFile;
-      late Directory stagingDirectory;
       late List<ReleaseArtifactSource> artifacts;
 
       setUp(() {
         aabFile = File(p.join(projectRoot.path, 'app.aab'))..createSync();
-        stagingDirectory = Directory.systemTemp.createTempSync();
         artifacts = [
           ReleaseArtifactSource(
             path: File('libapp.so').path,
@@ -766,7 +764,6 @@ void main() {
             aabPath: any(named: 'aabPath'),
             platform: any(named: 'platform'),
             architectures: any(named: 'architectures'),
-            extrasDirectory: any(named: 'extrasDirectory'),
             flavor: any(named: 'flavor'),
           ),
         ).thenAnswer((_) async => artifacts);
@@ -780,9 +777,7 @@ void main() {
 
       test('returns the android artifacts', () async {
         final result = await runWithOverrides(
-          () => androidReleaser.releaseArtifactSources(
-            extrasDirectory: stagingDirectory,
-          ),
+          () => androidReleaser.releaseArtifactSources(),
         );
 
         expect(result, equals(artifacts));
@@ -792,7 +787,6 @@ void main() {
             aabPath: aabFile.path,
             platform: ReleasePlatform.android,
             architectures: Arch.values,
-            extrasDirectory: stagingDirectory,
             flavor: androidReleaser.flavor,
           ),
         ).called(1);
@@ -812,9 +806,7 @@ void main() {
           );
 
           await runWithOverrides(
-            () => androidReleaser.releaseArtifactSources(
-              extrasDirectory: stagingDirectory,
-            ),
+            () => androidReleaser.releaseArtifactSources(),
           );
 
           expect(androidReleaser.builtArchitectures, equals({Arch.arm64}));

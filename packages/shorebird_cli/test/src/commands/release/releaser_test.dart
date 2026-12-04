@@ -85,15 +85,8 @@ class _TestReleaser extends Releaser {
   /// What [releaseArtifactSources] throws, if anything.
   Exception? prepareError;
 
-  /// The directory [releaseArtifactSources] was last called with.
-  Directory? extrasDirectory;
-
   @override
-  Future<List<ReleaseArtifactSource>> releaseArtifactSources({
-    required Directory extrasDirectory,
-  }) async {
-    this.extrasDirectory = extrasDirectory;
-    expect(extrasDirectory.existsSync(), isTrue);
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources() async {
     if (prepareError != null) throw prepareError!;
     return artifacts;
   }
@@ -1279,10 +1272,8 @@ void main() {
       const appId = 'test-app-id';
       late Release release;
       late List<ReleaseArtifactSource> sources;
-      Directory? extrasDirectoryAtUpload;
 
       setUp(() {
-        extrasDirectoryAtUpload = null;
         release = MockRelease();
         when(() => release.id).thenReturn(42);
         sources = [
@@ -1303,29 +1294,11 @@ void main() {
             sources: any(named: 'sources'),
             signing: any(named: 'signing'),
           ),
-        ).thenAnswer((_) async {
-          extrasDirectoryAtUpload = releaser.extrasDirectory;
-          expect(extrasDirectoryAtUpload!.existsSync(), isTrue);
-        });
+        ).thenAnswer((_) async {});
       });
 
-      test('uploads the release artifact sources to the release', () async {
-        await runWithOverrides(
-          () => releaser.uploadReleaseArtifacts(release: release, appId: appId),
-        );
-
-        verify(
-          () => codePushClientWrapper.uploadReleaseArtifacts(
-            appId: appId,
-            releaseId: 42,
-            sources: sources,
-          ),
-        ).called(1);
-        // The extras directory lasts until the upload is done.
-        expect(extrasDirectoryAtUpload, isNotNull);
-      });
-
-      test('records how the build is signed', () async {
+      test('uploads the release artifact sources to the release, with how '
+          'the build is signed', () async {
         const signing = ArtifactSigningRequest(
           mode: ReleaseSigningMode.managed,
           keyId: 7,
@@ -1346,16 +1319,7 @@ void main() {
         ).called(1);
       });
 
-      test('deletes the extras directory after uploading', () async {
-        await runWithOverrides(
-          () => releaser.uploadReleaseArtifacts(release: release, appId: appId),
-        );
-
-        expect(releaser.extrasDirectory, isNotNull);
-        expect(releaser.extrasDirectory!.existsSync(), isFalse);
-      });
-
-      test('deletes the extras directory when describing fails', () async {
+      test('uploads nothing when describing the artifacts fails', () async {
         releaser.prepareError = Exception('oops');
 
         await expectLater(
@@ -1366,34 +1330,14 @@ void main() {
           throwsA(isA<Exception>()),
         );
 
-        expect(releaser.extrasDirectory!.existsSync(), isFalse);
         verifyNever(
           () => codePushClientWrapper.uploadReleaseArtifacts(
             appId: any(named: 'appId'),
             releaseId: any(named: 'releaseId'),
             sources: any(named: 'sources'),
+            signing: any(named: 'signing'),
           ),
         );
-      });
-
-      test('deletes the extras directory when uploading fails', () async {
-        when(
-          () => codePushClientWrapper.uploadReleaseArtifacts(
-            appId: any(named: 'appId'),
-            releaseId: any(named: 'releaseId'),
-            sources: any(named: 'sources'),
-          ),
-        ).thenThrow(Exception('oops'));
-
-        await expectLater(
-          () => runWithOverrides(
-            () =>
-                releaser.uploadReleaseArtifacts(release: release, appId: appId),
-          ),
-          throwsA(isA<Exception>()),
-        );
-
-        expect(releaser.extrasDirectory!.existsSync(), isFalse);
       });
     });
 

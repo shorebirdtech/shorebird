@@ -1144,25 +1144,28 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
   }
 
   /// Returns the artifacts of an Android app bundle release: the libapp.so of
-  /// each of [architectures] the build produced, copied into
-  /// [extrasDirectory] (the .aab is unpacked into a temporary directory to
-  /// find them), and the .aab at [aabPath], where the build left it.
+  /// each of [architectures] the .aab at [aabPath] packages, extracted from
+  /// it as it is uploaded, and the .aab itself.
+  ///
+  /// When the .aab can't be read, or packages no libapp.so (a fake bundle in
+  /// a test, say), the stripped native libs the build left under
+  /// `build/app/intermediates` are uploaded instead, where they are.
   Future<List<ReleaseArtifactSource>> androidReleaseArtifactSources({
     required ReleasePlatform platform,
     required String projectRoot,
     required String aabPath,
     required Iterable<Arch> architectures,
-    required Directory extrasDirectory,
     String? flavor,
   }) async {
     final progress = logger.progress('Preparing artifacts');
+    final aab = File(aabPath).absolute;
 
     // When the built .aab never packaged libapp.so, surface that directly
     // instead of the generic "cannot find artifacts" or abiFilters messages,
     // which send users down the wrong trail
     // (https://github.com/shorebirdtech/shorebird/issues/3813).
     final missingLibappMessage =
-        await ArtifactManager.describeMissingLibappInAab(File(aabPath));
+        await ArtifactManager.describeMissingLibappInAab(aab);
     if (missingLibappMessage != null) {
       _handleErrorAndExit(
         Exception('No architecture artifacts found to upload.'),
@@ -1171,17 +1174,48 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
       );
     }
 
-    final archArtifacts =
-        await ArtifactManager.withAndroidArchsDirectoryFromAab(
-          projectRoot: Directory(projectRoot),
-          flavor: flavor,
-          aab: File(aabPath),
-          action: (archsDir) async {
-            if (archsDir == null) {
-              _handleErrorAndExit(
-                Exception('Cannot find patch build artifacts.'),
-                progress: progress,
-                message: '''
+    Set<String> entries;
+    try {
+      entries = aab.existsSync()
+          ? await ArtifactManager.zipFileEntryNames(aab)
+          : const {};
+    } on Exception catch (error) {
+      logger.detail(
+        'Failed to read ${aab.path} ($error); falling back to the stripped '
+        'native libs.',
+      );
+      entries = const {};
+    }
+    String aabEntry(Arch arch) => 'base/lib/${arch.androidBuildPath}/libapp.so';
+
+    final List<ReleaseArtifactSource> archArtifacts;
+    if (architectures.any((arch) => entries.contains(aabEntry(arch)))) {
+      archArtifacts = _androidArchArtifacts(
+        architectures: architectures,
+        progress: progress,
+        missingWhere: (arch) => '${aab.path}: ${aabEntry(arch)}',
+        source: (arch) => entries.contains(aabEntry(arch))
+            ? ReleaseArtifactSource(
+                path: aab.path,
+                packaging: ReleaseArtifactPackaging.zipEntry,
+                entry: aabEntry(arch),
+                name: arch.arch,
+                arch: arch.arch,
+                platform: platform,
+                canSideload: false,
+              )
+            : null,
+      );
+    } else {
+      final archsDir = ArtifactManager.androidArchsDirectory(
+        projectRoot: Directory(projectRoot),
+        flavor: flavor,
+      );
+      if (archsDir == null) {
+        _handleErrorAndExit(
+          Exception('Cannot find patch build artifacts.'),
+          progress: progress,
+          message: '''
 Cannot find release build artifacts.
 
 Please run `shorebird cache clean` and try again. If the issue persists, please
@@ -1191,26 +1225,31 @@ Looked in:
   - the libapp.so entries inside the built .aab
   - build/app/intermediates/stripped_native_libs/{variant}/strip{Variant}ReleaseDebugSymbols/out/lib
   - build/app/intermediates/stripped_native_libs/{variant}/out/lib''',
-              );
-            }
-
-            // archsDir may be a temporary directory deleted once this action
-            // returns, so copy each libapp.so out of it.
-            return _copyAndroidArchArtifacts(
-              platform: platform,
-              archsDir: archsDir.path,
-              architectures: architectures,
-              extrasDirectory: extrasDirectory,
-              progress: progress,
-            );
-          },
         );
+      }
+      String libapp(Arch arch) =>
+          p.join(archsDir.absolute.path, arch.androidBuildPath, 'libapp.so');
+      archArtifacts = _androidArchArtifacts(
+        architectures: architectures,
+        progress: progress,
+        missingWhere: libapp,
+        source: (arch) => File(libapp(arch)).existsSync()
+            ? ReleaseArtifactSource(
+                path: libapp(arch),
+                name: arch.arch,
+                arch: arch.arch,
+                platform: platform,
+                canSideload: false,
+              )
+            : null,
+      );
+    }
 
     progress.complete();
     return [
       ...archArtifacts,
       ReleaseArtifactSource(
-        path: File(aabPath).absolute.path,
+        path: aab.path,
         name: 'aab',
         arch: 'aab',
         platform: platform,
@@ -1220,26 +1259,45 @@ Looked in:
   }
 
   /// Returns the artifacts of an Android archive release: the libapp.so of
-  /// each of [architectures] in [extractedAarDir], copied into
-  /// [extrasDirectory], and the .aar at [aarPath].
+  /// each of [architectures] the .aar at [aarPath] packages, extracted from
+  /// it as it is uploaded, and the .aar itself.
   Future<List<ReleaseArtifactSource>> androidArchiveReleaseArtifactSources({
     required ReleasePlatform platform,
     required String aarPath,
-    required String extractedAarDir,
     required Iterable<Arch> architectures,
-    required Directory extrasDirectory,
   }) async {
     final progress = logger.progress('Preparing artifacts');
-    final artifacts = [
-      ...await _copyAndroidArchArtifacts(
-        platform: platform,
-        archsDir: p.join(extractedAarDir, 'jni'),
-        architectures: architectures,
-        extrasDirectory: extrasDirectory,
+    final aar = File(aarPath).absolute;
+    final Set<String> entries;
+    try {
+      entries = await ArtifactManager.zipFileEntryNames(aar);
+    } on Exception catch (error) {
+      _handleErrorAndExit(
+        error,
         progress: progress,
+        message: 'Could not read ${aar.path}: $error',
+      );
+    }
+    String aarEntry(Arch arch) => 'jni/${arch.androidBuildPath}/libapp.so';
+    final artifacts = [
+      ..._androidArchArtifacts(
+        architectures: architectures,
+        progress: progress,
+        missingWhere: (arch) => '${aar.path}: ${aarEntry(arch)}',
+        source: (arch) => entries.contains(aarEntry(arch))
+            ? ReleaseArtifactSource(
+                path: aar.path,
+                packaging: ReleaseArtifactPackaging.zipEntry,
+                entry: aarEntry(arch),
+                name: arch.arch,
+                arch: arch.arch,
+                platform: platform,
+                canSideload: false,
+              )
+            : null,
       ),
       ReleaseArtifactSource(
-        path: File(aarPath).absolute.path,
+        path: aar.path,
         name: 'aar',
         arch: 'aar',
         platform: platform,
@@ -1250,55 +1308,38 @@ Looked in:
     return artifacts;
   }
 
-  /// Copies the libapp.so under [archsDir] for each of [architectures] into
-  /// `<extrasDirectory>/<arch>/libapp.so`, and returns them.
+  /// The libapp.so artifact [source] gives for each of [architectures].
   ///
-  /// Architectures with no libapp.so are skipped, and the release fails only
-  /// if none were found. Shared by the app bundle and archive releases so
-  /// both handle ABI filtering the same way.
-  Future<List<ReleaseArtifactSource>> _copyAndroidArchArtifacts({
-    required ReleasePlatform platform,
-    required String archsDir,
+  /// Architectures with no libapp.so ([source] returns null) are skipped,
+  /// and the release fails only if none were found. Shared by the app bundle
+  /// and archive releases so both handle ABI filtering the same way.
+  /// [missingWhere] says where an architecture's libapp.so was looked for.
+  List<ReleaseArtifactSource> _androidArchArtifacts({
     required Iterable<Arch> architectures,
-    required Directory extrasDirectory,
+    required ReleaseArtifactSource? Function(Arch arch) source,
+    required String Function(Arch arch) missingWhere,
     required Progress progress,
-  }) async {
-    // Track which arch paths AGP didn't produce, so we can surface them at
-    // the end if zero archs were found. AGP omits an arch directory whenever
-    // the project filters it out via `ndk.abiFilters`, `splits.abi`, or
-    // `jniLibs.excludes`. Iterating only over present files lets a filtered
-    // release succeed instead of crashing on the first missing arch
+  }) {
+    // Track which archs AGP didn't produce, so we can surface them at the end
+    // if zero archs were found. AGP omits an arch whenever the project
+    // filters it out via `ndk.abiFilters`, `splits.abi`, or
+    // `jniLibs.excludes`. Skipping missing archs lets a filtered release
+    // succeed instead of crashing on the first missing arch
     // (https://github.com/shorebirdtech/shorebird/issues/3388).
     final missingArchs = <Arch>[];
     final artifacts = <ReleaseArtifactSource>[];
     for (final arch in architectures) {
-      final artifactPath = p.join(
-        archsDir,
-        arch.androidBuildPath,
-        'libapp.so',
-      );
-      final artifact = File(artifactPath);
-      if (!artifact.existsSync()) {
+      final artifact = source(arch);
+      if (artifact == null) {
         logger.detail(
-          'Skipping ${arch.arch}: no libapp.so at $artifactPath. '
+          'Skipping ${arch.arch}: no libapp.so at ${missingWhere(arch)}. '
           'This is expected if the project filters this ABI via '
           'ndk.abiFilters, splits.abi, or jniLibs.excludes.',
         );
         missingArchs.add(arch);
         continue;
       }
-      final copy = File(p.join(extrasDirectory.path, arch.arch, 'libapp.so'))
-        ..parent.createSync(recursive: true);
-      artifact.copySync(copy.path);
-      artifacts.add(
-        ReleaseArtifactSource(
-          path: copy.absolute.path,
-          name: arch.arch,
-          arch: arch.arch,
-          platform: platform,
-          canSideload: false,
-        ),
-      );
+      artifacts.add(artifact);
     }
 
     if (artifacts.isEmpty) {
@@ -1351,15 +1392,27 @@ to the architectures your project actually builds.''',
       }
       final stagingDirectory = Directory.systemTemp.createTempSync();
       try {
+        final File file;
+        try {
+          file = await _packageReleaseArtifact(
+            source,
+            stagingDirectory: stagingDirectory,
+          );
+        } on Exception catch (error) {
+          _handleErrorAndExit(
+            error,
+            progress: progress,
+            message:
+                'Could not prepare the ${source.name} artifact from '
+                '${source.path}: $error',
+          );
+        }
         await _uploadReleaseArtifact(
           signing: signing,
           appId: appId,
           releaseId: releaseId,
           source: source,
-          file: await _packageReleaseArtifact(
-            source,
-            stagingDirectory: stagingDirectory,
-          ),
+          file: file,
           progress: progress,
         );
       } finally {
@@ -1394,6 +1447,18 @@ to the architectures your project actually builds.''',
           p.join(stagingDirectory.path, '${p.basename(source.path)}.zip'),
         );
         await ditto.archive(source: source.path, destination: file.path);
+        return file;
+      case ReleaseArtifactPackaging.zipEntry:
+        final entry = source.entry;
+        if (entry == null) {
+          throw ArgumentError('${source.name} names no entry to extract');
+        }
+        final file = File(p.join(stagingDirectory.path, p.basename(entry)));
+        await ArtifactManager.extractZipEntry(
+          File(source.path),
+          entry: entry,
+          into: file,
+        );
         return file;
     }
   }

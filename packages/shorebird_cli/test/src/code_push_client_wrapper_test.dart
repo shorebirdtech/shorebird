@@ -2770,15 +2770,6 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
           'libapp.so',
         );
 
-        late Directory extrasDirectory;
-
-        String copiedLibappPath(Arch arch) =>
-            p.join(extrasDirectory.path, arch.arch, 'libapp.so');
-
-        setUp(() {
-          extrasDirectory = Directory.systemTemp.createTempSync();
-        });
-
         void setUpProjectRoot({String? flavor}) {
           File(p.join(projectRoot.path, aabPath)).createSync(recursive: true);
           for (final arch in Arch.values) {
@@ -2797,7 +2788,6 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
             projectRoot: projectRoot.path,
             aabPath: aab ?? p.join(projectRoot.path, aabPath),
             architectures: Arch.values,
-            extrasDirectory: extrasDirectory,
             flavor: flavor,
           ),
         );
@@ -2812,25 +2802,18 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
           ).called(1);
         });
 
-        test('returns the libapp.so of each arch, copied into the extras '
-            'directory, and '
-            'the aab', () async {
+        test('returns the libapp.so of each arch in the strip output, where '
+            'it is, and the aab, when the aab cannot be read', () async {
           setUpProjectRoot();
 
           final artifacts = await prepare();
 
-          for (final arch in Arch.values) {
-            expect(
-              File(copiedLibappPath(arch)).readAsStringSync(),
-              equals(arch.arch),
-            );
-          }
           expect(
             artifacts,
             equals([
               for (final arch in Arch.values)
                 ReleaseArtifactSource(
-                  path: copiedLibappPath(arch),
+                  path: libappPath(arch),
                   name: arch.arch,
                   arch: arch.arch,
                   platform: ReleasePlatform.android,
@@ -2926,12 +2909,12 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
         );
 
         test(
-          'extracts libapp.so from the aab when the strip output is empty',
+          'takes each libapp.so from the aab, as it is uploaded, even when '
+          'the strip output is empty',
           () async {
             // The strip output dirs exist but contain no libapp.so, as happens
             // when AGP's strip task emits nothing on Flutter 3.44+. The
-            // libraries still ship inside the aab, which is read first, so
-            // preparing succeeds regardless of the strip output.
+            // libraries still ship inside the aab, which is read first.
             for (final arch in Arch.values) {
               File(libappPath(arch)).parent.createSync(recursive: true);
             }
@@ -2947,18 +2930,30 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               () async => artifacts = await prepare(aab: aab.path),
             );
 
-            // The directory the aab was extracted into is deleted afterwards,
-            // and each per-arch artifact was copied out of it into the extras
-            // directory,
-            // not taken from the empty strip output.
+            // Nothing is extracted or copied until the upload.
             expect(systemTemp.listSync(), isEmpty);
-            final archArtifacts = artifacts.where((a) => a.arch != 'aab');
-            expect(archArtifacts, hasLength(3));
-            for (final artifact in archArtifacts) {
-              expect(artifact.path, startsWith(extrasDirectory.path));
-              expect(File(artifact.path).lengthSync(), isPositive);
-            }
-            expect(artifacts.last.path, equals(aab.absolute.path));
+            expect(
+              artifacts,
+              equals([
+                for (final arch in [Arch.arm32, Arch.arm64, Arch.x86_64])
+                  ReleaseArtifactSource(
+                    path: aab.absolute.path,
+                    packaging: ReleaseArtifactPackaging.zipEntry,
+                    entry: 'base/lib/${arch.androidBuildPath}/libapp.so',
+                    name: arch.arch,
+                    arch: arch.arch,
+                    platform: ReleasePlatform.android,
+                    canSideload: false,
+                  ),
+                ReleaseArtifactSource(
+                  path: aab.absolute.path,
+                  name: 'aab',
+                  arch: 'aab',
+                  platform: ReleasePlatform.android,
+                  canSideload: true,
+                ),
+              ]),
+            );
             verify(() => progress.complete()).called(1);
             verifyNever(() => progress.fail(any()));
           },
@@ -2997,56 +2992,34 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
       });
 
       group('androidArchiveReleaseArtifactSources', () {
-        const buildNumber = '1.0';
+        late File aar;
 
-        final aarDir = p.join(
-          'build',
-          'host',
-          'outputs',
-          'repo',
-          'com',
-          'example',
-          'my_flutter_module',
-          'flutter_release',
-          buildNumber,
-        );
-        final aarPath = p.join(aarDir, 'flutter_release-$buildNumber.aar');
-        final extractedAarPath = p.join(aarDir, 'flutter_release-$buildNumber');
-
-        String libappPath(Arch arch) => p.join(
-          projectRoot.path,
-          extractedAarPath,
-          'jni',
-          arch.androidBuildPath,
-          'libapp.so',
-        );
-
-        void setUpProjectRoot() {
-          for (final arch in Arch.values) {
-            File(libappPath(arch)).createSync(recursive: true);
+        void writeAar(Iterable<Arch> archs) {
+          final archive = Archive();
+          for (final arch in archs) {
+            archive.addFile(
+              ArchiveFile.string(
+                'jni/${arch.androidBuildPath}/libapp.so',
+                arch.arch,
+              ),
+            );
           }
-          File(p.join(projectRoot.path, aarPath)).createSync(recursive: true);
+          archive.addFile(ArchiveFile.string('AndroidManifest.xml', '<x/>'));
+          aar = File(p.join(projectRoot.path, 'flutter_release-1.0.aar'))
+            ..writeAsBytesSync(ZipEncoder().encode(archive));
         }
-
-        late Directory extrasDirectory;
-
-        setUp(() {
-          extrasDirectory = Directory.systemTemp.createTempSync();
-        });
 
         Future<List<ReleaseArtifactSource>> prepare() => runWithOverrides(
           () => codePushClientWrapper.androidArchiveReleaseArtifactSources(
             platform: ReleasePlatform.android,
-            aarPath: p.join(projectRoot.path, aarPath),
-            extractedAarDir: p.join(projectRoot.path, extractedAarPath),
+            aarPath: aar.path,
             architectures: Arch.values,
-            extrasDirectory: extrasDirectory,
           ),
         );
 
-        test('returns the libapp.so of each arch, copied into the extras '
-            'directory, and the aar', () async {
-          setUpProjectRoot();
+        test('returns the libapp.so of each arch, to be taken from the aar '
+            'as it is uploaded, and the aar', () async {
+          writeAar(Arch.values);
 
           final artifacts = await prepare();
 
@@ -3055,14 +3028,16 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
             equals([
               for (final arch in Arch.values)
                 ReleaseArtifactSource(
-                  path: p.join(extrasDirectory.path, arch.arch, 'libapp.so'),
+                  path: aar.absolute.path,
+                  packaging: ReleaseArtifactPackaging.zipEntry,
+                  entry: 'jni/${arch.androidBuildPath}/libapp.so',
                   name: arch.arch,
                   arch: arch.arch,
                   platform: ReleasePlatform.android,
                   canSideload: false,
                 ),
               ReleaseArtifactSource(
-                path: p.join(projectRoot.path, aarPath),
+                path: aar.absolute.path,
                 name: 'aar',
                 arch: 'aar',
                 platform: ReleasePlatform.android,
@@ -3076,9 +3051,8 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
         });
 
         test('skips archs with no libapp.so and returns the rest', () async {
-          setUpProjectRoot();
           const missingArch = Arch.x86_64;
-          File(libappPath(missingArch)).deleteSync();
+          writeAar(Arch.values.where((arch) => arch != missingArch));
 
           final artifacts = await prepare();
 
@@ -3095,7 +3069,7 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
         test(
           'exits with code 70 when every requested arch is missing',
           () async {
-            File(p.join(projectRoot.path, aarPath)).createSync(recursive: true);
+            writeAar(const []);
 
             await expectLater(prepare, exitsWithCode(ExitCode.software));
 
@@ -3104,8 +3078,6 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
                 any(
                   that: allOf(
                     contains('No architecture artifacts found to upload'),
-                    // ABI names, not paths: the directory searched may be
-                    // a temporary one deleted before the command exits.
                     contains('  - ${Arch.arm64.androidBuildPath}\n'),
                   ),
                 ),
@@ -3114,6 +3086,17 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
             verifyNever(() => progress.complete());
           },
         );
+
+        test('exits with code 70 when the aar cannot be read', () async {
+          aar = File(p.join(projectRoot.path, 'flutter_release-1.0.aar'))
+            ..writeAsStringSync('not a zip');
+
+          await expectLater(prepare, exitsWithCode(ExitCode.software));
+
+          verify(
+            () => progress.fail(any(that: startsWith('Could not read'))),
+          ).called(1);
+        });
       });
 
       group('uploadReleaseArtifacts', () {
@@ -3405,6 +3388,65 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               tempAtUpload['app']!.map(p.basename),
               equals(['Runner.app.zip']),
             );
+          });
+
+          test('extracts a zip entry, from the archive as it is now', () async {
+            final archive = Archive()
+              ..addFile(
+                ArchiveFile.string('base/lib/arm64-v8a/libapp.so', 'dart'),
+              );
+            final aab = File(p.join(projectRoot.path, 'app.aab'))
+              ..writeAsBytesSync(ZipEncoder().encode(archive));
+
+            await uploadSources([
+              ReleaseArtifactSource(
+                path: aab.path,
+                packaging: ReleaseArtifactPackaging.zipEntry,
+                entry: 'base/lib/arm64-v8a/libapp.so',
+                name: 'aarch64',
+                arch: 'aarch64',
+                platform: ReleasePlatform.android,
+                canSideload: false,
+              ),
+            ]);
+
+            expect(uploadedFiles['aarch64']!.readAsStringSync(), 'dart');
+            expect(
+              tempAtUpload['aarch64']!.map(p.basename),
+              equals(['libapp.so']),
+            );
+            expect(systemTemp.listSync(), isEmpty);
+          });
+
+          test('exits when an entry is not in the archive', () async {
+            final aab = File(p.join(projectRoot.path, 'app.aab'))
+              ..writeAsBytesSync(ZipEncoder().encode(Archive()));
+
+            await expectLater(
+              () => uploadSources([
+                ReleaseArtifactSource(
+                  path: aab.path,
+                  packaging: ReleaseArtifactPackaging.zipEntry,
+                  entry: 'base/lib/arm64-v8a/libapp.so',
+                  name: 'aarch64',
+                  arch: 'aarch64',
+                  platform: ReleasePlatform.android,
+                  canSideload: false,
+                ),
+              ]),
+              exitsWithCode(ExitCode.software),
+            );
+
+            verify(
+              () => progress.fail(
+                any(
+                  that: startsWith(
+                    'Could not prepare the aarch64 artifact from ${aab.path}',
+                  ),
+                ),
+              ),
+            ).called(1);
+            expect(systemTemp.listSync(), isEmpty);
           });
 
           test('deletes each package once it is uploaded, before packaging '

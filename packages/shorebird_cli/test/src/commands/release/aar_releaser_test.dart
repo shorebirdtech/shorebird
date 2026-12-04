@@ -22,7 +22,6 @@ import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_android_artifacts.dart';
-import 'package:shorebird_cli/src/shorebird_command.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
 import 'package:shorebird_cli/src/shorebird_process.dart';
@@ -764,11 +763,9 @@ void main() {
     });
 
     group('releaseArtifactSources', () {
-      late Directory stagingDirectory;
       late List<ReleaseArtifactSource> artifacts;
 
       setUp(() {
-        stagingDirectory = Directory.systemTemp.createTempSync();
         artifacts = [
           ReleaseArtifactSource(
             path: File('libapp.so').path,
@@ -786,19 +783,10 @@ void main() {
           ),
         ];
         when(
-          () => shorebirdAndroidArtifacts.extractAar(
-            packageName: any(named: 'packageName'),
-            buildNumber: any(named: 'buildNumber'),
-            unzipFn: any(named: 'unzipFn'),
-          ),
-        ).thenAnswer((_) async => Directory('path'));
-        when(
           () => codePushClientWrapper.androidArchiveReleaseArtifactSources(
             platform: any(named: 'platform'),
             aarPath: any(named: 'aarPath'),
-            extractedAarDir: any(named: 'extractedAarDir'),
             architectures: any(named: 'architectures'),
-            extrasDirectory: any(named: 'extrasDirectory'),
           ),
         ).thenAnswer((_) async => artifacts);
       });
@@ -812,9 +800,7 @@ void main() {
           );
 
           await runWithOverrides(
-            () => aarReleaser.releaseArtifactSources(
-              extrasDirectory: stagingDirectory,
-            ),
+            () => aarReleaser.releaseArtifactSources(),
           );
 
           expect(aarReleaser.builtArchitectures, equals({Arch.arm64}));
@@ -823,9 +809,7 @@ void main() {
 
       test('returns the android archive artifacts', () async {
         final result = await runWithOverrides(
-          () => aarReleaser.releaseArtifactSources(
-            extrasDirectory: stagingDirectory,
-          ),
+          () => aarReleaser.releaseArtifactSources(),
         );
 
         expect(result, equals(artifacts));
@@ -849,27 +833,23 @@ void main() {
                 ),
               ),
             ),
-            extractedAarDir: Directory('path').path,
             architectures: Arch.values,
-            extrasDirectory: stagingDirectory,
           ),
         ).called(1);
       });
 
-      test('extracts the aar checking each entry', () async {
+      test('does not extract the aar', () async {
         await runWithOverrides(
-          () => aarReleaser.releaseArtifactSources(
-            extrasDirectory: stagingDirectory,
-          ),
+          () => aarReleaser.releaseArtifactSources(),
         );
 
-        verify(
+        verifyNever(
           () => shorebirdAndroidArtifacts.extractAar(
             packageName: any(named: 'packageName'),
             buildNumber: any(named: 'buildNumber'),
-            unzipFn: extractVerifiedZip,
+            unzipFn: any(named: 'unzipFn'),
           ),
-        ).called(1);
+        );
       });
     });
 
