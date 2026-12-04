@@ -31,6 +31,7 @@ import 'package:shorebird_cli/src/shorebird_documentation.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
 import 'package:shorebird_cli/src/shorebird_validator.dart';
+import 'package:shorebird_cli/src/split_debug_info.dart';
 import 'package:shorebird_cli/src/third_party/flutter_tools/lib/flutter_tools.dart';
 import 'package:shorebird_cli/src/version.dart';
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
@@ -269,7 +270,7 @@ Flutter, it must equal the version of the app that embeds the module.''',
                 'release_type': manifest.releaseType.cliName,
                 'release_version': manifest.releaseVersion,
                 'path': manifest.file.path,
-                'files_to_sign': manifest.filesToSign,
+                'files_to_sign': manifest.relativeFilesToSign,
               },
           ],
       });
@@ -313,8 +314,9 @@ Flutter, it must equal the version of the app that embeds the module.''',
     if (rest.isNotEmpty &&
         !(rest.length == 1 && rest.single == manifest.releaseType.cliName)) {
       usageException(
-        '${manifest.file.path} is a ${manifest.releaseType.cliName} release, '
-        'and --bundle takes no other arguments (got ${rest.join(' ')}).',
+        '${manifest.file.path} is a release for '
+        '${manifest.releaseType.cliName}, and --bundle takes no other '
+        'arguments (got ${rest.join(' ')}).',
       );
     }
 
@@ -329,9 +331,9 @@ Flutter, it must equal the version of the app that embeds the module.''',
             '${app.enterpriseName ?? 'Your enterprise'} requires patch '
             'signing, but this release was built without it.',
         hint:
-            'Build it again without '
-            '--no-${CommonArguments.patchSigningArg.name}: '
-            '${manifest.rebuildCommand}',
+            'Build it again with `${manifest.rebuildCommand}` and the same '
+            'options you used, without '
+            '--no-${CommonArguments.patchSigningArg.name}.',
         exitCode: ExitCode.noPerm,
       );
     }
@@ -365,12 +367,12 @@ Flutter, it must equal the version of the app that embeds the module.''',
   /// publish it.
   void _reportBuiltNotPublished(ReleaseManifest manifest) {
     final path = p.relative(manifest.file.path);
-    final quotedPath = _shellQuote(path);
+    final quotedPath = shellQuote(path);
     final files = manifest.filesToSign.map(p.relative).toList();
     logger
       ..success('''
 
-✅ Built release ${manifest.releaseVersion} (${manifest.platform.displayName}). It is not on Shorebird yet.''')
+✅ Built release ${manifest.releaseVersion} (${manifest.platform.displayName}). It has not been published to Shorebird yet.''')
       ..info(
         'To sign it first, sign or replace '
         '${files.length == 1 ? 'this file' : 'these files'} and put '
@@ -380,8 +382,9 @@ Flutter, it must equal the version of the app that embeds the module.''',
       ..info('Then, in this project directory, publish it with:')
       ..info('  ${lightCyan.wrap('shorebird release --bundle $quotedPath')}')
       ..info(
-        '$path lists every file it publishes. Patches can be made once it '
-        'is published.',
+        '$path lists every file it publishes. Publish it before building '
+        'again: another build replaces the files it lists. Patches can be '
+        'made once it is published.',
       );
   }
 
@@ -478,15 +481,58 @@ Flutter, it must equal the version of the app that embeds the module.''',
       ),
     );
     final recorded = manifest.withBuildRunId(run.recordedId);
+    _warnAboutReplacedManifests(recorded);
     try {
       recorded.write();
-    } on FileSystemException catch (error) {
+    } on Exception catch (error) {
       throw CommandError(
         message: 'Could not write the release manifest: $error',
         exitCode: ExitCode.software,
       );
     }
     return recorded;
+  }
+
+  /// Warns when the build [manifest] describes replaced files that another
+  /// manifest under `build/shorebird/` lists (an earlier `--no-upload` of
+  /// another flavor or architecture, which shares the supplement, the symbol
+  /// indexes and often the build's own output): that manifest can no longer
+  /// be published.
+  void _warnAboutReplacedManifests(ReleaseManifest manifest) {
+    final directory = manifest.file.parent;
+    if (!directory.existsSync()) return;
+    final shared = {
+      for (final artifact in manifest.artifacts) artifact.path,
+      ?manifest.supplement?.path,
+      for (final symbols in manifest.symbols) symbols.path,
+    };
+    final replaced = <String>[];
+    for (final other in directory.listSync().whereType<File>().where(
+      (file) => p.extension(file.path) == '.json',
+    )) {
+      if (p.equals(other.path, manifest.file.path)) continue;
+      final ReleaseManifest earlier;
+      try {
+        earlier = ReleaseManifest.read(other);
+      } on ReleaseManifestException {
+        continue;
+      }
+      final listed = {
+        for (final artifact in earlier.artifacts) artifact.path,
+        ?earlier.supplement?.path,
+        for (final symbols in earlier.symbols) symbols.path,
+      };
+      if (listed.any(shared.contains)) replaced.add(p.relative(other.path));
+    }
+    if (replaced.isEmpty) return;
+    final one = replaced.length == 1;
+    logger.warn(
+      'This build replaced files that '
+      '${one ? 'an earlier build lists' : 'earlier builds list'}, so '
+      '${one ? 'it' : 'they'} can no longer be published:\n'
+      '${replaced.map((path) => '  $path').join('\n')}\n'
+      'Build and publish one release at a time.',
+    );
   }
 
   /// Returns a [Releaser] for the given [ReleaseType].
@@ -910,11 +956,14 @@ Flutter, it must equal the version of the app that embeds the module.''',
     final symbols = [
       for (final MapEntry(key: arch, value: index)
           in releaser.symbolIndexes.entries)
-        (
-          arch: arch.arch,
-          path: index.absolute.path,
-          sha256: upload ? null : await ReleaseManifest.sha256OfFile(index),
-        ),
+        if (upload)
+          (arch: arch.arch, path: index.absolute.path, sha256: null)
+        else
+          await _keepSymbolIndex(
+            arch,
+            index,
+            projectRoot: releaser.projectRoot,
+          ),
     ];
     final file = ReleaseManifest.fileFor(
       projectRoot: releaser.projectRoot,
@@ -985,6 +1034,34 @@ Flutter, it must equal the version of the app that embeds the module.''',
     );
   }
 
+  /// The symbol index [index] of [arch], for a release manifest: where the
+  /// build left it, if that is inside the project at [projectRoot] (a
+  /// manifest lists only paths inside its project), otherwise copied into
+  /// `build/shorebird/symbols/` (a `--split-debug-info` outside the project,
+  /// such as `../symbols` or a CI temp directory). An index is small.
+  Future<ReleaseManifestSymbols> _keepSymbolIndex(
+    Arch arch,
+    File index, {
+    required Directory projectRoot,
+  }) async {
+    var kept = index.absolute;
+    if (!p.isWithin(projectRoot.absolute.path, kept.path)) {
+      final copy = File(
+        p.join(
+          projectRoot.absolute.path,
+          defaultSplitDebugInfoPath,
+          p.basename(kept.path),
+        ),
+      )..parent.createSync(recursive: true);
+      kept = kept.copySync(copy.path);
+    }
+    return (
+      arch: arch.arch,
+      path: kept.path,
+      sha256: await ReleaseManifest.sha256OfFile(kept),
+    );
+  }
+
   /// Checks the build of [manifest], a release `shorebird release` just
   /// built and is about to publish, as [ReleaseBuildCheck.checkBuilt] does,
   /// and records what it found for the build history record.
@@ -1026,7 +1103,8 @@ Flutter, it must equal the version of the app that embeds the module.''',
 
   /// [path], quoted for the user's shell if it needs to be: in double quotes
   /// on Windows (where paths can't contain them), in single quotes elsewhere.
-  static String _shellQuote(String path) {
+  @visibleForTesting
+  static String shellQuote(String path) {
     final safe = platform.isWindows
         ? RegExp(r'^[A-Za-z0-9_./\\:~+=@%-]+$')
         : RegExp(r'^[A-Za-z0-9_./:~+=@%-]+$');
@@ -1062,10 +1140,15 @@ Flutter, it must equal the version of the app that embeds the module.''',
     // A release just built was checked against the server's right after its
     // build (ensureVersionIsReleasable); one from a manifest is checked now.
     if (releaser == null && existingRelease != null) {
-      if (!isActive || !await _addsToActiveRelease(existingRelease, manifest)) {
-        codePushClientWrapper.ensureReleaseIsNotActive(
-          release: existingRelease,
-          platform: platform,
+      if (isActive && !await _addsToActiveRelease(existingRelease, manifest)) {
+        throw CommandError(
+          message:
+              'Release ${manifest.releaseVersion} is already published for '
+              '${platform.displayName}.',
+          hint:
+              'Bump the version, then build again with '
+              '`${manifest.rebuildCommand}` and the same options you used.',
+          exitCode: ExitCode.software,
         );
       }
       // All artifacts of a release must be built with the same Flutter.
@@ -1084,9 +1167,10 @@ Flutter, it must equal the version of the app that embeds the module.''',
               '$existingFlutter, not $manifestFlutter. All platforms of a '
               'release must use the same Flutter.',
           hint:
-              'Re-run with '
-              '--flutter-version=${existingRelease.flutterRevision}, or bump '
-              'the release version to use another Flutter.',
+              'Build it again with `${manifest.rebuildCommand} '
+              '--flutter-version=${existingRelease.flutterRevision}` and the '
+              'same options you used, or bump the version and build again to '
+              'use another Flutter.',
           exitCode: ExitCode.software,
         );
       }

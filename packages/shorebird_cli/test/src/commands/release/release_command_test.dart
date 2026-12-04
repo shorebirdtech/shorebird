@@ -1362,9 +1362,11 @@ void main() {
 
         final manifestPath = p.relative(manifestFile.path);
         verifyInOrder([
-          () => logger.success('''
+          () => logger.success(
+            '''
 
-✅ Built release $releaseVersion (Android). It is not on Shorebird yet.'''),
+✅ Built release $releaseVersion (Android). It has not been published to Shorebird yet.''',
+          ),
           () => logger.info(
             'To sign it first, sign or replace this file and put it back at '
             'the same path:',
@@ -1376,8 +1378,9 @@ void main() {
             '  ${lightCyan.wrap('shorebird release --bundle $manifestPath')}',
           ),
           () => logger.info(
-            '$manifestPath lists every file it publishes. Patches can be made '
-            'once it is published.',
+            '$manifestPath lists every file it publishes. Publish it before '
+            'building again: another build replaces the files it lists. '
+            'Patches can be made once it is published.',
           ),
         ]);
         // Printed once it is published.
@@ -1453,6 +1456,41 @@ void main() {
             ),
           ).called(1);
         });
+
+        // The tests run on a posix host, where paths have `/` separators,
+        // so a Windows path with `\` is quoted directly.
+        group('a Windows path', () {
+          String quoteOnWindows(String path) => runScoped(
+            () => ReleaseCommand.shellQuote(path),
+            values: {
+              platformRef.overrideWith(
+                () => TestNativePlatform(
+                  operatingSystem: NativePlatform.windows,
+                  operatingSystemVersion: 'test',
+                  environment: {},
+                ),
+              ),
+            },
+          );
+
+          test('is left alone when it needs no quotes', () {
+            expect(
+              quoteOnWindows(r'build\shorebird\release-android.json'),
+              equals(r'build\shorebird\release-android.json'),
+            );
+            expect(
+              quoteOnWindows(r'C:\app\build\shorebird\release-android.json'),
+              equals(r'C:\app\build\shorebird\release-android.json'),
+            );
+          });
+
+          test('is quoted when it has a space', () {
+            expect(
+              quoteOnWindows(r'My App\build\shorebird\release-android.json'),
+              equals(r'"My App\build\shorebird\release-android.json"'),
+            );
+          });
+        });
       });
 
       test('lists the symbol indexes where the build left them, with their '
@@ -1482,6 +1520,109 @@ void main() {
         );
         expect(index.existsSync(), isTrue);
         verify(releaser.deleteTempSplitDebugInfoDirectory).called(1);
+      });
+
+      test(
+        'copies a symbol index from a --split-debug-info outside the '
+        'project into build/shorebird/symbols, so it can be published',
+        () async {
+          final outside = Directory.systemTemp.createTempSync();
+          final index = File(
+            p.join(outside.path, 'app.android-arm64.sbsymbols'),
+          )..writeAsStringSync('index');
+          when(() => releaser.symbolIndexes).thenReturn({Arch.arm64: index});
+
+          await runWithOverrides(command.run);
+
+          final manifest = ReleaseManifest.read(
+            manifestAt('release-android.json'),
+          );
+          final kept = File(
+            p.join(
+              projectRoot.path,
+              'build',
+              'shorebird',
+              'symbols',
+              'app.android-arm64.sbsymbols',
+            ),
+          );
+          expect(manifest.symbols.single.path, equals(kept.path));
+          expect(kept.readAsStringSync(), equals('index'));
+          expect(
+            manifest.symbols.single.sha256,
+            equals(await ReleaseManifest.sha256OfFile(kept)),
+          );
+        },
+      );
+
+      group('when an earlier build left a manifest', () {
+        late File earlier;
+
+        setUp(() {
+          earlier = manifestAt('release-android.dev.json');
+          ReleaseManifest(
+            file: earlier,
+            appId: appId,
+            flavor: 'dev',
+            releaseType: ReleaseType.android,
+            releaseVersion: releaseVersion,
+            flutterRevision: flutterRevision,
+            shorebirdVersion: '1.0.0',
+            metadata: const {},
+            artifacts: [
+              ReleaseArtifactSource(
+                path: aab.path,
+                name: 'aab',
+                arch: 'aab',
+                platform: ReleasePlatform.android,
+                canSideload: true,
+              ),
+            ],
+            signing: const ArtifactSigningRequest(
+              mode: ReleaseSigningMode.unsigned,
+            ),
+            dartCode: const {},
+          ).write();
+          // Not a manifest: ignored.
+          manifestAt('notes.json').writeAsStringSync('{}');
+        });
+
+        test('warns that it can no longer be published when this build '
+            'replaced files it lists', () async {
+          await runWithOverrides(command.run);
+
+          verify(
+            () => logger.warn(
+              'This build replaced files that an earlier build lists, so it '
+              'can no longer be published:\n'
+              '  ${p.relative(earlier.path)}\n'
+              'Build and publish one release at a time.',
+            ),
+          ).called(1);
+        });
+
+        test('says nothing when they share no file', () async {
+          final other = File(p.join(projectRoot.path, 'other.aab'))
+            ..createSync();
+          when(() => releaser.releaseArtifactSources()).thenAnswer(
+            (_) async => [
+              ReleaseArtifactSource(
+                path: other.path,
+                name: 'aab',
+                arch: 'aab',
+                platform: ReleasePlatform.android,
+                canSideload: true,
+              ),
+            ],
+          );
+
+          await runWithOverrides(command.run);
+
+          verifyNever(
+            () =>
+                logger.warn(any(that: contains('can no longer be published'))),
+          );
+        });
       });
 
       test('copies nothing out of the build', () async {
@@ -1570,7 +1711,7 @@ void main() {
                 'release_type': 'android',
                 'release_version': releaseVersion,
                 'path': manifestAt('release-android.json').path,
-                'files_to_sign': [aab.path],
+                'files_to_sign': ['build/app/app-release.aab'],
               },
             ],
           }),
@@ -1794,7 +1935,7 @@ void main() {
             isA<UsageException>().having(
               (e) => e.message,
               'message',
-              contains('is a android release'),
+              contains('is a release for android'),
             ),
           ),
         );
@@ -1894,8 +2035,9 @@ void main() {
                   'Acme Corp requires patch signing, but this release was '
                   'built without it.',
               hint:
-                  'Build it again without --no-patch-signing: shorebird '
-                  'release android --no-upload',
+                  'Build it again with `shorebird release android '
+                  '--no-upload` and the same options you used, without '
+                  '--no-patch-signing.',
               exitCode: ExitCode.noPerm,
             ),
           );
@@ -1928,7 +2070,46 @@ void main() {
                 'Release $releaseVersion was built with Flutter 3.12.1 '
                 '(other), not $flutterVersionString ($flutterRevision). All '
                 'platforms of a release must use the same Flutter.',
-            hint: startsWith('Re-run with --flutter-version=other,'),
+            hint:
+                'Build it again with `shorebird release android --no-upload '
+                '--flutter-version=other` and the same options you used, or '
+                'bump the version and build again to use another Flutter.',
+            exitCode: ExitCode.software,
+          ),
+        );
+      });
+
+      test('says to bump the version and build again when the release is '
+          'already published', () async {
+        when(
+          () => codePushClientWrapper.maybeGetRelease(
+            appId: any(named: 'appId'),
+            releaseVersion: any(named: 'releaseVersion'),
+          ),
+        ).thenAnswer(
+          (_) async => Release(
+            id: 0,
+            appId: appId,
+            version: releaseVersion,
+            flutterRevision: flutterRevision,
+            displayName: releaseVersion,
+            platforms: const {
+              ReleasePlatform.android: ReleasePlatformDetails(
+                status: ReleaseStatus.active,
+              ),
+            },
+            createdAt: DateTime(2023),
+            updatedAt: DateTime(2023),
+          ),
+        );
+        await expectLater(
+          runWithOverrides(command.run),
+          exitsWithError(
+            message:
+                'Release $releaseVersion is already published for Android.',
+            hint:
+                'Bump the version, then build again with `shorebird release '
+                'android --no-upload` and the same options you used.',
             exitCode: ExitCode.software,
           ),
         );

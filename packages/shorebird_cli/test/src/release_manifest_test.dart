@@ -199,13 +199,17 @@ void main() {
       );
     });
 
-    test('says how to build it again', () {
+    test('says which command builds it again, without options', () {
       expect(
         manifest().rebuildCommand,
-        equals(
-          'shorebird release android --no-upload --flavor=internal '
-          '--target=lib/main_dev.dart',
-        ),
+        equals('shorebird release android --no-upload'),
+      );
+    });
+
+    test('names the files to sign relative to the project', () {
+      expect(
+        manifest().relativeFilesToSign,
+        equals(['build/app/outputs/app-release.aab']),
       );
     });
 

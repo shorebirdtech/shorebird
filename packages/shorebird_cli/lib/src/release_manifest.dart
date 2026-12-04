@@ -218,12 +218,17 @@ class ReleaseManifest {
     return paths;
   }
 
-  /// The command that builds this release again, as it was built.
-  String get rebuildCommand => [
-    'shorebird release ${releaseType.cliName} --no-upload',
-    if (flavor case final flavor?) '--flavor=$flavor',
-    if (target case final target?) '--target=$target',
-  ].join(' ');
+  /// [filesToSign], as the manifest lists them: relative to the project,
+  /// `/`-separated.
+  List<String> get relativeFilesToSign => [
+    for (final path in filesToSign) _relative(path),
+  ];
+
+  /// The command that builds a release of this platform without publishing
+  /// it. Which options the release was built with isn't recorded, so
+  /// messages that suggest it say to add the same options.
+  String get rebuildCommand =>
+      'shorebird release ${releaseType.cliName} --no-upload';
 
   static const _mayChange =
       'Part of the build: may be re-signed or replaced at this path before '
@@ -257,7 +262,7 @@ class ReleaseManifest {
       'to_publish':
           'In the project directory, run: shorebird release --bundle '
           '$manifestPath',
-      'files_to_sign': [for (final path in filesToSign) _relative(path)],
+      'files_to_sign': relativeFilesToSign,
       're_signing':
           'You may re-sign or replace the files_to_sign before publishing: put '
           'each back at the same path. Every other file listed must not '

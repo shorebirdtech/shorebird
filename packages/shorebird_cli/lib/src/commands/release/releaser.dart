@@ -71,7 +71,9 @@ abstract class Releaser {
   /// What sets this run's release manifest apart from another of the same
   /// platform, added to its file name (see [ReleaseManifest.fileFor]). Null
   /// on platforms that build every architecture in one run; Windows names
-  /// the architecture, so an x64 and an arm64 build each keep their own.
+  /// the architecture, so the manifest says which it is. Builds still share
+  /// files (the supplement, symbol indexes), so only the latest
+  /// `--no-upload` build can be published.
   String? get manifestNameSuffix => null;
 
   /// The root directory of the current project.

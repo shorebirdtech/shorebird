@@ -357,6 +357,31 @@ void main() {
         );
       });
 
+      test(
+        'reports an Error from a reader as unreadable, naming the file',
+        () async {
+          // A version.json that is not an object makes the reader throw a
+          // TypeError.
+          writeFile('bundle/lib/libapp.so', utf8.encode('dart code'));
+          writeFile(
+            'bundle/data/flutter_assets/version.json',
+            utf8.encode('[]'),
+          );
+          await expectLater(
+            probe(ReleaseType.linux, p.join(projectRoot.path, 'bundle')),
+            throwsA(
+              isA<ReleaseBuildCheckException>()
+                  .having(
+                    (e) => e.kind,
+                    'kind',
+                    ReleaseBuildCheckKind.unreadable,
+                  )
+                  .having((e) => e.problem, 'problem', contains('bundle')),
+            ),
+          );
+        },
+      );
+
       test('refuses a file that is not a zip', () async {
         final aab = writeFile('app.aab', utf8.encode('not a zip'));
         await expectLater(
@@ -658,7 +683,10 @@ void main() {
           checkBuilt(releaseVersion: '2.0.0+1'),
           refusedWith(
             ReleaseBuildCheckKind.version,
-            contains('is version 1.0.0+1, but the release is 2.0.0+1'),
+            contains(
+              'is version 1.0.0+1 (from its AndroidManifest.xml), but the '
+              'release is 2.0.0+1',
+            ),
           ),
         );
       });
@@ -733,7 +761,9 @@ void main() {
           'Put the build `shorebird release --no-upload` made back at '
           '${p.relative(path)} (re-signed is fine)',
         ),
-        contains('build again with `$rebuild`'),
+        contains(
+          'build it again with `$rebuild` and the same options you used',
+        ),
       );
 
       test('passes the build the manifest recorded', () async {
@@ -784,7 +814,10 @@ void main() {
           refusedWith(
             ReleaseBuildCheckKind.files,
             allOf(contains('is missing'), contains('Shorebird wrote it')),
-            hint: equals('Build the release again with `$rebuild`.'),
+            hint: equals(
+              'Build the release again with `$rebuild` and the same options '
+              'you used.',
+            ),
           ),
         );
       });
@@ -823,7 +856,10 @@ void main() {
               contains('changed since'),
               contains('must not change'),
             ),
-            hint: equals('Build the release again with `$rebuild`.'),
+            hint: equals(
+              'Build the release again with `$rebuild` and the same options '
+              'you used.',
+            ),
           ),
         );
       });
@@ -865,7 +901,7 @@ void main() {
             contains('was built without Shorebird'),
             hint: allOf(
               contains('not one from `flutter build` or Xcode'),
-              contains('build again with `$rebuild`'),
+              contains('build it again with `$rebuild`'),
             ),
           ),
         );
@@ -888,7 +924,10 @@ void main() {
           releaseBuildCheck.check(androidManifest(releaseVersion: '2.0.0+1')),
           refusedWith(
             ReleaseBuildCheckKind.version,
-            contains('is version 1.0.0+1, but the release is 2.0.0+1'),
+            contains(
+              'is version 1.0.0+1 (from its AndroidManifest.xml), but the '
+              'release is 2.0.0+1',
+            ),
             hint: putBack(aab.path),
           ),
         );

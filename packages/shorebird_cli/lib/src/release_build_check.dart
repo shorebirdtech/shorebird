@@ -82,6 +82,7 @@ class ReleaseBuildProbe {
     this.hasShorebirdEngine,
     this.shorebirdYaml,
     this.version,
+    this.versionSource,
   });
 
   /// Whether every Flutter engine in the build holds the Shorebird updater.
@@ -92,6 +93,9 @@ class ReleaseBuildProbe {
 
   /// The release version the build reports (`<name>+<number>`).
   final String? version;
+
+  /// Where in the build [version] comes from (e.g. `its Info.plist`).
+  final String? versionSource;
 
   /// A SHA-256 of each part of the build's compiled Dart code, by where it
   /// is in the build. See [ReleaseManifest.dartCode].
@@ -132,7 +136,15 @@ class ReleaseBuildCheck {
 
   /// [path] as it is shown: relative to the working directory, the project
   /// directory a release is published from.
-  static String _display(String path) => p.relative(path);
+  /// Absolute when there is no relative path to it (another drive, on
+  /// Windows).
+  static String _display(String path) {
+    try {
+      return p.relative(path);
+    } on p.PathException {
+      return path;
+    }
+  }
 
   /// Reads what [path], the main artifact of a [releaseType] build, holds:
   /// with [dartCode], the hashes of its compiled Dart code too.
@@ -168,7 +180,9 @@ class ReleaseBuildCheck {
           () => _probeWindowsRelease(path, hashDartCode: dartCode),
         ),
       };
-    } on Exception catch (error) {
+    } on Object catch (error) {
+      // An Error too (a TypeError or RangeError from a malformed file): the
+      // readers are new, and a build they can't read is reported as that.
       throw ReleaseBuildCheckException(
         ReleaseBuildCheckKind.unreadable,
         'Could not read ${_display(path)} ($error).',
@@ -208,13 +222,15 @@ class ReleaseBuildCheck {
   /// do about it.
   Future<void> check(ReleaseManifest manifest) async {
     final manifestPath = _display(manifest.file.path);
-    final rebuild = 'build again with `${manifest.rebuildCommand}`';
+    final rebuild =
+        'build it again with `${manifest.rebuildCommand}` and the same '
+        'options you used';
     String putBack(String path) =>
         'Put the build `shorebird release --no-upload` made back at '
         '${_display(path)} (re-signed is fine), or $rebuild.';
     final rebuildHint =
-        'Build the release again with '
-        '`${manifest.rebuildCommand}`.';
+        'Build the release again with `${manifest.rebuildCommand}` and the '
+        'same options you used.';
 
     // 1. Every file is there; the ones Shorebird wrote are unchanged.
     for (final artifact in manifest.artifacts) {
@@ -363,7 +379,8 @@ class ReleaseBuildCheck {
       if (version != releaseVersion) {
         throw ReleaseBuildCheckException(
           ReleaseBuildCheckKind.version,
-          '$name is version $version, but the release is $releaseVersion.',
+          '$name is version $version (from ${probed.versionSource}), but '
+          'the release is $releaseVersion.',
         );
       }
     }
@@ -420,6 +437,7 @@ class ReleaseBuildCheck {
         hasShorebirdEngine: engines.isNotEmpty && engines.every((e) => e),
         shorebirdYaml: shorebirdYaml,
         version: AndroidManifestVersion.releaseVersion(manifest),
+        versionSource: 'its AndroidManifest.xml',
       );
     } finally {
       input.closeSync();
@@ -487,6 +505,7 @@ class ReleaseBuildCheck {
         p.join(appFramework, 'flutter_assets', 'shorebird.yaml'),
       ),
       version: Plist(file: File(p.join(path, 'Info.plist'))).versionNumber,
+      versionSource: 'its Info.plist',
     );
   }
 
@@ -559,6 +578,7 @@ class ReleaseBuildCheck {
       version: Plist(
         file: File(p.join(path, 'Contents', 'Info.plist')),
       ).versionNumber,
+      versionSource: 'its Info.plist',
     );
   }
 
@@ -586,6 +606,7 @@ class ReleaseBuildCheck {
         p.join(path, 'data', 'flutter_assets', 'shorebird.yaml'),
       ),
       version: version,
+      versionSource: 'its data/flutter_assets/version.json',
     );
   }
 
