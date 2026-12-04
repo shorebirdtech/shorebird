@@ -282,10 +282,13 @@ Flutter, it must equal the version of the app that embeds the module.''',
   /// manifest at [manifestPath] describes.
   Future<int> _publishBundle(String manifestPath) async {
     // The build is fixed in the manifest, so any option that would change
-    // it is refused rather than silently ignored.
+    // it is refused rather than silently ignored. --no-confirm (a no-op) is
+    // allowed: CI scripts pass it to every release.
+    const publishOptions = {'bundle', 'no-confirm'};
     final buildOptions = [
       for (final option in argParser.options.keys)
-        if (option != 'bundle' && results.wasParsed(option)) '--$option',
+        if (!publishOptions.contains(option) && results.wasParsed(option))
+          '--$option',
     ];
     if (buildOptions.isNotEmpty) {
       usageException(

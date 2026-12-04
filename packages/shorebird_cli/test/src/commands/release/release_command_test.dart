@@ -1957,6 +1957,14 @@ void main() {
         verifyNever(() => releaseBuildCheck.check(any()));
       });
 
+      test('accepts --no-confirm', () async {
+        when(() => argResults.wasParsed('no-confirm')).thenReturn(true);
+        expect(
+          await runWithOverrides(command.run),
+          equals(ExitCode.success.code),
+        );
+      });
+
       test('exits when the manifest cannot be read', () async {
         manifestFile.writeAsStringSync('not json');
         expect(
