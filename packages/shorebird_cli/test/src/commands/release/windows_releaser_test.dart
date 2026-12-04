@@ -18,6 +18,7 @@ import 'package:shorebird_cli/src/doctor.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
@@ -522,81 +523,53 @@ void main() {
       });
     });
 
-    group('uploadReleaseArtifacts', () {
-      const appId = 'my-app';
-      const releaseId = 123;
-      late Release release;
-
-      setUp(() {
-        release = MockRelease();
-        when(() => release.id).thenReturn(releaseId);
-      });
-
+    group('releaseArtifactSources', () {
       group('when release directory does not exist', () {
         setUp(() {
           releaseDirectory.deleteSync();
         });
 
-        test(
-          'exits with an error saying no release directory was found',
-          () async {
-            await expectLater(
-              () => runWithOverrides(
-                () => releaser.uploadReleaseArtifacts(
-                  release: release,
-                  appId: appId,
-                ),
-              ),
-              exitsWithError(
-                message: startsWith('No release directory found at'),
-                hint: 'Re-run with --verbose to see the build output.',
-                exitCode: ExitCode.software,
-              ),
-            );
-          },
-        );
+        test('fails progress, exits', () async {
+          await expectLater(
+            () => runWithOverrides(
+              () => releaser.releaseArtifactSources(),
+            ),
+            exitsWithError(
+              message: startsWith('No release directory found at'),
+              hint: 'Re-run with --verbose to see the build output.',
+              exitCode: ExitCode.software,
+            ),
+          );
+        });
       });
 
       group('when release directory exists', () {
-        setUp(() {
-          when(
-            () => codePushClientWrapper.createWindowsReleaseArtifacts(
-              appId: any(named: 'appId'),
-              releaseId: any(named: 'releaseId'),
-              releaseDirectory: any(named: 'releaseDirectory'),
-              arch: any(named: 'arch'),
-            ),
-          ).thenAnswer((_) async {});
-        });
-
-        test('zips and uploads release directory', () async {
-          await runWithOverrides(
-            () =>
-                releaser.uploadReleaseArtifacts(release: release, appId: appId),
+        test('returns the release directory, to be zipped', () async {
+          final result = await runWithOverrides(
+            () => releaser.releaseArtifactSources(),
           );
-          verify(
-            () => codePushClientWrapper.createWindowsReleaseArtifacts(
-              appId: appId,
-              releaseId: releaseId,
-              releaseDirectory: any(named: 'releaseDirectory'),
-            ),
-          ).called(1);
+
+          expect(
+            result,
+            equals([
+              ReleaseArtifactSource(
+                path: releaseDirectory.absolute.path,
+                packaging: ReleaseArtifactPackaging.zip,
+                name: 'Windows release (exe)',
+                arch: 'win_archive',
+                platform: ReleasePlatform.windows,
+                canSideload: true,
+              ),
+            ]),
+          );
         });
 
-        test('uploads under the arm64 name on an arm64 machine', () async {
+        test('uses the arm64 name on an arm64 machine', () async {
           when(() => abi.hostArchitecture).thenReturn('arm64');
-          await runWithOverrides(
-            () =>
-                releaser.uploadReleaseArtifacts(release: release, appId: appId),
+          final result = await runWithOverrides(
+            () => releaser.releaseArtifactSources(),
           );
-          verify(
-            () => codePushClientWrapper.createWindowsReleaseArtifacts(
-              appId: appId,
-              releaseId: releaseId,
-              releaseDirectory: any(named: 'releaseDirectory'),
-              arch: 'win_archive_arm64',
-            ),
-          ).called(1);
+          expect(result.single.arch, equals('win_archive_arm64'));
         });
       });
     });

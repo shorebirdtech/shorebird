@@ -451,6 +451,70 @@ class ArtifactManager {
     });
   }
 
+  /// The names of the file entries in the zip archive [zip] (such as an
+  /// .aab or an .aar). The entries [verify] accepts are decompressed and
+  /// their checksums checked; no other entry is decompressed.
+  ///
+  /// Throws if [zip] can't be read as a zip archive, or an entry [verify]
+  /// accepts is damaged.
+  static Future<Set<String>> zipFileEntryNames(
+    File zip, {
+    bool Function(String name)? verify,
+  }) {
+    final zipPath = zip.path;
+    return Isolate.run(() {
+      final inputStream = InputFileStream(zipPath);
+      try {
+        // Verify the structure so a damaged archive throws instead of listing
+        // only the entries before the damage.
+        final archive = ZipDecoder().decodeStream(inputStream, verify: true);
+        final names = <String>{};
+        for (final file in archive.files) {
+          if (!file.isFile) continue;
+          if (verify != null && verify(file.name)) {
+            // Decompressing an entry checks its checksum.
+            file.writeContent(OutputMemoryStream());
+          }
+          names.add(file.name);
+        }
+        return names;
+      } finally {
+        inputStream.closeSync();
+      }
+    });
+  }
+
+  /// Writes the file entry [entry] of the zip archive [zip] to [into],
+  /// checking its checksum.
+  ///
+  /// Throws a [FormatException] if [zip] has no such entry, and an exception
+  /// if it can't be read.
+  static Future<void> extractZipEntry(
+    File zip, {
+    required String entry,
+    required File into,
+  }) {
+    final zipPath = zip.path;
+    final outPath = into.path;
+    return Isolate.run(() {
+      final inputStream = InputFileStream(zipPath);
+      try {
+        final archive = ZipDecoder().decodeStream(inputStream, verify: true);
+        final file = archive.files.firstWhereOrNull(
+          (file) => file.isFile && file.name == entry,
+        );
+        if (file == null) {
+          throw FormatException('$zipPath has no $entry');
+        }
+        File(outPath)
+          ..createSync(recursive: true)
+          ..writeAsBytesSync(file.content as List<int>);
+      } finally {
+        inputStream.closeSync();
+      }
+    });
+  }
+
   /// When [aab] is readable but packages no `libapp.so` for any architecture,
   /// returns a diagnostic message explaining that the Android build dropped
   /// the Dart library before bundling. Returns null when [aab] does contain a

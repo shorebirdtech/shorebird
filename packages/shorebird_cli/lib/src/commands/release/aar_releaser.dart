@@ -7,13 +7,11 @@ import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/commands/build_preconditions.dart';
 import 'package:shorebird_cli/src/commands/release/releaser.dart';
-import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_android_artifacts.dart';
-import 'package:shorebird_cli/src/shorebird_command.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
-import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 
 /// {@template aar_releaser}
 /// Functions to create an aar release.
@@ -36,8 +34,8 @@ class AarReleaser extends Releaser {
   );
 
   /// The architectures the built archive actually produced, once
-  /// [uploadReleaseArtifacts] has inspected it.
-  Set<Arch>? _uploadedArchitectures;
+  /// [releaseArtifactSources] has inspected it.
+  Set<Arch>? _preparedArchitectures;
 
   @override
   ReleaseType get releaseType => ReleaseType.aar;
@@ -49,7 +47,7 @@ class AarReleaser extends Releaser {
   };
 
   @override
-  Set<Arch> get builtArchitectures => _uploadedArchitectures ?? architectures;
+  Set<Arch> get builtArchitectures => _preparedArchitectures ?? architectures;
 
   @override
   String get supplementPlatformSubdir => 'android';
@@ -73,7 +71,7 @@ class AarReleaser extends Releaser {
 
   @override
   Future<FileSystemEntity> buildReleaseArtifacts() async {
-    _uploadedArchitectures = null;
+    _preparedArchitectures = null;
     await assertReleaseVersionCanBeBuiltIn();
     await runReleaseBuild(
       (buildArgs, base64PublicKey) => artifactBuilder.buildAar(
@@ -114,31 +112,21 @@ class AarReleaser extends Releaser {
       (argResults['release-version'] as String).trim();
 
   @override
-  Future<void> uploadReleaseArtifacts({
-    required Release release,
-    required String appId,
-  }) async {
-    final extractAarProgress = logger.progress('Creating artifacts');
-    final extractedAarDir = await shorebirdAndroidArtifacts.extractAar(
-      packageName: shorebirdEnv.androidPackageName!,
-      buildNumber: buildNumber,
-      unzipFn: extractVerifiedZip,
-    );
-    extractAarProgress.complete();
-
-    _uploadedArchitectures = await codePushClientWrapper
-        .createAndroidArchiveReleaseArtifacts(
-          appId: appId,
-          releaseId: release.id,
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources() async {
+    final artifacts = await codePushClientWrapper
+        .androidArchiveReleaseArtifactSources(
           platform: releaseType.releasePlatform,
           aarPath: ShorebirdAndroidArtifacts.aarArtifactPath(
             packageName: shorebirdEnv.androidPackageName!,
             buildNumber: buildNumber,
           ),
-          extractedAarDir: extractedAarDir.path,
           architectures: architectures,
-          signing: signing,
         );
+    _preparedArchitectures = {
+      for (final arch in architectures)
+        if (artifacts.any((artifact) => artifact.arch == arch.arch)) arch,
+    };
+    return artifacts;
   }
 
   @override

@@ -22,6 +22,7 @@ import 'package:shorebird_cli/src/executables/xcodebuild.dart';
 import 'package:shorebird_cli/src/logging/shorebird_logger.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_artifacts.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
@@ -77,6 +78,7 @@ void main() {
     }
 
     setUpAll(() {
+      registerFallbackValue(Directory(''));
       registerFallbackValue(ReleasePlatform.macos);
     });
 
@@ -815,30 +817,12 @@ void main() {
       });
     });
 
-    group('uploadReleaseArtifacts', () {
-      const appId = 'appId';
-      const releaseVersion = '1.0.0';
-      const flutterRevision = 'deadbeef';
-      const flutterVersion = '3.22.0';
-      const codesign = true;
+    group('releaseArtifactSources', () {
       const podfileLockContent = 'podfile-lock';
-
-      final release = Release(
-        id: 42,
-        appId: appId,
-        version: releaseVersion,
-        flutterRevision: flutterRevision,
-        flutterVersion: flutterVersion,
-        displayName: '1.2.3+1',
-        platforms: const {},
-        createdAt: DateTime(2023),
-        updatedAt: DateTime(2023),
-      );
 
       late Directory appDirectory;
 
       setUp(() {
-        when(() => argResults['codesign']).thenReturn(codesign);
         when(
           () => shorebirdEnv.getShorebirdProjectRoot(),
         ).thenReturn(projectRoot);
@@ -848,14 +832,6 @@ void main() {
         when(
           () => artifactManager.getMacOSAppDirectory(),
         ).thenReturn(appDirectory);
-        when(
-          () => codePushClientWrapper.createMacosReleaseArtifacts(
-            appId: any(named: 'appId'),
-            releaseId: any(named: 'releaseId'),
-            appPath: any(named: 'appPath'),
-            podfileLockHash: any(named: 'podfileLockHash'),
-          ),
-        ).thenAnswer((_) async => {});
 
         when(
           () => shorebirdEnv.macosPodfileLockHash,
@@ -870,10 +846,7 @@ void main() {
         test('exits with an error saying the .app was not found', () async {
           await expectLater(
             () => runWithOverrides(
-              () => releaser.uploadReleaseArtifacts(
-                release: release,
-                appId: appId,
-              ),
+              () => releaser.releaseArtifactSources(),
             ),
             exitsWithError(
               message:
@@ -886,55 +859,26 @@ void main() {
         });
       });
 
-      test('forwards call to codePushClientWrapper', () async {
-        await runWithOverrides(
-          () => releaser.uploadReleaseArtifacts(release: release, appId: appId),
+      test('returns the app, to be archived with ditto', () async {
+        final result = await runWithOverrides(
+          () => releaser.releaseArtifactSources(),
         );
 
-        verify(
-          () => codePushClientWrapper.createMacosReleaseArtifacts(
-            appId: appId,
-            releaseId: release.id,
-            appPath: appDirectory.path,
-            podfileLockHash:
-                '${sha256.convert(utf8.encode(podfileLockContent))}',
-          ),
-        ).called(1);
-      });
-
-      group('when obfuscation map exists', () {
-        setUp(() {
-          // Create the obfuscation map file at the expected path.
-          File(
-              p.join(
-                projectRoot.path,
-                'build',
-                'shorebird',
-                'obfuscation_map.json',
-              ),
-            )
-            ..createSync(recursive: true)
-            ..writeAsStringSync('{"key": "value"}');
-        });
-
-        test('passes obfuscation map path to wrapper', () async {
-          await runWithOverrides(
-            () => releaser.uploadReleaseArtifacts(
-              release: release,
-              appId: appId,
-            ),
-          );
-
-          verify(
-            () => codePushClientWrapper.createMacosReleaseArtifacts(
-              appId: appId,
-              releaseId: release.id,
-              appPath: appDirectory.path,
+        expect(
+          result,
+          equals([
+            ReleaseArtifactSource(
+              path: appDirectory.absolute.path,
+              packaging: ReleaseArtifactPackaging.ditto,
+              name: 'app',
+              arch: 'app',
+              platform: ReleasePlatform.macos,
+              canSideload: true,
               podfileLockHash:
                   '${sha256.convert(utf8.encode(podfileLockContent))}',
             ),
-          ).called(1);
-        });
+          ]),
+        );
       });
     });
 

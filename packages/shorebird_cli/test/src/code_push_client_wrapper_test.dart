@@ -19,6 +19,7 @@ import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/rollout_schedule.dart';
 import 'package:shorebird_cli/src/server_notices.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
@@ -2867,57 +2868,46 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
         });
       });
 
-      group('createAndroidReleaseArtifacts', () {
+      group('androidReleaseArtifactSources', () {
         final aabPath = p.join('path', 'to', 'app.aab');
+
+        String libappPath(Arch arch, {String? flavor}) => p.join(
+          projectRoot.path,
+          'build',
+          'app',
+          'intermediates',
+          'stripped_native_libs',
+          flavor != null ? '${flavor}Release' : 'release',
+          'out',
+          'lib',
+          arch.androidBuildPath,
+          'libapp.so',
+        );
 
         void setUpProjectRoot({String? flavor}) {
           File(p.join(projectRoot.path, aabPath)).createSync(recursive: true);
-          for (final archMetadata in Arch.values) {
-            final artifactPath = p.join(
-              projectRoot.path,
-              'build',
-              'app',
-              'intermediates',
-              'stripped_native_libs',
-              flavor != null ? '${flavor}Release' : 'release',
-              'out',
-              'lib',
-              archMetadata.androidBuildPath,
-              'libapp.so',
-            );
-            File(artifactPath).createSync(recursive: true);
+          for (final arch in Arch.values) {
+            File(libappPath(arch, flavor: flavor))
+              ..createSync(recursive: true)
+              ..writeAsStringSync('${flavor ?? ''}${arch.arch}');
           }
         }
 
-        setUp(() {
-          when(
-            () => codePushClient.createReleaseArtifact(
-              appId: any(named: 'appId'),
-              artifactPath: any(named: 'artifactPath'),
-              releaseId: any(named: 'releaseId'),
-              arch: any(named: 'arch'),
-              platform: any(named: 'platform'),
-              hash: any(named: 'hash'),
-              canSideload: any(named: 'canSideload'),
-              podfileLockHash: any(named: 'podfileLockHash'),
-            ),
-          ).thenAnswer((_) async {});
-        });
+        Future<List<ReleaseArtifactSource>> prepare({
+          String? aab,
+          String? flavor,
+        }) => runWithOverrides(
+          () => codePushClientWrapper.androidReleaseArtifactSources(
+            platform: ReleasePlatform.android,
+            projectRoot: projectRoot.path,
+            aabPath: aab ?? p.join(projectRoot.path, aabPath),
+            architectures: Arch.values,
+            flavor: flavor,
+          ),
+        );
 
         test('exits with code 70 when artifacts cannot be found', () async {
-          await expectLater(
-            () async => runWithOverrides(
-              () async => codePushClientWrapper.createAndroidReleaseArtifacts(
-                appId: app.appId,
-                releaseId: releaseId,
-                platform: releasePlatform,
-                projectRoot: projectRoot.path,
-                aabPath: p.join(projectRoot.path, aabPath),
-                architectures: Arch.values,
-              ),
-            ),
-            exitsWithCode(ExitCode.software),
-          );
+          await expectLater(prepare, exitsWithCode(ExitCode.software));
 
           verify(
             () => progress.fail(
@@ -2926,192 +2916,36 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
           ).called(1);
         });
 
-        test(
-          'logs message when uploading release artifact that already exists',
-          () async {
-            const error = 'something went wrong';
-            when(
-              () => codePushClient.createReleaseArtifact(
-                appId: any(named: 'appId'),
-                artifactPath: any(named: 'artifactPath'),
-                releaseId: any(named: 'releaseId'),
-                arch: any(named: 'arch'),
-                platform: any(named: 'platform'),
-                hash: any(named: 'hash'),
-                canSideload: any(named: 'canSideload'),
-                podfileLockHash: any(named: 'podfileLockHash'),
-              ),
-            ).thenThrow(const CodePushConflictException(message: error));
-            setUpProjectRoot();
-
-            await runWithOverrides(
-              () => codePushClientWrapper.createAndroidReleaseArtifacts(
-                appId: app.appId,
-                releaseId: releaseId,
-                platform: releasePlatform,
-                projectRoot: projectRoot.path,
-                aabPath: p.join(projectRoot.path, aabPath),
-                architectures: Arch.values,
-              ),
-            );
-
-            // 1 for each arch, 1 for the aab
-            final numArtifactsUploaded = Arch.values.length + 1;
-            verify(
-              () => logger.info(any(that: contains('already exists'))),
-            ).called(numArtifactsUploaded);
-            verifyNever(() => progress.fail(error));
-          },
-        );
-
-        test(
-          'exits when the release is signed differently on its platform',
-          () async {
-            when(
-              () => codePushClient.createReleaseArtifact(
-                appId: any(named: 'appId'),
-                artifactPath: any(named: 'artifactPath'),
-                releaseId: any(named: 'releaseId'),
-                arch: any(named: 'arch'),
-                platform: any(named: 'platform'),
-                hash: any(named: 'hash'),
-                canSideload: any(named: 'canSideload'),
-                podfileLockHash: any(named: 'podfileLockHash'),
-              ),
-            ).thenThrow(
-              const CodePushConflictException(
-                message: 'signed differently',
-                response: ErrorResponse(
-                  code: CodePushClientWrapper.conflictingSigningErrorCode,
-                  message: 'signed differently',
-                ),
-              ),
-            );
-            setUpProjectRoot();
-
-            await expectLater(
-              () => runWithOverrides(
-                () => codePushClientWrapper.createAndroidReleaseArtifacts(
-                  appId: app.appId,
-                  releaseId: releaseId,
-                  platform: releasePlatform,
-                  projectRoot: projectRoot.path,
-                  aabPath: p.join(projectRoot.path, aabPath),
-                  architectures: Arch.values,
-                ),
-              ),
-              exitsWithCode(ExitCode.software),
-            );
-            verify(() => progress.fail('signed differently')).called(1);
-            verifyNever(
-              () => logger.info(any(that: contains('already exists'))),
-            );
-          },
-        );
-
-        test(
-          'exits with code 70 when storage rejects an upload with a 409',
-          () async {
-            when(
-              () => codePushClient.createReleaseArtifact(
-                appId: any(named: 'appId'),
-                artifactPath: any(named: 'artifactPath'),
-                releaseId: any(named: 'releaseId'),
-                arch: any(named: 'arch'),
-                platform: any(named: 'platform'),
-                hash: any(named: 'hash'),
-                canSideload: any(named: 'canSideload'),
-                podfileLockHash: any(named: 'podfileLockHash'),
-              ),
-            ).thenThrow(
-              const CodePushUploadException(
-                message: 'Failed to upload artifact (Conflict 409)',
-                statusCode: HttpStatus.conflict,
-              ),
-            );
-            setUpProjectRoot();
-
-            await expectLater(
-              () => runWithOverrides(
-                () => codePushClientWrapper.createAndroidReleaseArtifacts(
-                  appId: app.appId,
-                  releaseId: releaseId,
-                  platform: releasePlatform,
-                  projectRoot: projectRoot.path,
-                  aabPath: p.join(projectRoot.path, aabPath),
-                  architectures: Arch.values,
-                ),
-              ),
-              exitsWithCode(ExitCode.software),
-            );
-            verifyNever(
-              () => logger.info(any(that: contains('already exists'))),
-            );
-          },
-        );
-
-        test('completes successfully when all artifacts are created', () async {
-          when(
-            () => codePushClient.createReleaseArtifact(
-              appId: any(named: 'appId'),
-              artifactPath: any(named: 'artifactPath'),
-              releaseId: any(named: 'releaseId'),
-              arch: any(named: 'arch'),
-              platform: any(named: 'platform'),
-              hash: any(named: 'hash'),
-              canSideload: any(named: 'canSideload'),
-              podfileLockHash: any(named: 'podfileLockHash'),
-            ),
-          ).thenAnswer((_) async {});
+        test('returns the libapp.so of each arch in the strip output, where '
+            'it is, and the aab, when the aab cannot be read', () async {
           setUpProjectRoot();
 
-          await runWithOverrides(
-            () async => codePushClientWrapper.createAndroidReleaseArtifacts(
-              appId: app.appId,
-              releaseId: releaseId,
-              platform: releasePlatform,
-              projectRoot: projectRoot.path,
-              aabPath: p.join(projectRoot.path, aabPath),
-              architectures: Arch.values,
-            ),
-          );
+          final artifacts = await prepare();
 
+          expect(
+            artifacts,
+            equals([
+              for (final arch in Arch.values)
+                ReleaseArtifactSource(
+                  path: libappPath(arch),
+                  name: arch.arch,
+                  arch: arch.arch,
+                  platform: ReleasePlatform.android,
+                  canSideload: false,
+                ),
+              ReleaseArtifactSource(
+                path: p.join(projectRoot.path, aabPath),
+                name: 'aab',
+                arch: 'aab',
+                platform: ReleasePlatform.android,
+                canSideload: true,
+              ),
+            ]),
+          );
+          verify(() => logger.progress('Preparing artifacts')).called(1);
           verify(() => progress.complete()).called(1);
           verifyNever(() => progress.fail(any()));
-          for (final arch in Arch.values) {
-            verify(
-              () => codePushClient.createReleaseArtifact(
-                appId: app.appId,
-                artifactPath: any(
-                  named: 'artifactPath',
-                  that: endsWith(p.join(arch.androidBuildPath, 'libapp.so')),
-                ),
-                releaseId: releaseId,
-                arch: arch.arch,
-                platform: releasePlatform,
-                hash: any(named: 'hash'),
-                canSideload: false,
-                podfileLockHash: null,
-              ),
-            ).called(1);
-          }
-          verify(
-            () => codePushClient.createReleaseArtifact(
-              appId: app.appId,
-              artifactPath: p.join(projectRoot.path, aabPath),
-              releaseId: releaseId,
-              arch: 'aab',
-              platform: releasePlatform,
-              hash: any(named: 'hash'),
-              canSideload: true,
-              podfileLockHash: null,
-            ),
-          ).called(1);
-        });
-
-        test('completes successfully when a flavor is provided', () async {
-          const flavorName = 'myFlavor';
-          when(
+          verifyNever(
             () => codePushClient.createReleaseArtifact(
               appId: any(named: 'appId'),
               artifactPath: any(named: 'artifactPath'),
@@ -3122,36 +2956,22 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               canSideload: any(named: 'canSideload'),
               podfileLockHash: any(named: 'podfileLockHash'),
             ),
-          ).thenAnswer((_) async {});
+          );
+        });
+
+        test('looks in the flavor build directory when a flavor is '
+            'provided', () async {
+          const flavorName = 'myFlavor';
           setUpProjectRoot(flavor: flavorName);
 
-          await runWithOverrides(
-            () async => codePushClientWrapper.createAndroidReleaseArtifacts(
-              appId: app.appId,
-              releaseId: releaseId,
-              platform: releasePlatform,
-              projectRoot: projectRoot.path,
-              aabPath: p.join(projectRoot.path, aabPath),
-              architectures: Arch.values,
-              flavor: flavorName,
-            ),
-          );
+          final artifacts = await prepare(flavor: flavorName);
 
-          verify(
-            () => codePushClient.createReleaseArtifact(
-              appId: app.appId,
-              artifactPath: any(
-                named: 'artifactPath',
-                that: contains(flavorName),
-              ),
-              releaseId: releaseId,
-              arch: any(named: 'arch'),
-              platform: releasePlatform,
-              hash: any(named: 'hash'),
-              canSideload: any(named: 'canSideload'),
-              podfileLockHash: null,
-            ),
-          ).called(Arch.values.length);
+          expect(
+            artifacts
+                .take(Arch.values.length)
+                .map((a) => File(a.path).readAsStringSync()),
+            equals([for (final arch in Arch.values) '$flavorName${arch.arch}']),
+          );
           verify(() => progress.complete()).called(1);
           verifyNever(() => progress.fail(any()));
         });
@@ -3163,57 +2983,15 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
             // Simulate AGP filtering: remove armeabi-v7a libapp.so to mirror
             // a project with ndk.abiFilters that excludes arm32.
             const missingArch = Arch.arm32;
-            File(
-              p.join(
-                projectRoot.path,
-                'build',
-                'app',
-                'intermediates',
-                'stripped_native_libs',
-                'release',
-                'out',
-                'lib',
-                missingArch.androidBuildPath,
-                'libapp.so',
-              ),
-            ).deleteSync();
+            File(libappPath(missingArch)).deleteSync();
 
-            await runWithOverrides(
-              () async => codePushClientWrapper.createAndroidReleaseArtifacts(
-                appId: app.appId,
-                releaseId: releaseId,
-                platform: releasePlatform,
-                projectRoot: projectRoot.path,
-                aabPath: p.join(projectRoot.path, aabPath),
-                architectures: Arch.values,
-              ),
-            );
+            final artifacts = await prepare();
 
-            // One upload per surviving arch, plus one for the aab.
-            final expectedUploads = Arch.values.length - 1 + 1;
-            verify(
-              () => codePushClient.createReleaseArtifact(
-                appId: any(named: 'appId'),
-                artifactPath: any(named: 'artifactPath'),
-                releaseId: any(named: 'releaseId'),
-                arch: any(named: 'arch'),
-                platform: any(named: 'platform'),
-                hash: any(named: 'hash'),
-                canSideload: any(named: 'canSideload'),
-                podfileLockHash: any(named: 'podfileLockHash'),
-              ),
-            ).called(expectedUploads);
-            verifyNever(
-              () => codePushClient.createReleaseArtifact(
-                appId: any(named: 'appId'),
-                artifactPath: any(named: 'artifactPath'),
-                releaseId: any(named: 'releaseId'),
-                arch: missingArch.arch,
-                platform: any(named: 'platform'),
-                hash: any(named: 'hash'),
-                canSideload: any(named: 'canSideload'),
-                podfileLockHash: any(named: 'podfileLockHash'),
-              ),
+            // One artifact per surviving arch, plus one for the aab.
+            expect(artifacts, hasLength(Arch.values.length - 1 + 1));
+            expect(
+              artifacts.map((a) => a.arch),
+              isNot(contains(missingArch.arch)),
             );
             verify(() => progress.complete()).called(1);
             verifyNever(() => progress.fail(any()));
@@ -3226,36 +3004,12 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
             // Create the archs directory but no libapp.so files inside it.
             // This mirrors AGP producing an empty strip output (all archs
             // filtered out).
-            for (final archMetadata in Arch.values) {
-              Directory(
-                p.join(
-                  projectRoot.path,
-                  'build',
-                  'app',
-                  'intermediates',
-                  'stripped_native_libs',
-                  'release',
-                  'out',
-                  'lib',
-                  archMetadata.androidBuildPath,
-                ),
-              ).createSync(recursive: true);
+            for (final arch in Arch.values) {
+              File(libappPath(arch)).parent.createSync(recursive: true);
             }
             File(p.join(projectRoot.path, aabPath)).createSync(recursive: true);
 
-            await expectLater(
-              () async => runWithOverrides(
-                () async => codePushClientWrapper.createAndroidReleaseArtifacts(
-                  appId: app.appId,
-                  releaseId: releaseId,
-                  platform: releasePlatform,
-                  projectRoot: projectRoot.path,
-                  aabPath: p.join(projectRoot.path, aabPath),
-                  architectures: Arch.values,
-                ),
-              ),
-              exitsWithCode(ExitCode.software),
-            );
+            await expectLater(prepare, exitsWithCode(ExitCode.software));
 
             verify(
               () => progress.fail(
@@ -3264,42 +3018,19 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
                 ),
               ),
             ).called(1);
-            verifyNever(
-              () => codePushClient.createReleaseArtifact(
-                appId: any(named: 'appId'),
-                artifactPath: any(named: 'artifactPath'),
-                releaseId: any(named: 'releaseId'),
-                arch: any(named: 'arch'),
-                platform: any(named: 'platform'),
-                hash: any(named: 'hash'),
-                canSideload: any(named: 'canSideload'),
-                podfileLockHash: any(named: 'podfileLockHash'),
-              ),
-            );
+            verifyNever(() => progress.complete());
           },
         );
 
         test(
-          'extracts libapp.so from the aab when the strip output is empty',
+          'takes each libapp.so from the aab, as it is uploaded, even when '
+          'the strip output is empty',
           () async {
             // The strip output dirs exist but contain no libapp.so, as happens
             // when AGP's strip task emits nothing on Flutter 3.44+. The
-            // libraries still ship inside the aab, which is read first, so the
-            // upload succeeds regardless of the strip output.
-            for (final archMetadata in Arch.values) {
-              Directory(
-                p.join(
-                  projectRoot.path,
-                  'build',
-                  'app',
-                  'intermediates',
-                  'stripped_native_libs',
-                  'release',
-                  'out',
-                  'lib',
-                  archMetadata.androidBuildPath,
-                ),
-              ).createSync(recursive: true);
+            // libraries still ship inside the aab, which is read first.
+            for (final arch in Arch.values) {
+              File(libappPath(arch)).parent.createSync(recursive: true);
             }
             // A real aab containing base/lib/<arch>/libapp.so for three arches.
             final aab = File(
@@ -3307,41 +3038,86 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
             );
 
             final systemTemp = createSystemTemp();
+            late final List<ReleaseArtifactSource> artifacts;
             await runWithSystemTemp(
               systemTemp,
-              () => runWithOverrides(
-                () async => codePushClientWrapper.createAndroidReleaseArtifacts(
-                  appId: app.appId,
-                  releaseId: releaseId,
-                  platform: releasePlatform,
-                  projectRoot: projectRoot.path,
-                  aabPath: aab.path,
-                  architectures: Arch.values,
-                ),
-              ),
+              () async => artifacts = await prepare(aab: aab.path),
             );
 
-            // The directory the aab was extracted into is deleted afterwards.
+            // Nothing is extracted or copied until the upload.
             expect(systemTemp.listSync(), isEmpty);
-            // Each per-arch artifact was uploaded from the directory the aab
-            // was extracted into, not from the empty strip output.
-            verify(
-              () => codePushClient.createReleaseArtifact(
-                appId: any(named: 'appId'),
-                artifactPath: any(
-                  named: 'artifactPath',
-                  that: contains('shorebird_aab_libapps'),
+            expect(
+              artifacts,
+              equals([
+                for (final arch in [Arch.arm32, Arch.arm64, Arch.x86_64])
+                  ReleaseArtifactSource(
+                    path: aab.absolute.path,
+                    packaging: ReleaseArtifactPackaging.zipEntry,
+                    entry: 'base/lib/${arch.androidBuildPath}/libapp.so',
+                    name: arch.arch,
+                    arch: arch.arch,
+                    platform: ReleasePlatform.android,
+                    canSideload: false,
+                  ),
+                ReleaseArtifactSource(
+                  path: aab.absolute.path,
+                  name: 'aab',
+                  arch: 'aab',
+                  platform: ReleasePlatform.android,
+                  canSideload: true,
                 ),
-                releaseId: any(named: 'releaseId'),
-                arch: any(named: 'arch'),
-                platform: any(named: 'platform'),
-                hash: any(named: 'hash'),
-                canSideload: any(named: 'canSideload'),
-                podfileLockHash: any(named: 'podfileLockHash'),
-              ),
-            ).called(3);
+              ]),
+            );
             verify(() => progress.complete()).called(1);
             verifyNever(() => progress.fail(any()));
+          },
+        );
+
+        test(
+          'falls back to the strip output, before uploading anything, when a '
+          'libapp.so in the aab is damaged',
+          () async {
+            setUpProjectRoot();
+            final aab = File(p.join(projectRoot.path, 'damaged.aab'))
+              ..writeAsBytesSync(
+                damagedZipBytes(entryName: 'base/lib/arm64-v8a/libapp.so'),
+              );
+
+            final artifacts = await prepare(aab: aab.path);
+
+            expect(
+              artifacts.take(Arch.values.length).map((a) => a.path),
+              equals([for (final arch in Arch.values) libappPath(arch)]),
+            );
+            verifyNever(() => progress.fail(any()));
+          },
+        );
+
+        test(
+          'exits when the aab packages libapp.so only for archs not '
+          'requested, rather than reading the strip output',
+          () async {
+            setUpProjectRoot();
+            final aab = File(p.join(projectRoot.path, 'other.aab'))
+              ..writeAsBytesSync(
+                ZipEncoder().encode(
+                  Archive()..addFile(
+                    ArchiveFile.string('base/lib/mips/libapp.so', 'x'),
+                  ),
+                ),
+              );
+
+            await expectLater(
+              () => prepare(aab: aab.path),
+              exitsWithCode(ExitCode.software),
+            );
+            verify(
+              () => progress.fail(
+                any(
+                  that: contains('No architecture artifacts found to upload'),
+                ),
+              ),
+            ).called(1);
           },
         );
 
@@ -3360,16 +3136,7 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               ..writeAsBytesSync(ZipEncoder().encode(archive));
 
             await expectLater(
-              () async => runWithOverrides(
-                () async => codePushClientWrapper.createAndroidReleaseArtifacts(
-                  appId: app.appId,
-                  releaseId: releaseId,
-                  platform: releasePlatform,
-                  projectRoot: projectRoot.path,
-                  aabPath: aab.path,
-                  architectures: Arch.values,
-                ),
-              ),
+              () => prepare(aab: aab.path),
               exitsWithCode(ExitCode.software),
             );
 
@@ -3386,19 +3153,217 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
         );
       });
 
-      group('createWindowsReleaseArtifacts', () {
-        late Directory releaseDirectory;
-        setUp(() {
-          releaseDirectory = Directory(
-            p.join(projectRoot.path, 'path', 'to', 'Release'),
-          )..createSync(recursive: true);
-          File(
-            p.join(releaseDirectory.path, 'app.exe'),
-          ).writeAsStringSync('exe');
+      group('androidArchiveReleaseArtifactSources', () {
+        late File aar;
+
+        void writeAar(Iterable<Arch> archs) {
+          final archive = Archive();
+          for (final arch in archs) {
+            archive.addFile(
+              ArchiveFile.string(
+                'jni/${arch.androidBuildPath}/libapp.so',
+                arch.arch,
+              ),
+            );
+          }
+          archive.addFile(ArchiveFile.string('AndroidManifest.xml', '<x/>'));
+          aar = File(p.join(projectRoot.path, 'flutter_release-1.0.aar'))
+            ..writeAsBytesSync(ZipEncoder().encode(archive));
+        }
+
+        Future<List<ReleaseArtifactSource>> prepare() => runWithOverrides(
+          () => codePushClientWrapper.androidArchiveReleaseArtifactSources(
+            platform: ReleasePlatform.android,
+            aarPath: aar.path,
+            architectures: Arch.values,
+          ),
+        );
+
+        test('returns the libapp.so of each arch, to be taken from the aar '
+            'as it is uploaded, and the aar', () async {
+          writeAar(Arch.values);
+
+          final artifacts = await prepare();
+
+          expect(
+            artifacts,
+            equals([
+              for (final arch in Arch.values)
+                ReleaseArtifactSource(
+                  path: aar.absolute.path,
+                  packaging: ReleaseArtifactPackaging.zipEntry,
+                  entry: 'jni/${arch.androidBuildPath}/libapp.so',
+                  name: arch.arch,
+                  arch: arch.arch,
+                  platform: ReleasePlatform.android,
+                  canSideload: false,
+                ),
+              ReleaseArtifactSource(
+                path: aar.absolute.path,
+                name: 'aar',
+                arch: 'aar',
+                platform: ReleasePlatform.android,
+                canSideload: false,
+              ),
+            ]),
+          );
+          verify(() => logger.progress('Preparing artifacts')).called(1);
+          verify(() => progress.complete()).called(1);
+          verifyNever(() => progress.fail(any()));
         });
 
-        group('when createReleaseArtifact succeeds', () {
+        test('skips archs with no libapp.so and returns the rest', () async {
+          const missingArch = Arch.x86_64;
+          writeAar(Arch.values.where((arch) => arch != missingArch));
+
+          final artifacts = await prepare();
+
+          // One artifact per surviving arch, plus one for the aar.
+          expect(artifacts, hasLength(Arch.values.length));
+          expect(
+            artifacts.map((a) => a.arch),
+            isNot(contains(missingArch.arch)),
+          );
+          verify(() => progress.complete()).called(1);
+          verifyNever(() => progress.fail(any()));
+        });
+
+        test(
+          'exits with code 70 when every requested arch is missing',
+          () async {
+            writeAar(const []);
+
+            await expectLater(prepare, exitsWithCode(ExitCode.software));
+
+            verify(
+              () => progress.fail(
+                any(
+                  that: allOf(
+                    contains('No architecture artifacts found to upload'),
+                    contains('  - ${Arch.arm64.androidBuildPath}\n'),
+                  ),
+                ),
+              ),
+            ).called(1);
+            verifyNever(() => progress.complete());
+          },
+        );
+
+        test('exits with code 70, before uploading anything, when any entry '
+            'of the aar is damaged', () async {
+          aar = File(p.join(projectRoot.path, 'flutter_release-1.0.aar'))
+            ..writeAsBytesSync(damagedZipBytes(entryName: 'classes.jar'));
+
+          await expectLater(prepare, exitsWithCode(ExitCode.software));
+
+          verify(
+            () => progress.fail(any(that: startsWith('Could not read'))),
+          ).called(1);
+        });
+
+        test('exits with code 70 when the aar cannot be read', () async {
+          aar = File(p.join(projectRoot.path, 'flutter_release-1.0.aar'))
+            ..writeAsStringSync('not a zip');
+
+          await expectLater(prepare, exitsWithCode(ExitCode.software));
+
+          verify(
+            () => progress.fail(any(that: startsWith('Could not read'))),
+          ).called(1);
+        });
+      });
+
+      group('uploadReleaseArtifacts', () {
+        late File firstFile;
+        late File secondFile;
+        late List<ReleaseArtifactSource> artifacts;
+
+        setUp(() {
+          final dir = Directory.systemTemp.createTempSync();
+          firstFile = File(p.join(dir.path, 'runner.app.zip'))
+            ..writeAsStringSync('runner');
+          secondFile = File(p.join(dir.path, 'supplement.zip'))
+            ..writeAsStringSync('supplement');
+          artifacts = [
+            ReleaseArtifactSource(
+              path: firstFile.path,
+              name: 'runner.app',
+              arch: 'runner',
+              platform: ReleasePlatform.ios,
+              canSideload: true,
+              podfileLockHash: 'podfile-lock-hash',
+            ),
+            ReleaseArtifactSource(
+              path: secondFile.path,
+              name: 'supplement',
+              arch: 'ios_supplement',
+              platform: ReleasePlatform.ios,
+              canSideload: false,
+            ),
+          ];
+        });
+
+        Future<void> upload({String? message}) => runWithOverrides(
+          () => message == null
+              ? codePushClientWrapper.uploadReleaseArtifacts(
+                  appId: app.appId,
+                  releaseId: releaseId,
+                  sources: artifacts,
+                )
+              : codePushClientWrapper.uploadReleaseArtifacts(
+                  appId: app.appId,
+                  releaseId: releaseId,
+                  sources: artifacts,
+                  message: message,
+                ),
+        );
+
+        void stubCreateReleaseArtifact(Object? error, {String? arch}) {
+          final stub = when(
+            () => codePushClient.createReleaseArtifact(
+              artifactPath: any(named: 'artifactPath'),
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              arch: arch ?? any(named: 'arch'),
+              platform: any(named: 'platform'),
+              hash: any(named: 'hash'),
+              canSideload: any(named: 'canSideload'),
+              podfileLockHash: any(named: 'podfileLockHash'),
+            ),
+          );
+          if (error == null) {
+            stub.thenAnswer((_) async {});
+          } else {
+            stub.thenThrow(error);
+          }
+        }
+
+        setUp(() => stubCreateReleaseArtifact(null));
+
+        group('packaging', () {
+          late Directory systemTemp;
+          late Directory uploadsDirectory;
+
+          /// What each upload's file held, by arch, read as it was uploaded,
+          /// and what was in the system temp directory at that moment.
+          late Map<String, File> uploadedFiles;
+          late Map<String, List<String>> tempAtUpload;
+
           setUp(() {
+            systemTemp = createSystemTemp();
+            uploadsDirectory = createSystemTemp();
+            uploadedFiles = {};
+            tempAtUpload = {};
+            when(
+              () => ditto.archive(
+                source: any(named: 'source'),
+                destination: any(named: 'destination'),
+              ),
+            ).thenAnswer((invocation) async {
+              final destination =
+                  invocation.namedArguments[#destination] as String;
+              File(destination).createSync(recursive: true);
+            });
             when(
               () => codePushClient.createReleaseArtifact(
                 artifactPath: any(named: 'artifactPath'),
@@ -3410,298 +3375,299 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
                 canSideload: any(named: 'canSideload'),
                 podfileLockHash: any(named: 'podfileLockHash'),
               ),
-            ).thenAnswer((_) async {});
+            ).thenAnswer((invocation) async {
+              final arch = invocation.namedArguments[#arch] as String;
+              final path = invocation.namedArguments[#artifactPath] as String;
+              // Copied, since a package is deleted once it is uploaded.
+              final copy = File(p.join(uploadsDirectory.path, arch));
+              File(path).copySync(copy.path);
+              uploadedFiles[arch] = copy;
+              tempAtUpload[arch] = [
+                for (final entity in systemTemp.listSync(recursive: true))
+                  if (entity is File)
+                    p.relative(entity.path, from: systemTemp.path),
+              ];
+            });
           });
 
-          test('completes successfully', () async {
-            await runWithOverrides(
-              () async => codePushClientWrapper.createWindowsReleaseArtifacts(
-                appId: app.appId,
-                releaseId: releaseId,
-                releaseDirectory: releaseDirectory,
-              ),
-            );
+          Future<void> uploadSources(List<ReleaseArtifactSource> sources) =>
+              runWithSystemTemp(
+                systemTemp,
+                () => runWithOverrides(
+                  () => codePushClientWrapper.uploadReleaseArtifacts(
+                    appId: app.appId,
+                    releaseId: releaseId,
+                    sources: sources,
+                  ),
+                ),
+              );
 
-            verify(() => progress.complete()).called(1);
-            verifyNever(() => progress.fail(any()));
+          Directory directory(String path) =>
+              Directory(p.join(projectRoot.path, path))
+                ..createSync(recursive: true);
+
+          List<String> zipEntries(File zip) => ZipDecoder()
+              .decodeBytes(zip.readAsBytesSync())
+              .files
+              .map((f) => f.name)
+              .toList();
+
+          test('uploads a file in place, writing nothing', () async {
+            final file = File(p.join(projectRoot.path, 'app.aab'))
+              ..writeAsStringSync('aab');
+
+            await uploadSources([
+              ReleaseArtifactSource(
+                path: file.path,
+                name: 'aab',
+                arch: 'aab',
+                platform: ReleasePlatform.android,
+                canSideload: true,
+              ),
+            ]);
+
             verify(
               () => codePushClient.createReleaseArtifact(
-                artifactPath: any(
-                  named: 'artifactPath',
-                  that: endsWith('.zip'),
-                ),
-                appId: appId,
+                artifactPath: file.path,
+                appId: app.appId,
                 releaseId: releaseId,
-                arch: primaryWindowsReleaseArtifactArch,
-                platform: ReleasePlatform.windows,
-                hash: any(named: 'hash'),
+                arch: 'aab',
+                platform: ReleasePlatform.android,
+                hash: '${crypto.sha256.convert(utf8.encode('aab'))}',
                 canSideload: true,
                 podfileLockHash: null,
               ),
             ).called(1);
+            expect(tempAtUpload['aab'], isEmpty);
           });
 
-          test('deletes the zipped release', () async {
-            final systemTemp = createSystemTemp();
-            await runWithSystemTemp(
-              systemTemp,
-              () => runWithOverrides(
-                () => codePushClientWrapper.createWindowsReleaseArtifacts(
-                  appId: app.appId,
-                  releaseId: releaseId,
-                  releaseDirectory: releaseDirectory,
-                ),
+          test('zips a directory, under its zip name', () async {
+            final release = directory(p.join('build', 'Release'));
+            File(p.join(release.path, 'app.exe')).writeAsStringSync('exe');
+            final supplement = directory(p.join('build', 'supplement'));
+            File(
+              p.join(supplement.path, 'obfuscation_map.json'),
+            ).writeAsStringSync('{}');
+
+            await uploadSources([
+              ReleaseArtifactSource(
+                path: release.path,
+                packaging: ReleaseArtifactPackaging.zip,
+                name: 'Windows release (exe)',
+                arch: primaryWindowsReleaseArtifactArch,
+                platform: ReleasePlatform.windows,
+                canSideload: true,
               ),
-            );
+              ReleaseArtifactSource(
+                path: supplement.path,
+                packaging: ReleaseArtifactPackaging.zip,
+                zipName: 'windows_supplement',
+                name: 'supplement',
+                arch: 'windows_supplement',
+                platform: ReleasePlatform.windows,
+                canSideload: false,
+              ),
+            ]);
 
-            expect(systemTemp.listSync(), isEmpty);
+            expect(
+              tempAtUpload[primaryWindowsReleaseArtifactArch]!.map(p.basename),
+              equals(['Release.zip']),
+            );
+            expect(
+              zipEntries(uploadedFiles[primaryWindowsReleaseArtifactArch]!),
+              contains(endsWith('app.exe')),
+            );
+            expect(
+              tempAtUpload['windows_supplement']!.map(p.basename),
+              equals(['windows_supplement.zip']),
+            );
+            expect(
+              zipEntries(uploadedFiles['windows_supplement']!),
+              contains(endsWith('obfuscation_map.json')),
+            );
           });
-        });
-      });
 
-      group('createAndroidArchiveReleaseArtifacts', () {
-        const buildNumber = '1.0';
+          test('zips an xcarchive without its .dylib files', () async {
+            final xcarchive = directory(p.join('build', 'app.xcarchive'));
+            File(
+              p.join(xcarchive.path, 'Info.plist'),
+            ).writeAsStringSync('plist');
+            final dylib = File(p.join(xcarchive.path, 'Products', 'a.dylib'))
+              ..createSync(recursive: true)
+              ..writeAsStringSync('dylib');
 
-        final aarDir = p.join(
-          'build',
-          'host',
-          'outputs',
-          'repo',
-          'com',
-          'example',
-          'my_flutter_module',
-          'flutter_release',
-          buildNumber,
-        );
-        final aarPath = p.join(aarDir, 'flutter_release-$buildNumber.aar');
-        final extractedAarPath = p.join(aarDir, 'flutter_release-$buildNumber');
+            await uploadSources([
+              ReleaseArtifactSource(
+                path: xcarchive.path,
+                packaging: ReleaseArtifactPackaging.xcarchive,
+                name: 'xcarchive',
+                arch: 'xcarchive',
+                platform: ReleasePlatform.ios,
+                canSideload: false,
+                podfileLockHash: 'podfile-lock-hash',
+              ),
+            ]);
 
-        void setUpProjectRoot({String? flavor}) {
-          for (final arch in Arch.values) {
-            final artifactPath = p.join(
-              projectRoot.path,
-              extractedAarPath,
-              'jni',
-              arch.androidBuildPath,
-              'libapp.so',
-            );
-            File(artifactPath).createSync(recursive: true);
-          }
-          File(p.join(projectRoot.path, aarPath)).createSync(recursive: true);
-        }
-
-        setUp(() {
-          when(
-            () => codePushClient.createReleaseArtifact(
-              appId: any(named: 'appId'),
-              artifactPath: any(named: 'artifactPath'),
-              releaseId: any(named: 'releaseId'),
-              arch: any(named: 'arch'),
-              platform: any(named: 'platform'),
-              hash: any(named: 'hash'),
-              canSideload: any(named: 'canSideload'),
-              podfileLockHash: any(named: 'podfileLockHash'),
-            ),
-          ).thenAnswer((_) async {});
-        });
-
-        test('completes successfully when all artifacts are created', () async {
-          when(
-            () => codePushClient.createReleaseArtifact(
-              appId: any(named: 'appId'),
-              artifactPath: any(named: 'artifactPath'),
-              releaseId: any(named: 'releaseId'),
-              arch: any(named: 'arch'),
-              platform: any(named: 'platform'),
-              hash: any(named: 'hash'),
-              canSideload: any(named: 'canSideload'),
-              podfileLockHash: any(named: 'podfileLockHash'),
-            ),
-          ).thenAnswer((_) async {});
-          setUpProjectRoot();
-
-          await runWithOverrides(
-            () async =>
-                codePushClientWrapper.createAndroidArchiveReleaseArtifacts(
-                  appId: app.appId,
-                  releaseId: releaseId,
-                  platform: releasePlatform,
-                  aarPath: p.join(projectRoot.path, aarPath),
-                  extractedAarDir: p.join(projectRoot.path, extractedAarPath),
-                  architectures: Arch.values,
-                ),
-          );
-
-          verify(() => progress.complete()).called(1);
-          verifyNever(() => progress.fail(any()));
-          for (final arch in Arch.values) {
             verify(
               () => codePushClient.createReleaseArtifact(
-                appId: app.appId,
                 artifactPath: any(
                   named: 'artifactPath',
-                  that: endsWith(p.join(arch.androidBuildPath, 'libapp.so')),
+                  that: endsWith('app.xcarchive.zip'),
                 ),
+                appId: app.appId,
                 releaseId: releaseId,
-                arch: arch.arch,
-                platform: releasePlatform,
+                arch: 'xcarchive',
+                platform: ReleasePlatform.ios,
                 hash: any(named: 'hash'),
                 canSideload: false,
-                podfileLockHash: null,
+                podfileLockHash: 'podfile-lock-hash',
               ),
             ).called(1);
-          }
-          verify(
-            () => codePushClient.createReleaseArtifact(
-              appId: app.appId,
-              artifactPath: p.join(projectRoot.path, aarPath),
-              releaseId: releaseId,
-              arch: 'aar',
-              platform: releasePlatform,
-              hash: any(named: 'hash'),
-              canSideload: false,
-              podfileLockHash: null,
-            ),
-          ).called(1);
-        });
+            final names = zipEntries(uploadedFiles['xcarchive']!);
+            expect(names, contains(endsWith('Info.plist')));
+            expect(names, isNot(contains(endsWith('.dylib'))));
+            // The thinned copy is gone before the zip is uploaded.
+            expect(
+              tempAtUpload['xcarchive']!.map(p.basename),
+              equals(['app.xcarchive.zip']),
+            );
+            // The build's own xcarchive is left alone.
+            expect(dylib.existsSync(), isTrue);
+          });
 
-        test('completes successfully when a flavor is provided', () async {
-          const flavorName = 'myFlavor';
-          when(
-            () => codePushClient.createReleaseArtifact(
-              appId: any(named: 'appId'),
-              artifactPath: any(named: 'artifactPath'),
-              releaseId: any(named: 'releaseId'),
-              arch: any(named: 'arch'),
-              platform: any(named: 'platform'),
-              hash: any(named: 'hash'),
-              canSideload: any(named: 'canSideload'),
-              podfileLockHash: any(named: 'podfileLockHash'),
-            ),
-          ).thenAnswer((_) async {});
-          setUpProjectRoot(flavor: flavorName);
+          test('archives a macOS app with ditto', () async {
+            final app = directory(p.join('build', 'Runner.app'));
 
-          await runWithOverrides(
-            () async =>
-                codePushClientWrapper.createAndroidArchiveReleaseArtifacts(
-                  appId: app.appId,
-                  releaseId: releaseId,
-                  platform: releasePlatform,
-                  aarPath: p.join(projectRoot.path, aarPath),
-                  extractedAarDir: p.join(projectRoot.path, extractedAarPath),
-                  architectures: Arch.values,
+            await uploadSources([
+              ReleaseArtifactSource(
+                path: app.path,
+                packaging: ReleaseArtifactPackaging.ditto,
+                name: 'app',
+                arch: 'app',
+                platform: ReleasePlatform.macos,
+                canSideload: true,
+              ),
+            ]);
+
+            verify(
+              () => ditto.archive(
+                source: app.path,
+                destination: any(
+                  named: 'destination',
+                  that: endsWith('Runner.app.zip'),
                 ),
-          );
+              ),
+            ).called(1);
+            expect(
+              tempAtUpload['app']!.map(p.basename),
+              equals(['Runner.app.zip']),
+            );
+          });
 
-          verify(
-            () => codePushClient.createReleaseArtifact(
-              appId: app.appId,
-              artifactPath: any(named: 'artifactPath'),
-              releaseId: releaseId,
-              arch: any(named: 'arch'),
-              platform: releasePlatform,
-              hash: any(named: 'hash'),
-              canSideload: any(named: 'canSideload'),
-              podfileLockHash: null,
-            ),
-          ).called(Arch.values.length + 1);
-          verify(() => progress.complete()).called(1);
-          verifyNever(() => progress.fail(any()));
-        });
+          test('extracts a zip entry, from the archive as it is now', () async {
+            final archive = Archive()
+              ..addFile(
+                ArchiveFile.string('base/lib/arm64-v8a/libapp.so', 'dart'),
+              );
+            final aab = File(p.join(projectRoot.path, 'app.aab'))
+              ..writeAsBytesSync(ZipEncoder().encode(archive));
 
-        test('skips archs with no libapp.so and uploads the rest', () async {
-          setUpProjectRoot();
-          const missingArch = Arch.x86_64;
-          File(
-            p.join(
-              projectRoot.path,
-              extractedAarPath,
-              'jni',
-              missingArch.androidBuildPath,
-              'libapp.so',
-            ),
-          ).deleteSync();
+            await uploadSources([
+              ReleaseArtifactSource(
+                path: aab.path,
+                packaging: ReleaseArtifactPackaging.zipEntry,
+                entry: 'base/lib/arm64-v8a/libapp.so',
+                name: 'aarch64',
+                arch: 'aarch64',
+                platform: ReleasePlatform.android,
+                canSideload: false,
+              ),
+            ]);
 
-          await runWithOverrides(
-            () async =>
-                codePushClientWrapper.createAndroidArchiveReleaseArtifacts(
-                  appId: app.appId,
-                  releaseId: releaseId,
-                  platform: releasePlatform,
-                  aarPath: p.join(projectRoot.path, aarPath),
-                  extractedAarDir: p.join(projectRoot.path, extractedAarPath),
-                  architectures: Arch.values,
-                ),
-          );
+            expect(uploadedFiles['aarch64']!.readAsStringSync(), 'dart');
+            expect(
+              tempAtUpload['aarch64']!.map(p.basename),
+              equals(['libapp.so']),
+            );
+            expect(systemTemp.listSync(), isEmpty);
+          });
 
-          // One upload per surviving arch, plus one for the aar.
-          verify(
-            () => codePushClient.createReleaseArtifact(
-              appId: any(named: 'appId'),
-              artifactPath: any(named: 'artifactPath'),
-              releaseId: any(named: 'releaseId'),
-              arch: any(named: 'arch'),
-              platform: any(named: 'platform'),
-              hash: any(named: 'hash'),
-              canSideload: any(named: 'canSideload'),
-              podfileLockHash: any(named: 'podfileLockHash'),
-            ),
-          ).called(Arch.values.length);
-          verifyNever(
-            () => codePushClient.createReleaseArtifact(
-              appId: any(named: 'appId'),
-              artifactPath: any(named: 'artifactPath'),
-              releaseId: any(named: 'releaseId'),
-              arch: missingArch.arch,
-              platform: any(named: 'platform'),
-              hash: any(named: 'hash'),
-              canSideload: any(named: 'canSideload'),
-              podfileLockHash: any(named: 'podfileLockHash'),
-            ),
-          );
-          verify(() => progress.complete()).called(1);
-          verifyNever(() => progress.fail(any()));
-        });
-
-        test(
-          'exits with code 70 when every requested arch is missing',
-          () async {
-            File(p.join(projectRoot.path, aarPath)).createSync(recursive: true);
+          test('exits when an entry is not in the archive', () async {
+            final aab = File(p.join(projectRoot.path, 'app.aab'))
+              ..writeAsBytesSync(ZipEncoder().encode(Archive()));
 
             await expectLater(
-              () async => runWithOverrides(
-                () async =>
-                    codePushClientWrapper.createAndroidArchiveReleaseArtifacts(
-                      appId: app.appId,
-                      releaseId: releaseId,
-                      platform: releasePlatform,
-                      aarPath: p.join(projectRoot.path, aarPath),
-                      extractedAarDir: p.join(
-                        projectRoot.path,
-                        extractedAarPath,
-                      ),
-                      architectures: Arch.values,
-                    ),
-              ),
+              () => uploadSources([
+                ReleaseArtifactSource(
+                  path: aab.path,
+                  packaging: ReleaseArtifactPackaging.zipEntry,
+                  entry: 'base/lib/arm64-v8a/libapp.so',
+                  name: 'aarch64',
+                  arch: 'aarch64',
+                  platform: ReleasePlatform.android,
+                  canSideload: false,
+                ),
+              ]),
               exitsWithCode(ExitCode.software),
             );
 
             verify(
               () => progress.fail(
                 any(
-                  that: allOf(
-                    contains('No architecture artifacts found to upload'),
-                    // ABI names, not paths: the directory searched may be
-                    // a temporary one deleted before the command exits.
-                    contains('  - ${Arch.arm64.androidBuildPath}\n'),
+                  that: startsWith(
+                    'Could not prepare the aarch64 artifact from ${aab.path}',
                   ),
                 ),
               ),
             ).called(1);
-            verifyNever(
+            expect(systemTemp.listSync(), isEmpty);
+          });
+
+          test('deletes each package once it is uploaded, before packaging '
+              'the next', () async {
+            final xcarchive = directory(p.join('build', 'app.xcarchive'));
+            File(
+              p.join(xcarchive.path, 'Info.plist'),
+            ).writeAsStringSync('plist');
+            final runner = directory(p.join('build', 'Runner.app'));
+            File(p.join(runner.path, 'Runner')).writeAsStringSync('runner');
+
+            await uploadSources([
+              ReleaseArtifactSource(
+                path: xcarchive.path,
+                packaging: ReleaseArtifactPackaging.xcarchive,
+                name: 'xcarchive',
+                arch: 'xcarchive',
+                platform: ReleasePlatform.ios,
+                canSideload: false,
+              ),
+              ReleaseArtifactSource(
+                path: runner.path,
+                packaging: ReleaseArtifactPackaging.zip,
+                name: 'runner.app',
+                arch: 'runner',
+                platform: ReleasePlatform.ios,
+                canSideload: true,
+              ),
+            ]);
+
+            // Only the package being uploaded is on disk at any time.
+            expect(
+              tempAtUpload['xcarchive']!.map(p.basename),
+              equals(['app.xcarchive.zip']),
+            );
+            expect(
+              tempAtUpload['runner']!.map(p.basename),
+              equals(['Runner.app.zip']),
+            );
+            expect(systemTemp.listSync(), isEmpty);
+          });
+
+          test('deletes the package when its upload fails', () async {
+            when(
               () => codePushClient.createReleaseArtifact(
-                appId: any(named: 'appId'),
                 artifactPath: any(named: 'artifactPath'),
+                appId: any(named: 'appId'),
                 releaseId: any(named: 'releaseId'),
                 arch: any(named: 'arch'),
                 platform: any(named: 'platform'),
@@ -3709,168 +3675,64 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
                 canSideload: any(named: 'canSideload'),
                 podfileLockHash: any(named: 'podfileLockHash'),
               ),
+            ).thenThrow(Exception('oh no'));
+            final release = directory(p.join('build', 'Release'));
+
+            await expectLater(
+              () => uploadSources([
+                ReleaseArtifactSource(
+                  path: release.path,
+                  packaging: ReleaseArtifactPackaging.zip,
+                  name: 'Windows release (exe)',
+                  arch: primaryWindowsReleaseArtifactArch,
+                  platform: ReleasePlatform.windows,
+                  canSideload: true,
+                ),
+              ]),
+              exitsWithCode(ExitCode.software),
             );
-          },
-        );
-      });
-    });
 
-    group('createIosReleaseArtifacts', () {
-      const podfileLockHash = 'podfile-lock-hash';
-      final xcarchivePath = p.join('path', 'to', 'app.xcarchive');
-      final runnerPath = p.join('path', 'to', 'runner.app');
+            expect(systemTemp.listSync(), isEmpty);
+          });
+        });
 
-      void setUpProjectRoot({String? flavor}) {
-        Directory(
-          p.join(projectRoot.path, xcarchivePath),
-        ).createSync(recursive: true);
-        Directory(
-          p.join(projectRoot.path, runnerPath),
-        ).createSync(recursive: true);
-      }
+        test('uploads each artifact with what it says about itself', () async {
+          await upload();
 
-      setUp(() {
-        when(
-          () => codePushClient.createReleaseArtifact(
-            appId: any(named: 'appId'),
-            artifactPath: any(named: 'artifactPath'),
-            releaseId: any(named: 'releaseId'),
-            arch: any(named: 'arch'),
-            platform: any(named: 'platform'),
-            hash: any(named: 'hash'),
-            canSideload: any(named: 'canSideload'),
-            podfileLockHash: any(named: 'podfileLockHash'),
-          ),
-        ).thenAnswer((_) async {});
-      });
-
-      test('completes successfully when artifact is created', () async {
-        when(
-          () => codePushClient.createReleaseArtifact(
-            appId: any(named: 'appId'),
-            artifactPath: any(named: 'artifactPath'),
-            releaseId: any(named: 'releaseId'),
-            arch: any(named: 'arch'),
-            platform: any(named: 'platform'),
-            hash: any(named: 'hash'),
-            canSideload: any(named: 'canSideload'),
-            podfileLockHash: any(named: 'podfileLockHash'),
-          ),
-        ).thenAnswer((_) async {});
-        setUpProjectRoot();
-
-        await runWithOverrides(
-          () async => codePushClientWrapper.createIosReleaseArtifacts(
-            appId: app.appId,
-            releaseId: releaseId,
-            xcarchivePath: p.join(projectRoot.path, xcarchivePath),
-            runnerPath: p.join(projectRoot.path, runnerPath),
-            isCodesigned: true,
-            podfileLockHash: podfileLockHash,
-          ),
-        );
-
-        verify(() => progress.complete()).called(1);
-        verifyNever(() => progress.fail(any()));
-        verify(
-          () => codePushClient.createReleaseArtifact(
-            appId: app.appId,
-            artifactPath: any(
-              named: 'artifactPath',
-              that: endsWith('.xcarchive.zip'),
-            ),
-            releaseId: releaseId,
-            arch: 'xcarchive',
-            platform: ReleasePlatform.ios,
-            hash: any(named: 'hash'),
-            canSideload: false,
-            podfileLockHash: podfileLockHash,
-          ),
-        ).called(1);
-        verify(
-          () => codePushClient.createReleaseArtifact(
-            appId: app.appId,
-            artifactPath: any(
-              named: 'artifactPath',
-              that: endsWith('runner.app.zip'),
-            ),
-            releaseId: releaseId,
-            arch: 'runner',
-            platform: ReleasePlatform.ios,
-            hash: any(named: 'hash'),
-            canSideload: true,
-            podfileLockHash: podfileLockHash,
-          ),
-        ).called(1);
-      });
-
-      test('deletes the thinned archive and zips it creates', () async {
-        setUpProjectRoot();
-
-        final systemTemp = createSystemTemp();
-        await runWithSystemTemp(
-          systemTemp,
-          () => runWithOverrides(
-            () => codePushClientWrapper.createIosReleaseArtifacts(
-              appId: app.appId,
-              releaseId: releaseId,
-              xcarchivePath: p.join(projectRoot.path, xcarchivePath),
-              runnerPath: p.join(projectRoot.path, runnerPath),
-              isCodesigned: true,
-              podfileLockHash: podfileLockHash,
-            ),
-          ),
-        );
-
-        expect(systemTemp.listSync(), isEmpty);
-      });
-
-      test(
-        'marks the runner as not sideloadable when not codesigned',
-        () async {
-          setUpProjectRoot();
-
-          await runWithOverrides(
-            () async => codePushClientWrapper.createIosReleaseArtifacts(
-              appId: app.appId,
-              releaseId: releaseId,
-              xcarchivePath: p.join(projectRoot.path, xcarchivePath),
-              runnerPath: p.join(projectRoot.path, runnerPath),
-              isCodesigned: false,
-              podfileLockHash: podfileLockHash,
-            ),
-          );
-
+          verify(() => logger.progress('Uploading artifacts')).called(1);
           verify(
             () => codePushClient.createReleaseArtifact(
               appId: app.appId,
-              artifactPath: any(
-                named: 'artifactPath',
-                that: endsWith('runner.app.zip'),
-              ),
+              artifactPath: firstFile.path,
               releaseId: releaseId,
               arch: 'runner',
               platform: ReleasePlatform.ios,
-              hash: any(named: 'hash'),
-              canSideload: false,
-              podfileLockHash: podfileLockHash,
+              hash: '${crypto.sha256.convert(utf8.encode('runner'))}',
+              canSideload: true,
+              podfileLockHash: 'podfile-lock-hash',
             ),
           ).called(1);
-        },
-      );
-    });
+          verify(
+            () => codePushClient.createReleaseArtifact(
+              appId: app.appId,
+              artifactPath: secondFile.path,
+              releaseId: releaseId,
+              arch: 'ios_supplement',
+              platform: ReleasePlatform.ios,
+              hash: '${crypto.sha256.convert(utf8.encode('supplement'))}',
+              canSideload: false,
+              podfileLockHash: null,
+            ),
+          ).called(1);
+          verify(() => progress.complete()).called(1);
+          verifyNever(() => progress.fail(any()));
+        });
 
-    group('createLinuxReleaseArtifacts', () {
-      late Directory releaseBundle;
-
-      setUp(() {
-        releaseBundle = Directory(
-          p.join(projectRoot.path, 'path', 'to', 'bundle'),
-        )..createSync(recursive: true);
-      });
-
-      group('when createReleaseArtifact succeeds', () {
-        setUp(() {
+        test('records how the build is signed on each artifact', () async {
+          const signing = ArtifactSigningRequest(
+            mode: ReleaseSigningMode.managed,
+            keyId: 7,
+          );
           when(
             () => codePushClient.createReleaseArtifact(
               artifactPath: any(named: 'artifactPath'),
@@ -3884,43 +3746,12 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               signing: any(named: 'signing'),
             ),
           ).thenAnswer((_) async {});
-        });
 
-        test('completes successfully', () async {
           await runWithOverrides(
-            () async => codePushClientWrapper.createLinuxReleaseArtifacts(
+            () => codePushClientWrapper.uploadReleaseArtifacts(
               appId: app.appId,
               releaseId: releaseId,
-              bundle: releaseBundle,
-            ),
-          );
-
-          verify(() => progress.complete()).called(1);
-          verifyNever(() => progress.fail(any()));
-          verify(
-            () => codePushClient.createReleaseArtifact(
-              artifactPath: any(named: 'artifactPath', that: endsWith('.zip')),
-              appId: appId,
-              releaseId: releaseId,
-              arch: primaryLinuxReleaseArtifactArch,
-              platform: ReleasePlatform.linux,
-              hash: any(named: 'hash'),
-              canSideload: true,
-              podfileLockHash: null,
-            ),
-          ).called(1);
-        });
-
-        test('records how the build is signed', () async {
-          const signing = ArtifactSigningRequest(
-            mode: ReleaseSigningMode.managed,
-            keyId: 7,
-          );
-          await runWithOverrides(
-            () async => codePushClientWrapper.createLinuxReleaseArtifacts(
-              appId: app.appId,
-              releaseId: releaseId,
-              bundle: releaseBundle,
+              sources: artifacts,
               signing: signing,
             ),
           );
@@ -3928,181 +3759,197 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
           verify(
             () => codePushClient.createReleaseArtifact(
               artifactPath: any(named: 'artifactPath'),
-              appId: appId,
+              appId: app.appId,
               releaseId: releaseId,
-              arch: primaryLinuxReleaseArtifactArch,
-              platform: ReleasePlatform.linux,
+              arch: any(named: 'arch'),
+              platform: ReleasePlatform.ios,
               hash: any(named: 'hash'),
-              canSideload: true,
-              podfileLockHash: null,
+              canSideload: any(named: 'canSideload'),
+              podfileLockHash: any(named: 'podfileLockHash'),
               signing: signing,
             ),
-          ).called(1);
+          ).called(2);
         });
 
-        test('deletes the zipped bundle', () async {
-          final systemTemp = createSystemTemp();
-          await runWithSystemTemp(
-            systemTemp,
-            () => runWithOverrides(
-              () => codePushClientWrapper.createLinuxReleaseArtifacts(
-                appId: app.appId,
-                releaseId: releaseId,
-                bundle: releaseBundle,
-              ),
+        test('uploads the artifacts in the order given', () async {
+          await upload();
+
+          Object? uploadOf(String arch) => codePushClient.createReleaseArtifact(
+            artifactPath: any(named: 'artifactPath'),
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            arch: arch,
+            platform: any(named: 'platform'),
+            hash: any(named: 'hash'),
+            canSideload: any(named: 'canSideload'),
+            podfileLockHash: any(named: 'podfileLockHash'),
+          );
+          verifyInOrder([
+            () => uploadOf('runner'),
+            () => uploadOf('ios_supplement'),
+          ]);
+        });
+
+        test('shows the given message while uploading', () async {
+          await upload(message: 'Uploading supplement artifacts');
+
+          verify(
+            () => logger.progress('Uploading supplement artifacts'),
+          ).called(1);
+          verify(() => progress.complete()).called(1);
+        });
+
+        test('completes without uploading when given no artifacts', () async {
+          artifacts = [];
+
+          await upload();
+
+          verifyNever(
+            () => codePushClient.createReleaseArtifact(
+              artifactPath: any(named: 'artifactPath'),
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              arch: any(named: 'arch'),
+              platform: any(named: 'platform'),
+              hash: any(named: 'hash'),
+              canSideload: any(named: 'canSideload'),
+              podfileLockHash: any(named: 'podfileLockHash'),
             ),
           );
-
-          expect(systemTemp.listSync(), isEmpty);
+          verify(() => progress.complete()).called(1);
         });
-      });
-    });
 
-    group('createMacosReleaseArtifacts', () {
-      final appPath = p.join('path', 'to', 'Runner.app');
+        test('logs and continues when an artifact already exists', () async {
+          stubCreateReleaseArtifact(
+            const CodePushConflictException(message: 'exists'),
+            arch: 'runner',
+          );
 
-      void setUpProjectRoot({String? flavor}) {
-        Directory(
-          p.join(projectRoot.path, appPath),
-        ).createSync(recursive: true);
-      }
+          await upload();
 
-      setUp(() {
-        when(
-          () => codePushClient.createReleaseArtifact(
-            appId: any(named: 'appId'),
-            artifactPath: any(named: 'artifactPath'),
-            releaseId: any(named: 'releaseId'),
-            arch: any(named: 'arch'),
-            platform: any(named: 'platform'),
-            hash: any(named: 'hash'),
-            canSideload: any(named: 'canSideload'),
-            podfileLockHash: any(named: 'podfileLockHash'),
-          ),
-        ).thenAnswer((_) async {});
-        when(
-          () => ditto.archive(
-            source: any(named: 'source'),
-            destination: any(named: 'destination'),
-          ),
-        ).thenAnswer((invocation) async {
-          final destination = invocation.namedArguments[#destination] as String;
-          File(destination).createSync(recursive: true);
+          verify(
+            () => logger.info(
+              any(
+                that: contains(
+                  'runner.app artifact already exists, continuing',
+                ),
+              ),
+            ),
+          ).called(1);
+          verify(
+            () => codePushClient.createReleaseArtifact(
+              artifactPath: secondFile.path,
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              arch: 'ios_supplement',
+              platform: any(named: 'platform'),
+              hash: any(named: 'hash'),
+              canSideload: any(named: 'canSideload'),
+              podfileLockHash: any(named: 'podfileLockHash'),
+            ),
+          ).called(1);
+          verify(() => progress.complete()).called(1);
+          verifyNever(() => progress.fail(any()));
         });
-        setUpProjectRoot();
-      });
 
-      test('completes successfully when release artifact is created', () async {
-        await expectLater(
-          runWithOverrides(
-            () => codePushClientWrapper.createMacosReleaseArtifacts(
-              appId: app.appId,
-              releaseId: releaseId,
-              appPath: p.join(projectRoot.path, appPath),
-              podfileLockHash: 'podfile-lock-hash',
+        test('logs once per artifact that already exists', () async {
+          stubCreateReleaseArtifact(
+            const CodePushConflictException(message: 'exists'),
+          );
+
+          await upload();
+
+          verify(
+            () => logger.info(any(that: contains('already exists'))),
+          ).called(artifacts.length);
+          verify(() => progress.complete()).called(1);
+          verifyNever(() => progress.fail(any()));
+        });
+
+        test('exits with code 70 when uploading an artifact fails', () async {
+          stubCreateReleaseArtifact(Exception('oh no'), arch: 'runner');
+
+          await expectLater(upload, exitsWithCode(ExitCode.software));
+
+          verify(
+            () => progress.fail(
+              'Error uploading runner.app artifact: Exception: oh no',
             ),
-          ),
-          completes,
-        );
-        verify(
-          () => codePushClient.createReleaseArtifact(
-            appId: app.appId,
-            artifactPath: any(
-              named: 'artifactPath',
-              that: endsWith('Runner.app.zip'),
+          ).called(1);
+          verifyNever(() => progress.complete());
+          // The remaining artifacts are not uploaded.
+          verifyNever(
+            () => codePushClient.createReleaseArtifact(
+              artifactPath: any(named: 'artifactPath'),
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              arch: 'ios_supplement',
+              platform: any(named: 'platform'),
+              hash: any(named: 'hash'),
+              canSideload: any(named: 'canSideload'),
+              podfileLockHash: any(named: 'podfileLockHash'),
             ),
-            releaseId: releaseId,
-            arch: 'app',
-            platform: ReleasePlatform.macos,
-            hash: any(named: 'hash'),
-            canSideload: true,
-            podfileLockHash: 'podfile-lock-hash',
-          ),
-        ).called(1);
-      });
+          );
+        });
 
-      test('deletes the archived app', () async {
-        final systemTemp = createSystemTemp();
-        await runWithSystemTemp(
-          systemTemp,
-          () => runWithOverrides(
-            () => codePushClientWrapper.createMacosReleaseArtifacts(
-              appId: app.appId,
-              releaseId: releaseId,
-              appPath: p.join(projectRoot.path, appPath),
-              podfileLockHash: 'podfile-lock-hash',
-            ),
-          ),
-        );
+        test(
+          'exits when the release is signed differently on its platform',
+          () async {
+            stubCreateReleaseArtifact(
+              const CodePushConflictException(
+                message: 'signed differently',
+                response: ErrorResponse(
+                  code: CodePushClientWrapper.conflictingSigningErrorCode,
+                  message: 'signed differently',
+                ),
+              ),
+            );
 
-        expect(systemTemp.listSync(), isEmpty);
-      });
-    });
+            await expectLater(upload, exitsWithCode(ExitCode.software));
 
-    group('createIosFrameworkReleaseArtifacts', () {
-      final frameworkPath = p.join('path', 'to', 'App.xcframework');
-
-      void setUpProjectRoot({String? flavor}) {
-        Directory(
-          p.join(projectRoot.path, frameworkPath),
-        ).createSync(recursive: true);
-      }
-
-      setUp(() {
-        when(
-          () => codePushClient.createReleaseArtifact(
-            appId: any(named: 'appId'),
-            artifactPath: any(named: 'artifactPath'),
-            releaseId: any(named: 'releaseId'),
-            arch: any(named: 'arch'),
-            platform: any(named: 'platform'),
-            hash: any(named: 'hash'),
-            canSideload: any(named: 'canSideload'),
-            podfileLockHash: any(named: 'podfileLockHash'),
-          ),
-        ).thenAnswer((_) async {});
-        setUpProjectRoot();
-      });
-
-      test('completes successfully when release artifact is created', () async {
-        await expectLater(
-          runWithOverrides(
-            () => codePushClientWrapper.createIosFrameworkReleaseArtifacts(
-              appId: app.appId,
-              releaseId: releaseId,
-              appFrameworkPath: p.join(projectRoot.path, frameworkPath),
-            ),
-          ),
-          completes,
-        );
-        verify(
-          () => codePushClient.createReleaseArtifact(
-            appId: app.appId,
-            artifactPath: any(named: 'artifactPath', that: endsWith('.zip')),
-            releaseId: releaseId,
-            arch: 'xcframework',
-            platform: ReleasePlatform.ios,
-            hash: any(named: 'hash'),
-            canSideload: false,
-            podfileLockHash: null,
-          ),
-        ).called(1);
-      });
-
-      test('deletes the zipped framework', () async {
-        final systemTemp = createSystemTemp();
-        await runWithSystemTemp(
-          systemTemp,
-          () => runWithOverrides(
-            () => codePushClientWrapper.createIosFrameworkReleaseArtifacts(
-              appId: app.appId,
-              releaseId: releaseId,
-              appFrameworkPath: p.join(projectRoot.path, frameworkPath),
-            ),
-          ),
+            verify(() => progress.fail('signed differently')).called(1);
+            verifyNever(
+              () => logger.info(any(that: contains('already exists'))),
+            );
+          },
         );
 
-        expect(systemTemp.listSync(), isEmpty);
+        test(
+          'exits with code 70 when storage rejects an upload with a 409',
+          () async {
+            stubCreateReleaseArtifact(
+              const CodePushUploadException(
+                message: 'Failed to upload artifact (Conflict 409)',
+                statusCode: HttpStatus.conflict,
+              ),
+            );
+
+            await expectLater(upload, exitsWithCode(ExitCode.software));
+
+            verifyNever(
+              () => logger.info(any(that: contains('already exists'))),
+            );
+            verify(
+              () => progress.fail(
+                any(that: startsWith('Error uploading runner.app artifact')),
+              ),
+            ).called(1);
+          },
+        );
+
+        test('tells the user to upgrade when the server requires it', () async {
+          stubCreateReleaseArtifact(
+            const CodePushUpgradeRequiredException(message: 'upgrade'),
+          );
+
+          await expectLater(upload, exitsWithCode(ExitCode.software));
+
+          verify(() => progress.fail()).called(1);
+          verify(
+            () => logger.err('Your version of shorebird is out of date.'),
+          ).called(1);
+          verifyNever(() => progress.complete());
+        });
       });
     });
 
@@ -4256,122 +4103,6 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
             equals(symbols.readAsBytesSync()),
           );
         });
-      });
-    });
-
-    group('createSupplementReleaseArtifact', () {
-      late Directory supplementDirectory;
-
-      setUp(() {
-        supplementDirectory = Directory(
-          p.join(projectRoot.path, 'path', 'to', 'supplement'),
-        )..createSync(recursive: true);
-      });
-
-      Future<void> createSupplement() => runWithOverrides(
-        () => codePushClientWrapper.createSupplementReleaseArtifact(
-          appId: app.appId,
-          releaseId: releaseId,
-          platform: ReleasePlatform.ios,
-          supplementDirectoryPath: supplementDirectory.path,
-          arch: 'ios_supplement',
-        ),
-      );
-
-      void stubCreateReleaseArtifact(Object? error) {
-        final stub = when(
-          () => codePushClient.createReleaseArtifact(
-            artifactPath: any(named: 'artifactPath'),
-            appId: any(named: 'appId'),
-            releaseId: any(named: 'releaseId'),
-            arch: any(named: 'arch'),
-            platform: any(named: 'platform'),
-            hash: any(named: 'hash'),
-            canSideload: any(named: 'canSideload'),
-            podfileLockHash: any(named: 'podfileLockHash'),
-          ),
-        );
-        if (error == null) {
-          stub.thenAnswer((_) async {});
-        } else {
-          stub.thenThrow(error);
-        }
-      }
-
-      // Every release artifact upload goes through the same helper, so these
-      // tests cover the failure and conflict handling for every platform.
-      test('exits with code 70 when creating the artifact fails', () async {
-        stubCreateReleaseArtifact(Exception('oh no'));
-
-        await expectLater(createSupplement, exitsWithCode(ExitCode.software));
-        verify(
-          () => progress.fail(
-            'Error uploading supplement artifact: Exception: oh no',
-          ),
-        ).called(1);
-        verifyNever(() => progress.complete());
-      });
-
-      test('logs and continues when the artifact already exists', () async {
-        stubCreateReleaseArtifact(
-          const CodePushConflictException(message: 'exists'),
-        );
-
-        await createSupplement();
-
-        verify(
-          () => logger.info(
-            any(
-              that: contains('supplement artifact already exists, continuing'),
-            ),
-          ),
-        ).called(1);
-        verify(() => progress.complete()).called(1);
-        verifyNever(() => progress.fail(any()));
-      });
-
-      test('completes successfully when the artifact is created', () async {
-        stubCreateReleaseArtifact(null);
-
-        await createSupplement();
-
-        verify(() => progress.complete()).called(1);
-        verifyNever(() => progress.fail(any()));
-        verify(
-          () => codePushClient.createReleaseArtifact(
-            appId: app.appId,
-            artifactPath: any(
-              named: 'artifactPath',
-              that: endsWith('ios_supplement.zip'),
-            ),
-            releaseId: releaseId,
-            arch: 'ios_supplement',
-            platform: ReleasePlatform.ios,
-            hash: any(named: 'hash'),
-            canSideload: false,
-            podfileLockHash: null,
-          ),
-        ).called(1);
-      });
-
-      test('deletes the zipped supplement after uploading it', () async {
-        stubCreateReleaseArtifact(null);
-
-        final systemTemp = createSystemTemp();
-        await runWithSystemTemp(systemTemp, createSupplement);
-
-        expect(systemTemp.listSync(), isEmpty);
-      });
-
-      test('deletes the zipped supplement when the upload fails', () async {
-        stubCreateReleaseArtifact(Exception('oh no'));
-
-        final systemTemp = createSystemTemp();
-        await expectLater(
-          () => runWithSystemTemp(systemTemp, createSupplement),
-          exitsWithCode(ExitCode.software),
-        );
-        expect(systemTemp.listSync(), isEmpty);
       });
     });
 

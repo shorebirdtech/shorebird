@@ -19,9 +19,9 @@ import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/os/operating_system_interface.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_android_artifacts.dart';
-import 'package:shorebird_cli/src/shorebird_command.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
 import 'package:shorebird_cli/src/shorebird_process.dart';
@@ -762,42 +762,33 @@ void main() {
       });
     });
 
-    group('uploadReleaseArtifacts', () {
-      const releaseVersion = '1.0.0';
-      const appId = 'appId';
-      const flutterRevision = 'deadbeef';
-      const flutterVersion = '3.22.0';
-
-      final release = Release(
-        id: 42,
-        appId: appId,
-        version: releaseVersion,
-        flutterRevision: flutterRevision,
-        flutterVersion: flutterVersion,
-        displayName: '1.2.3+1',
-        platforms: const {},
-        createdAt: DateTime(2023),
-        updatedAt: DateTime(2023),
-      );
+    group('releaseArtifactSources', () {
+      late List<ReleaseArtifactSource> artifacts;
 
       setUp(() {
-        when(
-          () => shorebirdAndroidArtifacts.extractAar(
-            packageName: any(named: 'packageName'),
-            buildNumber: any(named: 'buildNumber'),
-            unzipFn: any(named: 'unzipFn'),
+        artifacts = [
+          ReleaseArtifactSource(
+            path: File('libapp.so').path,
+            name: Arch.arm64.arch,
+            arch: Arch.arm64.arch,
+            platform: ReleasePlatform.android,
+            canSideload: false,
           ),
-        ).thenAnswer((_) async => Directory('path'));
+          ReleaseArtifactSource(
+            path: File('release.aar').path,
+            name: 'aar',
+            arch: 'aar',
+            platform: ReleasePlatform.android,
+            canSideload: false,
+          ),
+        ];
         when(
-          () => codePushClientWrapper.createAndroidArchiveReleaseArtifacts(
-            appId: any(named: 'appId'),
-            releaseId: any(named: 'releaseId'),
+          () => codePushClientWrapper.androidArchiveReleaseArtifactSources(
             platform: any(named: 'platform'),
             aarPath: any(named: 'aarPath'),
-            extractedAarDir: any(named: 'extractedAarDir'),
             architectures: any(named: 'architectures'),
           ),
-        ).thenAnswer((_) async => {Arch.arm64});
+        ).thenAnswer((_) async => artifacts);
       });
 
       test(
@@ -809,28 +800,21 @@ void main() {
           );
 
           await runWithOverrides(
-            () => aarReleaser.uploadReleaseArtifacts(
-              release: release,
-              appId: appId,
-            ),
+            () => aarReleaser.releaseArtifactSources(),
           );
 
           expect(aarReleaser.builtArchitectures, equals({Arch.arm64}));
         },
       );
 
-      test('uploads artifacts', () async {
-        await runWithOverrides(
-          () => aarReleaser.uploadReleaseArtifacts(
-            release: release,
-            appId: appId,
-          ),
+      test('returns the android archive artifacts', () async {
+        final result = await runWithOverrides(
+          () => aarReleaser.releaseArtifactSources(),
         );
 
+        expect(result, equals(artifacts));
         verify(
-          () => codePushClientWrapper.createAndroidArchiveReleaseArtifacts(
-            appId: appId,
-            releaseId: release.id,
+          () => codePushClientWrapper.androidArchiveReleaseArtifactSources(
             platform: ReleasePlatform.android,
             aarPath: any(
               named: 'aarPath',
@@ -849,27 +833,23 @@ void main() {
                 ),
               ),
             ),
-            extractedAarDir: Directory('path').path,
             architectures: Arch.values,
           ),
         ).called(1);
       });
 
-      test('extracts the aar checking each entry', () async {
+      test('does not extract the aar', () async {
         await runWithOverrides(
-          () => aarReleaser.uploadReleaseArtifacts(
-            release: release,
-            appId: appId,
-          ),
+          () => aarReleaser.releaseArtifactSources(),
         );
 
-        verify(
+        verifyNever(
           () => shorebirdAndroidArtifacts.extractAar(
             packageName: any(named: 'packageName'),
             buildNumber: any(named: 'buildNumber'),
-            unzipFn: extractVerifiedZip,
+            unzipFn: any(named: 'unzipFn'),
           ),
-        ).called(1);
+        );
       });
     });
 

@@ -15,6 +15,7 @@ import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/doctor.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
@@ -385,34 +386,25 @@ void main() {
       });
     });
 
-    group('uploadReleaseArtifacts', () {
-      const appId = 'my-app';
-      const releaseId = 123;
-      late Release release;
-
-      setUp(() {
-        release = MockRelease();
-        when(() => release.id).thenReturn(releaseId);
-        when(
-          () => codePushClientWrapper.createLinuxReleaseArtifacts(
-            appId: any(named: 'appId'),
-            releaseId: any(named: 'releaseId'),
-            bundle: any(named: 'bundle'),
-          ),
-        ).thenAnswer((_) async {});
-      });
-
-      test('zips and uploads release directory', () async {
-        await runWithOverrides(
-          () => releaser.uploadReleaseArtifacts(release: release, appId: appId),
+    group('releaseArtifactSources', () {
+      test('returns the bundle, to be zipped', () async {
+        final result = await runWithOverrides(
+          () => releaser.releaseArtifactSources(),
         );
-        verify(
-          () => codePushClientWrapper.createLinuxReleaseArtifacts(
-            appId: appId,
-            releaseId: releaseId,
-            bundle: any(named: 'bundle'),
-          ),
-        ).called(1);
+
+        expect(
+          result,
+          equals([
+            ReleaseArtifactSource(
+              path: releaseDirectory.absolute.path,
+              packaging: ReleaseArtifactPackaging.zip,
+              name: 'bundle',
+              arch: primaryLinuxReleaseArtifactArch,
+              platform: ReleasePlatform.linux,
+              canSideload: true,
+            ),
+          ]),
+        );
       });
     });
 

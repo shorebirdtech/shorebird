@@ -19,6 +19,7 @@ import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/os/operating_system_interface.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_android_artifacts.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
@@ -734,41 +735,38 @@ void main() {
       });
     });
 
-    group('uploadReleaseArtifacts', () {
-      const releaseVersion = '1.0.0';
-      const appId = 'appId';
-      const flutterRevision = 'deadbeef';
-      const flutterVersion = '3.22.1';
-
-      final release = Release(
-        id: 42,
-        appId: appId,
-        version: releaseVersion,
-        flutterRevision: flutterRevision,
-        flutterVersion: flutterVersion,
-        displayName: '1.2.3+1',
-        platforms: const {},
-        createdAt: DateTime(2023),
-        updatedAt: DateTime(2023),
-      );
-
+    group('releaseArtifactSources', () {
       late File aabFile;
+      late List<ReleaseArtifactSource> artifacts;
 
       setUp(() {
         aabFile = File(p.join(projectRoot.path, 'app.aab'))..createSync();
+        artifacts = [
+          ReleaseArtifactSource(
+            path: File('libapp.so').path,
+            name: Arch.arm64.arch,
+            arch: Arch.arm64.arch,
+            platform: ReleasePlatform.android,
+            canSideload: false,
+          ),
+          ReleaseArtifactSource(
+            path: aabFile.path,
+            name: 'aab',
+            arch: 'aab',
+            platform: ReleasePlatform.android,
+            canSideload: true,
+          ),
+        ];
 
         when(
-          () => codePushClientWrapper.createAndroidReleaseArtifacts(
-            appId: any(named: 'appId'),
-            releaseId: any(named: 'releaseId'),
+          () => codePushClientWrapper.androidReleaseArtifactSources(
             projectRoot: any(named: 'projectRoot'),
             aabPath: any(named: 'aabPath'),
             platform: any(named: 'platform'),
             architectures: any(named: 'architectures'),
             flavor: any(named: 'flavor'),
-            signing: any(named: 'signing'),
           ),
-        ).thenAnswer((_) async => {Arch.arm64});
+        ).thenAnswer((_) async => artifacts);
         when(
           () => shorebirdAndroidArtifacts.findAab(
             project: any(named: 'project'),
@@ -777,54 +775,22 @@ void main() {
         ).thenReturn(aabFile);
       });
 
-      test('records how the build is signed on its artifacts', () async {
-        const signing = ArtifactSigningRequest(
-          mode: ReleaseSigningMode.managed,
-          keyId: 7,
+      test('returns the android artifacts', () async {
+        final result = await runWithOverrides(
+          () => androidReleaser.releaseArtifactSources(),
         );
-        androidReleaser.signing = signing;
-        await runWithOverrides(
-          () => androidReleaser.uploadReleaseArtifacts(
-            appId: appId,
-            release: release,
-          ),
-        );
+
+        expect(result, equals(artifacts));
         verify(
-          () => codePushClientWrapper.createAndroidReleaseArtifacts(
-            appId: appId,
-            releaseId: release.id,
+          () => codePushClientWrapper.androidReleaseArtifactSources(
             projectRoot: projectRoot.path,
             aabPath: aabFile.path,
             platform: ReleasePlatform.android,
             architectures: Arch.values,
             flavor: androidReleaser.flavor,
-            signing: signing,
           ),
         ).called(1);
       });
-
-      test(
-        'calls codePushClientWrapper.createAndroidReleaseArtifacts',
-        () async {
-          await runWithOverrides(
-            () => androidReleaser.uploadReleaseArtifacts(
-              appId: appId,
-              release: release,
-            ),
-          );
-          verify(
-            () => codePushClientWrapper.createAndroidReleaseArtifacts(
-              appId: appId,
-              releaseId: release.id,
-              projectRoot: projectRoot.path,
-              aabPath: aabFile.path,
-              platform: ReleasePlatform.android,
-              architectures: Arch.values,
-              flavor: androidReleaser.flavor,
-            ),
-          ).called(1);
-        },
-      );
 
       test(
         'narrows builtArchitectures to the ABIs the bundle packaged',
@@ -840,10 +806,7 @@ void main() {
           );
 
           await runWithOverrides(
-            () => androidReleaser.uploadReleaseArtifacts(
-              appId: appId,
-              release: release,
-            ),
+            () => androidReleaser.releaseArtifactSources(),
           );
 
           expect(androidReleaser.builtArchitectures, equals({Arch.arm64}));

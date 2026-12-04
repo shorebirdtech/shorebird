@@ -18,6 +18,7 @@ import 'package:shorebird_cli/src/extensions/directory.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
@@ -234,14 +235,33 @@ abstract class Releaser {
     }
   }
 
-  /// Uploads the release artifacts to the CodePush server.
+  /// Returns the artifacts of the release that was built, where the build
+  /// left them, and how each is packaged for upload. Nothing is copied or
+  /// written: a file Shorebird uploads that the build didn't write as is
+  /// (e.g. each architecture's compiled Dart code, inside an app bundle) is
+  /// taken from the build's output as it is uploaded.
+  ///
+  /// The supplement artifact is described separately, by
+  /// [supplementArtifactSource].
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources();
+
+  /// Uploads the release artifacts to the CodePush server: each of
+  /// [releaseArtifactSources], packaged as it is uploaded (see
+  /// [ReleaseArtifactPackaging]).
   ///
   /// The supplement artifact is uploaded separately, by
   /// [uploadSupplementArtifact].
   Future<void> uploadReleaseArtifacts({
     required Release release,
     required String appId,
-  });
+  }) async {
+    await codePushClientWrapper.uploadReleaseArtifacts(
+      appId: appId,
+      releaseId: release.id,
+      sources: await releaseArtifactSources(),
+      signing: signing,
+    );
+  }
 
   /// Creates a copy of [metadata] with releaser-specific fields updated.
   Future<UpdateReleaseMetadata> updatedReleaseMetadata(
@@ -600,6 +620,28 @@ abstract class Releaser {
     return supplementDir;
   }
 
+  /// Returns the supplement artifact (e.g. obfuscation map), assembled
+  /// where [assembleSupplementDirectory] puts it. Null if the build has no
+  /// supplement.
+  ReleaseArtifactSource? supplementArtifactSource() {
+    final supplementDir = assembleSupplementDirectory();
+    if (supplementDir == null) return null;
+    return ReleaseArtifactSource(
+      path: supplementDir.absolute.path,
+      packaging: ReleaseArtifactPackaging.zip,
+      zipName: supplementArtifactArch,
+      name: 'supplement',
+      arch: supplementArtifactArch,
+      platform: releaseType.releasePlatform,
+      // Supplements are auxiliary snapshot metadata used during patching and
+      // can't produce a working app on their own, so sideloading isn't
+      // applicable. They contain only Dart snapshot metadata (e.g. class
+      // tables, dispatch tables) and have no dependency on native pods, so
+      // no podfile lock hash is passed either.
+      canSideload: false,
+    );
+  }
+
   /// Extracts a SBSY v1 index from each architecture's debug info when
   /// [crashReportingEnabled] is true, so a crash report's program counter
   /// offsets can be named without reading or uploading raw DWARF.
@@ -638,17 +680,15 @@ abstract class Releaser {
     required String appId,
     required int releaseId,
   }) async {
-    final supplementDir = assembleSupplementDirectory();
-    if (supplementDir != null) {
-      await codePushClientWrapper.createSupplementReleaseArtifact(
-        appId: appId,
-        releaseId: releaseId,
-        platform: releaseType.releasePlatform,
-        supplementDirectoryPath: supplementDir.path,
-        arch: supplementArtifactArch,
-        signing: signing,
-      );
-    }
+    final supplement = supplementArtifactSource();
+    if (supplement == null) return;
+    await codePushClientWrapper.uploadReleaseArtifacts(
+      appId: appId,
+      releaseId: releaseId,
+      sources: [supplement],
+      signing: signing,
+      message: 'Uploading supplement artifacts',
+    );
   }
 
   /// Uploads each architecture's SBSY v1 symbol index when

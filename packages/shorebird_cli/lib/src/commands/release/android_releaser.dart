@@ -12,10 +12,10 @@ import 'package:shorebird_cli/src/doctor.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_android_artifacts.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
-import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 
 /// {@template android_releaser}
 /// Functions to create an Android release.
@@ -29,8 +29,8 @@ class AndroidReleaser extends Releaser {
   });
 
   /// The architectures the built app bundle actually produced, once
-  /// [uploadReleaseArtifacts] has inspected it.
-  Set<Arch>? _uploadedArchitectures;
+  /// [releaseArtifactSources] has inspected it.
+  Set<Arch>? _preparedArchitectures;
 
   @override
   ReleaseType get releaseType => ReleaseType.android;
@@ -42,7 +42,7 @@ class AndroidReleaser extends Releaser {
   };
 
   @override
-  Set<Arch> get builtArchitectures => _uploadedArchitectures ?? architectures;
+  Set<Arch> get builtArchitectures => _preparedArchitectures ?? architectures;
 
   @override
   String get supplementPlatformSubdir => 'android';
@@ -89,7 +89,7 @@ class AndroidReleaser extends Releaser {
 
   @override
   Future<FileSystemEntity> buildReleaseArtifacts() async {
-    _uploadedArchitectures = null;
+    _preparedArchitectures = null;
     // The APK is built after the obfuscation map check, with the same
     // arguments as the AAB.
     final (aab, buildArgs, base64PublicKey) = await runReleaseBuild(
@@ -168,25 +168,23 @@ class AndroidReleaser extends Releaser {
   }
 
   @override
-  Future<void> uploadReleaseArtifacts({
-    required String appId,
-    required Release release,
-  }) async {
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources() async {
     final aabFile = shorebirdAndroidArtifacts.findAab(
       project: projectRoot,
       flavor: flavor,
     );
-    _uploadedArchitectures = await codePushClientWrapper
-        .createAndroidReleaseArtifacts(
-          appId: appId,
-          releaseId: release.id,
-          projectRoot: projectRoot.path,
-          aabPath: aabFile.path,
-          platform: releaseType.releasePlatform,
-          architectures: architectures,
-          flavor: flavor,
-          signing: signing,
-        );
+    final artifacts = await codePushClientWrapper.androidReleaseArtifactSources(
+      projectRoot: projectRoot.path,
+      aabPath: aabFile.path,
+      platform: releaseType.releasePlatform,
+      architectures: architectures,
+      flavor: flavor,
+    );
+    _preparedArchitectures = {
+      for (final arch in architectures)
+        if (artifacts.any((artifact) => artifact.arch == arch.arch)) arch,
+    };
+    return artifacts;
   }
 
   @override

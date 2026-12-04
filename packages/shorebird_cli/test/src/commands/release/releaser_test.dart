@@ -15,6 +15,7 @@ import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/config/config.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
@@ -78,11 +79,17 @@ class _TestReleaser extends Releaser {
     required FileSystemEntity releaseArtifactRoot,
   }) async => '1.0.0';
 
+  /// What [releaseArtifactSources] returns.
+  List<ReleaseArtifactSource> artifacts = const [];
+
+  /// What [releaseArtifactSources] throws, if anything.
+  Exception? prepareError;
+
   @override
-  Future<void> uploadReleaseArtifacts({
-    required Release release,
-    required String appId,
-  }) async {}
+  Future<List<ReleaseArtifactSource>> releaseArtifactSources() async {
+    if (prepareError != null) throw prepareError!;
+    return artifacts;
+  }
 }
 
 void main() {
@@ -128,7 +135,9 @@ void main() {
     }
 
     setUpAll(() {
+      registerFallbackValue(Directory(''));
       registerFallbackValue(ReleasePlatform.linux);
+      registerFallbackValue(<ReleaseArtifactSource>[]);
       registerFallbackValue(File(''));
       registerFallbackValue(SymbolImage.release);
       registerFallbackValue(SymbolsFormat.sbsymbols);
@@ -1264,16 +1273,141 @@ void main() {
       );
     });
 
+    group('uploadReleaseArtifacts', () {
+      const appId = 'test-app-id';
+      late Release release;
+      late List<ReleaseArtifactSource> sources;
+
+      setUp(() {
+        release = MockRelease();
+        when(() => release.id).thenReturn(42);
+        sources = [
+          const ReleaseArtifactSource(
+            path: 'bundle',
+            packaging: ReleaseArtifactPackaging.zip,
+            name: 'bundle',
+            arch: 'bundle',
+            platform: ReleasePlatform.linux,
+            canSideload: true,
+          ),
+        ];
+        releaser.artifacts = sources;
+        when(
+          () => codePushClientWrapper.uploadReleaseArtifacts(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            sources: any(named: 'sources'),
+            signing: any(named: 'signing'),
+          ),
+        ).thenAnswer((_) async {});
+      });
+
+      test('uploads the release artifact sources to the release, with how '
+          'the build is signed', () async {
+        const signing = ArtifactSigningRequest(
+          mode: ReleaseSigningMode.managed,
+          keyId: 7,
+        );
+        releaser.signing = signing;
+
+        await runWithOverrides(
+          () => releaser.uploadReleaseArtifacts(release: release, appId: appId),
+        );
+
+        verify(
+          () => codePushClientWrapper.uploadReleaseArtifacts(
+            appId: appId,
+            releaseId: 42,
+            sources: sources,
+            signing: signing,
+          ),
+        ).called(1);
+      });
+
+      test('uploads nothing when describing the artifacts fails', () async {
+        releaser.prepareError = Exception('oops');
+
+        await expectLater(
+          () => runWithOverrides(
+            () =>
+                releaser.uploadReleaseArtifacts(release: release, appId: appId),
+          ),
+          throwsA(isA<Exception>()),
+        );
+
+        verifyNever(
+          () => codePushClientWrapper.uploadReleaseArtifacts(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            sources: any(named: 'sources'),
+            signing: any(named: 'signing'),
+          ),
+        );
+      });
+    });
+
+    group('supplementArtifactSource', () {
+      test('returns null when there is no supplement', () {
+        when(
+          () => artifactManager.getReleaseSupplementDirectory(
+            platformSubdir: any(named: 'platformSubdir'),
+            create: any(named: 'create'),
+          ),
+        ).thenReturn(null);
+
+        final result = runWithOverrides(releaser.supplementArtifactSource);
+
+        expect(result, isNull);
+      });
+
+      test('returns the assembled supplement directory, where it is, to be '
+          'zipped as its arch', () {
+        setObfuscate(enabled: true);
+        File(obfuscationMapPath()).createSync(recursive: true);
+        final supplementDir = Directory(
+          p.join(projectRoot.path, 'build', 'test', 'shorebird'),
+        )..createSync(recursive: true);
+        when(
+          () => artifactManager.getReleaseSupplementDirectory(
+            platformSubdir: any(named: 'platformSubdir'),
+            create: any(named: 'create'),
+          ),
+        ).thenReturn(supplementDir);
+
+        final result = runWithOverrides(releaser.supplementArtifactSource);
+
+        expect(
+          result,
+          equals(
+            ReleaseArtifactSource(
+              path: supplementDir.absolute.path,
+              packaging: ReleaseArtifactPackaging.zip,
+              zipName: 'test_supplement',
+              name: 'supplement',
+              arch: 'test_supplement',
+              platform: ReleasePlatform.linux,
+              canSideload: false,
+            ),
+          ),
+        );
+        expect(
+          File(
+            p.join(supplementDir.path, 'obfuscation_map.json'),
+          ).existsSync(),
+          isTrue,
+        );
+      });
+    });
+
     group('uploadSupplementArtifact', () {
       setUp(() {
         when(
-          () => codePushClientWrapper.createSupplementReleaseArtifact(
+          () => codePushClientWrapper.uploadReleaseArtifacts(
             appId: any(named: 'appId'),
             releaseId: any(named: 'releaseId'),
-            platform: any(named: 'platform'),
-            supplementDirectoryPath: any(named: 'supplementDirectoryPath'),
-            arch: any(named: 'arch'),
+            sources: any(named: 'sources'),
             signing: any(named: 'signing'),
+            message: any(named: 'message'),
           ),
         ).thenAnswer((_) async {});
       });
@@ -1291,48 +1425,65 @@ void main() {
         );
 
         verifyNever(
-          () => codePushClientWrapper.createSupplementReleaseArtifact(
+          () => codePushClientWrapper.uploadReleaseArtifacts(
             appId: any(named: 'appId'),
             releaseId: any(named: 'releaseId'),
-            platform: any(named: 'platform'),
-            supplementDirectoryPath: any(named: 'supplementDirectoryPath'),
-            arch: any(named: 'arch'),
+            sources: any(named: 'sources'),
+            signing: any(named: 'signing'),
+            message: any(named: 'message'),
           ),
         );
       });
 
-      test('uploads the supplement directory when there is one', () async {
-        setObfuscate(enabled: true);
-        File(obfuscationMapPath()).createSync(recursive: true);
-        final supplementDir = Directory(
-          p.join(projectRoot.path, 'build', 'test', 'shorebird'),
-        )..createSync(recursive: true);
-        when(
-          () => artifactManager.getReleaseSupplementDirectory(
-            platformSubdir: any(named: 'platformSubdir'),
-            create: any(named: 'create'),
-          ),
-        ).thenReturn(supplementDir);
-        const signing = ArtifactSigningRequest(
-          mode: ReleaseSigningMode.managed,
-          keyId: 7,
-        );
-        releaser.signing = signing;
+      group('when there is a supplement', () {
+        late Directory supplementDir;
 
-        await runWithOverrides(
-          () => releaser.uploadSupplementArtifact(appId: 'app', releaseId: 1),
-        );
+        setUp(() {
+          setObfuscate(enabled: true);
+          File(obfuscationMapPath()).createSync(recursive: true);
+          supplementDir = Directory(
+            p.join(projectRoot.path, 'build', 'test', 'shorebird'),
+          )..createSync(recursive: true);
+          when(
+            () => artifactManager.getReleaseSupplementDirectory(
+              platformSubdir: any(named: 'platformSubdir'),
+              create: any(named: 'create'),
+            ),
+          ).thenReturn(supplementDir);
+        });
 
-        verify(
-          () => codePushClientWrapper.createSupplementReleaseArtifact(
-            appId: 'app',
-            releaseId: 1,
-            platform: ReleasePlatform.linux,
-            supplementDirectoryPath: supplementDir.path,
-            arch: 'test_supplement',
-            signing: signing,
-          ),
-        ).called(1);
+        test('uploads the supplement directory, with how the build is '
+            'signed', () async {
+          const signing = ArtifactSigningRequest(
+            mode: ReleaseSigningMode.managed,
+            keyId: 7,
+          );
+          releaser.signing = signing;
+
+          await runWithOverrides(
+            () => releaser.uploadSupplementArtifact(appId: 'app', releaseId: 1),
+          );
+
+          verify(
+            () => codePushClientWrapper.uploadReleaseArtifacts(
+              appId: 'app',
+              releaseId: 1,
+              sources: [
+                ReleaseArtifactSource(
+                  path: supplementDir.absolute.path,
+                  packaging: ReleaseArtifactPackaging.zip,
+                  zipName: 'test_supplement',
+                  name: 'supplement',
+                  arch: 'test_supplement',
+                  platform: ReleasePlatform.linux,
+                  canSideload: false,
+                ),
+              ],
+              signing: signing,
+              message: 'Uploading supplement artifacts',
+            ),
+          ).called(1);
+        });
       });
     });
   });
