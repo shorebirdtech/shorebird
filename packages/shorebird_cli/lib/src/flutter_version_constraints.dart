@@ -200,19 +200,20 @@ final libappStrippedByAgpConstraint = FlutterSupportConstraint(
 /// doesn't need the `allow-unsigned-executable-memory` entitlement; an app
 /// that includes x86_64 still does, since x86_64 loads the patch directly.
 ///
-/// #395 first ships in a re-cut of 3.50.1, so the 3.50.1 cut made before it
-/// is excluded by revision.
+/// #395 first ships in a re-cut of 3.50.1, so the 3.50.1 revisions a CLI
+/// has pinned from before it are excluded by revision.
 final macosArm64InterpreterConstraint = FlutterSupportConstraint(
   minVersion: Version(3, 50, 1),
   excludedRevisions: {
-    // The flutter_release/3.50.1 head from 2026-12-01 to this re-cut.
+    // Pinned by Shorebird 1.6.146.
+    'dacfe2e5552bec9b1aa88591fc159fe9665e1a81',
     macosArm64InterpreterFirst3501Revision,
   },
 );
 
-/// The first flutter_release/3.50.1 head, cut before
-/// shorebirdtech/flutter#395: its macOS arm64 engine loads patch machine
-/// code.
+/// The first flutter_release/3.50.1 head (pinned from Shorebird 1.6.152),
+/// cut before shorebirdtech/flutter#395: its macOS arm64 engine loads patch
+/// machine code.
 const macosArm64InterpreterFirst3501Revision =
     'f869ab46a4cd881c9d7ce688d17614d530a8711f';
 

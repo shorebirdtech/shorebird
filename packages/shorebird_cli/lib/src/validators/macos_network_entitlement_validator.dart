@@ -208,9 +208,7 @@ The command you are running must be run within a Flutter app project that suppor
   static const _executableMemoryHint =
       'Add the entitlement to that file, or build for Apple Silicon only '
       '(flutter config --enable-macos-arm64-only) with Flutter 3.50.1 or '
-      'later. The first cut of 3.50.1 (f869ab4) still loads arm64 patches '
-      'as machine code: upgrade Shorebird, or pass --flutter-version 3.50.1 '
-      'for the current cut.';
+      'later (not its first cut, f869ab4).';
 
   /// Flutter's setting that builds macOS release and profile apps for arm64
   /// only, rather than universal (arm64 and x86_64).
