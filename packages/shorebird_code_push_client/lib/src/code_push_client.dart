@@ -6,7 +6,6 @@ import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 import 'package:shorebird_code_push_client/src/version.dart';
-import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
 
 /// {@template code_push_exception}
 /// Base class for all CodePush exceptions.
@@ -986,6 +985,56 @@ class CodePushClient {
     if (!response.isSuccess) {
       throw _parseErrorResponse(response.statusCode, response.body);
     }
+  }
+
+  /// Gets whether the release with [releaseId] is production on each of its
+  /// iOS and Android platforms, and why.
+  ///
+  /// Platforms the release does not have are absent from the answer.
+  Future<ReleaseProduction> getReleaseProduction({
+    required String appId,
+    required int releaseId,
+  }) async {
+    final response = await _httpClient.get(
+      Uri.parse('$_v1/apps/$appId/releases/$releaseId/production'),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+
+    return ReleaseProduction.fromJson(
+      json.decode(response.body) as Json,
+    );
+  }
+
+  /// Sets the production [setting] of the [platform] of the release with
+  /// [releaseId].
+  ///
+  /// Returns the platform's production answer with the new setting applied.
+  /// The server answers 404 when the release has no [platform].
+  Future<ReleasePlatformProduction> setReleasePlatformProduction({
+    required String appId,
+    required int releaseId,
+    required ReleasePlatform platform,
+    required ReleaseProductionSetting setting,
+  }) async {
+    final response = await _httpClient.put(
+      Uri.parse(
+        '$_v1/apps/$appId/releases/$releaseId/production/${platform.value}',
+      ),
+      body: json.encode(
+        SetReleasePlatformProductionRequest(setting: setting.value).toJson(),
+      ),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+
+    return ReleasePlatformProduction.fromJson(
+      json.decode(response.body) as Json,
+    );
   }
 
   /// Delete the app with the provided [appId].

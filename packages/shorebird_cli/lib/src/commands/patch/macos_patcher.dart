@@ -28,9 +28,10 @@ import 'package:shorebird_cli/src/validators/validators.dart';
 /// patches are built the Apple way and share their code with iOS through
 /// [ApplePatcherMixin] instead. Unlike Linux and Windows, a macOS patch:
 ///
-/// - covers two architectures (arm64 and x86_64), each with its own AOT
-///   snapshot built by `gen_snapshot`, rather than one x86_64 library taken
-///   from the `flutter build` output;
+/// - covers each architecture the release has a slice for (arm64 and
+///   x86_64 for a universal app), each with its own AOT snapshot built by
+///   `gen_snapshot`, rather than one x86_64 library taken from the
+///   `flutter build` output;
 /// - is diffed against a per-architecture diff base generated from the
 ///   release by `analyze_snapshot`, rather than against the raw library in the
 ///   release archive;
@@ -224,18 +225,31 @@ class MacosPatcher extends Patcher
         ),
       );
 
-      final arm64DiffBase = await _diffBase(
-        releaseArtifact: releaseArtifactFile,
-        analyzeSnapshot: ShorebirdArtifact.analyzeSnapshotMacosArm64,
-        outputDirectory: Directory(p.join(diffBaseDirectory.path, 'arm64')),
-      );
-      final x64DiffBase = await _diffBase(
-        releaseArtifact: releaseArtifactFile,
-        analyzeSnapshot: ShorebirdArtifact.analyzeSnapshotMacosX64,
-        outputDirectory: Directory(p.join(diffBaseDirectory.path, 'x64')),
-      );
+      // A release built for one architecture (an Apple Silicon-only app)
+      // has no slice for the other, and analyze_snapshot fails to load a
+      // slice that isn't there. Devices of that architecture can't install
+      // the release, so the patch has nothing to ship for it either. A
+      // binary whose slices can't be read counts as universal.
+      final releaseArchs =
+          MachO.architectures(releaseArtifactFile) ??
+          const {Arch.arm64, Arch.x86_64};
 
-      final linkArm64 = releaseLinksArm64(supplementDirectory);
+      const analyzeSnapshots = {
+        Arch.arm64: ShorebirdArtifact.analyzeSnapshotMacosArm64,
+        Arch.x86_64: ShorebirdArtifact.analyzeSnapshotMacosX64,
+      };
+      final diffBases = <Arch, File>{};
+      for (final arch in analyzeSnapshots.keys.where(releaseArchs.contains)) {
+        diffBases[arch] = await _diffBase(
+          releaseArtifact: releaseArtifactFile,
+          analyzeSnapshot: analyzeSnapshots[arch]!,
+          outputDirectory: Directory(p.join(diffBaseDirectory.path, arch.arch)),
+        );
+      }
+
+      final linkArm64 =
+          diffBases.containsKey(Arch.arm64) &&
+          releaseLinksArm64(supplementDirectory);
       if (linkArm64) {
         await linkPatch(
           releaseArtifactFile: releaseArtifactFile,
@@ -251,26 +265,24 @@ class MacosPatcher extends Patcher
         );
       }
 
+      final patchArtifactPaths = {
+        Arch.arm64: linkArm64 ? _arm64VmcodeOutputPath : _arm64AotOutputPath,
+        Arch.x86_64: _x64AotOutputPath,
+      };
       final createDiffProgress = logger.progress('Creating patch artifacts');
-      final arm64Bundle = await createDiffBundle(
-        arch: Arch.arm64,
-        releaseArtifactPath: arm64DiffBase.path,
-        patchArtifactPath: linkArm64
-            ? _arm64VmcodeOutputPath
-            : _arm64AotOutputPath,
-        progress: createDiffProgress,
-        podfileLockHash: shorebirdEnv.macosPodfileLockHash,
-      );
-      final x64Bundle = await createDiffBundle(
-        arch: Arch.x86_64,
-        releaseArtifactPath: x64DiffBase.path,
-        patchArtifactPath: _x64AotOutputPath,
-        progress: createDiffProgress,
-        podfileLockHash: shorebirdEnv.macosPodfileLockHash,
-      );
+      final bundles = <Arch, PatchArtifactBundle>{};
+      for (final MapEntry(key: arch, value: diffBase) in diffBases.entries) {
+        bundles[arch] = await createDiffBundle(
+          arch: arch,
+          releaseArtifactPath: diffBase.path,
+          patchArtifactPath: patchArtifactPaths[arch]!,
+          progress: createDiffProgress,
+          podfileLockHash: shorebirdEnv.macosPodfileLockHash,
+        );
+      }
       createDiffProgress.complete();
 
-      return {Arch.x86_64: x64Bundle, Arch.arm64: arm64Bundle};
+      return bundles;
     } finally {
       releaseAppDirectory.deleteTemporarySync();
       diffBaseDirectory.deleteTemporarySync();
@@ -278,7 +290,7 @@ class MacosPatcher extends Patcher
   }
 
   /// The file a patch is diffed against for one architecture of
-  /// [releaseArtifact] (the release's universal App.framework/App).
+  /// [releaseArtifact] (the release's App.framework/App).
   ///
   /// Engines that publish the macOS analyze_snapshot executables apply
   /// patches to just the Dart snapshot regions of the installed binary, so

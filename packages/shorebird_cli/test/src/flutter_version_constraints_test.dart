@@ -85,6 +85,23 @@ void main() {
       );
     });
 
+    test('an excluded revision at the floor does not satisfy', () {
+      expect(
+        macosArm64InterpreterConstraint.isSatisfiedBy(
+          version: Version(3, 50, 1),
+          revision: macosArm64InterpreterFirst3501Revision,
+        ),
+        isFalse,
+      );
+      expect(
+        macosArm64InterpreterConstraint.isSatisfiedBy(
+          version: Version(3, 50, 1),
+          revision: revision,
+        ),
+        isTrue,
+      );
+    });
+
     test('an allowed revision below the floor still satisfies', () {
       expect(
         updaterPatchErrorFixConstraint.isSatisfiedBy(

@@ -64,7 +64,6 @@ class PatchAdoptionEntry {
   final bool isRolledBack;
 
   /// The platforms whose patch under this number is rolled back.
-  /// Unstable: this may change shape until patch linking ships.
   final List<ReleasePlatform>? rolledBackPlatforms;
 
   /// The adoption series. Exactly one point (`period: null`) when no

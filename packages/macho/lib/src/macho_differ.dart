@@ -1,6 +1,7 @@
 // cspell:words adrp chkstk cstring cstrings dsym dsyms dylib dylibs funcs
 // cspell:words linkedit ltmp methname objc pext reexport symtab typeref
-// cspell:words undetailed
+// cspell:words undetailed vmaddr
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:macho/src/macho_parser.dart';
@@ -519,9 +520,11 @@ class MachODiffer {
 
     // 7. Constant and initialized data (__DATA,__const, __DATA,__data, etc.).
     final constAlignments = _compareConstSections(
-      oldSlice.constSections,
-      newSlice.constSections,
-      differences,
+      oldSlice: oldSlice,
+      newSlice: newSlice,
+      oldDsymSlice: oldDsymSlice,
+      newDsymSlice: newDsymSlice,
+      differences: differences,
     );
 
     // 8. Symbol table & export trie (with unused ___chkstk_darwin filter).
@@ -738,22 +741,65 @@ class MachODiffer {
     }
   }
 
-  Map<String, _SectionByteAlignment> _compareConstSections(
-    Map<String, Uint8List> oldConsts,
-    Map<String, Uint8List> newConsts,
-    List<MachODifference> differences,
-  ) {
+  Map<String, _SectionByteAlignment> _compareConstSections({
+    required MachOSlice oldSlice,
+    required MachOSlice newSlice,
+    required MachOSlice? oldDsymSlice,
+    required MachOSlice? newDsymSlice,
+    required List<MachODifference> differences,
+  }) {
+    final oldConsts = oldSlice.constSections;
+    final newConsts = newSlice.constSections;
     final alignments = <String, _SectionByteAlignment>{};
     final commonKeys = oldConsts.keys.toSet().intersection(
       newConsts.keys.toSet(),
     );
+    final hasFixups =
+        oldSlice.chainedFixups.isNotEmpty || newSlice.chainedFixups.isNotEmpty;
+    final sectionFixups =
+        <String, (Map<int, MachOChainedFixup>, Map<int, MachOChainedFixup>)>{};
+
     for (final key in commonKeys) {
-      final alignment = _SectionByteAlignment.align(
-        oldConsts[key]!,
-        newConsts[key]!,
+      final oldBytes = oldConsts[key]!;
+      final newBytes = newConsts[key]!;
+      Uint8List? oldSlotPos;
+      Uint8List? newSlotPos;
+      if (hasFixups) {
+        final oldMap = _sectionFixups(oldSlice, key, oldBytes.length);
+        final newMap = _sectionFixups(newSlice, key, newBytes.length);
+        if (oldMap.isNotEmpty || newMap.isNotEmpty) {
+          sectionFixups[key] = (oldMap, newMap);
+          oldSlotPos = _buildSlotMask(oldBytes.length, oldMap.keys);
+          newSlotPos = _buildSlotMask(newBytes.length, newMap.keys);
+        }
+      }
+      alignments[key] = _SectionByteAlignment.align(
+        oldBytes,
+        newBytes,
+        oldSlotPos: oldSlotPos,
+        newSlotPos: newSlotPos,
       );
-      alignments[key] = alignment;
-      if (!alignment.isCompleteMatch) {
+    }
+
+    _FixupTargetContext? oldCtx;
+    _FixupTargetContext? newCtx;
+    for (final key in commonKeys) {
+      final alignment = alignments[key]!;
+      var equal = alignment.isCompleteMatch;
+      final fixupPair = sectionFixups[key];
+      if (equal && fixupPair != null) {
+        oldCtx ??= _FixupTargetContext(oldSlice, dsymSlice: oldDsymSlice);
+        newCtx ??= _FixupTargetContext(newSlice, dsymSlice: newDsymSlice);
+        equal = _sectionFixupsMatch(
+          fixupPair.$1,
+          fixupPair.$2,
+          alignment,
+          oldCtx,
+          newCtx,
+          alignments,
+        );
+      }
+      if (!equal) {
         differences.add(
           MachODifference(
             kind: MachODifferenceKind.dataChanged,
@@ -763,6 +809,85 @@ class MachODiffer {
       }
     }
     return alignments;
+  }
+
+  static Map<int, MachOChainedFixup> _sectionFixups(
+    MachOSlice slice,
+    String sectionKey,
+    int byteLength,
+  ) {
+    if (slice.chainedFixups.isEmpty) return const {};
+    for (final s in slice.sections) {
+      if (s.fullName != sectionKey) continue;
+      final start = s.addr;
+      final end = start + byteLength;
+      return {
+        for (final f in slice.chainedFixups.values)
+          if (f.address >= start && f.address + 8 <= end) f.address - start: f,
+      };
+    }
+    return const {};
+  }
+
+  static Uint8List _buildSlotMask(int length, Iterable<int> slotOffsets) {
+    final mask = Uint8List(length);
+    for (final offset in slotOffsets) {
+      for (var k = 0; k < 8; k++) {
+        mask[offset + k] = k + 1;
+      }
+    }
+    return mask;
+  }
+
+  static bool _sectionFixupsMatch(
+    Map<int, MachOChainedFixup> oldFixups,
+    Map<int, MachOChainedFixup> newFixups,
+    _SectionByteAlignment alignment,
+    _FixupTargetContext oldCtx,
+    _FixupTargetContext newCtx,
+    Map<String, _SectionByteAlignment> alignments,
+  ) {
+    for (final MapEntry(key: oldOff, value: oldFixup) in oldFixups.entries) {
+      final newFixup = newFixups[alignment.mapOldToNew(oldOff)!]!;
+      if (!_fixupsEqual(oldFixup, newFixup, oldCtx, newCtx, alignments)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool _fixupsEqual(
+    MachOChainedFixup oldFixup,
+    MachOChainedFixup newFixup,
+    _FixupTargetContext oldCtx,
+    _FixupTargetContext newCtx,
+    Map<String, _SectionByteAlignment> alignments,
+  ) {
+    if (oldFixup.isBind != newFixup.isBind) return false;
+    if (oldFixup.isBind) {
+      return oldFixup.symbolName == newFixup.symbolName &&
+          oldFixup.addend == newFixup.addend &&
+          oldFixup.isWeakImport == newFixup.isWeakImport &&
+          oldCtx.resolveLib(oldFixup.libOrdinal) ==
+              newCtx.resolveLib(newFixup.libOrdinal);
+    }
+    final oldTarget = oldFixup.target!;
+    final newTarget = newFixup.target!;
+    if ((oldTarget >>> 56) != (newTarget >>> 56)) return false;
+    const low56Mask = (1 << 56) - 1;
+    final oldRes = oldCtx.resolveAddress(oldTarget & low56Mask);
+    final newRes = newCtx.resolveAddress(newTarget & low56Mask);
+    if (oldRes.kind != newRes.kind || oldRes.name != newRes.name) return false;
+    if (oldRes.kind == _RebaseTargetKind.sectionOffset) {
+      final alignment = alignments[oldRes.name];
+      if (alignment != null) {
+        final mappedNew = alignment.mapOldToNew(oldRes.offset);
+        if (mappedNew != null) return mappedNew == newRes.offset;
+        return oldRes.offset == newRes.offset &&
+            !alignment.isNewOffsetMapped(newRes.offset);
+      }
+    }
+    return oldRes.offset == newRes.offset;
   }
 
   Set<String> _compareSymbols({
@@ -1141,6 +1266,109 @@ class _SemanticSymbol {
   }
 }
 
+enum _RebaseTargetKind { cstring, got, symbol, sectionOffset, raw }
+
+typedef _ResolvedRebaseTarget = ({
+  _RebaseTargetKind kind,
+  String name,
+  int offset,
+});
+
+class _FixupTargetContext {
+  _FixupTargetContext(MachOSlice slice, {MachOSlice? dsymSlice})
+    : _slice = slice,
+      _cstringByAddr = _buildCstringMap(slice),
+      _symbolByAddr = _buildSymbolMap(slice, dsymSlice: dsymSlice);
+
+  final MachOSlice _slice;
+  final Map<int, String> _cstringByAddr;
+  final Map<int, String> _symbolByAddr;
+
+  String resolveLib(int libOrdinal) =>
+      libOrdinal >= 1 && libOrdinal <= _slice.dylibs.length
+      ? _slice.dylibs[libOrdinal - 1].name
+      : '#$libOrdinal';
+
+  _ResolvedRebaseTarget resolveAddress(int addr) {
+    final cstring = _cstringByAddr[addr];
+    if (cstring != null) {
+      return (kind: _RebaseTargetKind.cstring, name: cstring, offset: 0);
+    }
+    final gotName = _slice.gotSymbolNames[addr];
+    if (gotName != null) {
+      return (kind: _RebaseTargetKind.got, name: gotName, offset: 0);
+    }
+    final symName = _slice.stubTargetNames[addr] ?? _symbolByAddr[addr];
+    if (symName != null) {
+      return (kind: _RebaseTargetKind.symbol, name: symName, offset: 0);
+    }
+    for (final s in _slice.sections) {
+      if (addr >= s.addr && addr < s.addr + s.size) {
+        return (
+          kind: _RebaseTargetKind.sectionOffset,
+          name: s.fullName,
+          offset: addr - s.addr,
+        );
+      }
+    }
+    return (kind: _RebaseTargetKind.raw, name: '', offset: addr);
+  }
+
+  static Map<int, String> _buildCstringMap(MachOSlice slice) {
+    final result = <int, String>{};
+    for (final s in slice.sections) {
+      if (s.segname != '__TEXT' || s.sectname != '__cstring') continue;
+      var start = 0;
+      for (var i = 0; i < s.bytes.length; i++) {
+        if (s.bytes[i] != 0) continue;
+        result[s.addr + start] = utf8.decode(
+          s.bytes.sublist(start, i),
+          allowMalformed: true,
+        );
+        start = i + 1;
+      }
+    }
+    return result;
+  }
+
+  static Map<int, String> _buildSymbolMap(
+    MachOSlice slice, {
+    MachOSlice? dsymSlice,
+  }) {
+    final result = <int, String>{};
+    final textStart = slice.textSection?.addr ?? 0;
+    var textSegVmaddr = 0;
+    for (final seg in slice.segments) {
+      if (seg.name == '__TEXT') {
+        textSegVmaddr = seg.vmaddr;
+        break;
+      }
+    }
+    void addSymbols(List<MachOSymbol> symbols) {
+      for (final externalPass in const [false, true]) {
+        for (final sym in symbols) {
+          if (sym.isDefinedInSection &&
+              sym.isExternal == externalPass &&
+              sym.name.isNotEmpty &&
+              !sym.name.startsWith('ltmp')) {
+            result[sym.nValue] = sym.name;
+          }
+        }
+      }
+    }
+
+    addSymbols(slice.symbols);
+    for (final exp in slice.exportedSymbols) {
+      if (!exp.isReexport && exp.name.isNotEmpty) {
+        final base = exp.offset < textStart ? textStart : textSegVmaddr;
+        result[base + exp.offset] = exp.name;
+      }
+    }
+    if (dsymSlice != null) addSymbols(dsymSlice.symbols);
+    return result;
+  }
+}
+
 typedef _AlignedRun = ({int oldStart, int newStart, int length});
 
 class _SectionByteAlignment {
@@ -1151,8 +1379,17 @@ class _SectionByteAlignment {
   }) : _runsByOld = runsByOld,
        _runsByNew = runsByNew;
 
-  factory _SectionByteAlignment.align(Uint8List oldBytes, Uint8List newBytes) {
-    if (MachODiffer._bytesEqual(oldBytes, newBytes)) {
+  factory _SectionByteAlignment.align(
+    Uint8List oldBytes,
+    Uint8List newBytes, {
+    Uint8List? oldSlotPos,
+    Uint8List? newSlotPos,
+  }) {
+    final hasMask = oldSlotPos != null && newSlotPos != null;
+    final directEqual = hasMask
+        ? _maskedEqual(oldBytes, newBytes, oldSlotPos, newSlotPos)
+        : MachODiffer._bytesEqual(oldBytes, newBytes);
+    if (directEqual) {
       final runs = oldBytes.isEmpty
           ? const <_AlignedRun>[]
           : [(oldStart: 0, newStart: 0, length: oldBytes.length)];
@@ -1170,7 +1407,7 @@ class _SectionByteAlignment {
       );
     }
 
-    final runs = _alignRuns(oldBytes, newBytes);
+    final runs = _alignRuns(oldBytes, newBytes, oldSlotPos, newSlotPos);
     final matched = runs.fold(0, (sum, r) => sum + r.length);
     final runsByNew = List<_AlignedRun>.of(runs)
       ..sort((a, b) => a.newStart.compareTo(b.newStart));
@@ -1187,23 +1424,66 @@ class _SectionByteAlignment {
   final List<_AlignedRun> _runsByNew;
   final bool isCompleteMatch;
 
-  static List<_AlignedRun> _alignRuns(Uint8List oldBytes, Uint8List newBytes) {
+  static int _windowKey(Uint8List bytes, Uint8List slotPos, int p) {
+    var key = 0;
+    for (var k = 0; k < 4; k++) {
+      final s = slotPos[p + k];
+      key |= (s != 0 ? (0x100 | s) : bytes[p + k]) << (k * 9);
+    }
+    return key;
+  }
+
+  static bool _maskedEqual(
+    Uint8List oldBytes,
+    Uint8List newBytes,
+    Uint8List oldMask,
+    Uint8List newMask,
+  ) {
+    if (oldBytes.length != newBytes.length) return false;
+    for (var i = 0; i < oldBytes.length; i++) {
+      final os = oldMask[i];
+      if (os != newMask[i] || (os == 0 && oldBytes[i] != newBytes[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static List<_AlignedRun> _alignRuns(
+    Uint8List oldBytes,
+    Uint8List newBytes,
+    Uint8List? oldMask,
+    Uint8List? newMask,
+  ) {
     final oldLen = oldBytes.length;
     final newLen = newBytes.length;
     final oldData = ByteData.sublistView(oldBytes);
     final newData = ByteData.sublistView(newBytes);
+    bool matchAt(int i, int j) {
+      if (oldMask != null) {
+        final os = oldMask[i];
+        if (os != newMask![j]) return false;
+        if (os != 0) return true;
+      }
+      return oldBytes[i] == newBytes[j];
+    }
+
     final index = <int, List<int>>{};
     for (var j = 0; j <= newLen - _minBlockSize; j++) {
-      index
-          .putIfAbsent(newData.getUint32(j, Endian.little), () => <int>[])
-          .add(j);
+      final key = newMask == null
+          ? newData.getUint32(j, Endian.little)
+          : _windowKey(newBytes, newMask, j);
+      index.putIfAbsent(key, () => <int>[]).add(j);
     }
 
     final runs = <_AlignedRun>[];
     final usedNew = Uint8List(newLen);
     var i = 0;
     while (i <= oldLen - _minBlockSize) {
-      final candidates = index[oldData.getUint32(i, Endian.little)];
+      final key = oldMask == null
+          ? oldData.getUint32(i, Endian.little)
+          : _windowKey(oldBytes, oldMask, i);
+      final candidates = index[key];
       if (candidates == null || candidates.isEmpty) {
         i++;
         continue;
@@ -1233,8 +1513,7 @@ class _SectionByteAlignment {
             if (useRight) right = candidates.length;
             continue;
           }
-          if (usedNew[j + bestLen] != 0 ||
-              oldBytes[i + bestLen] != newBytes[j + bestLen]) {
+          if (usedNew[j + bestLen] != 0 || !matchAt(i + bestLen, j + bestLen)) {
             continue;
           }
         }
@@ -1242,7 +1521,7 @@ class _SectionByteAlignment {
         while (i + len < oldLen &&
             j + len < newLen &&
             usedNew[j + len] == 0 &&
-            oldBytes[i + len] == newBytes[j + len]) {
+            matchAt(i + len, j + len)) {
           len++;
         }
         if (len >= _minBlockSize && len > bestLen) {

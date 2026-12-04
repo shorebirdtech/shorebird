@@ -366,10 +366,10 @@ void main() {
         });
 
         test('fails before building with the target Flutter '
-            'before 3.50.2', () async {
+            'before 3.50.1', () async {
           when(
             () => shorebirdFlutter.getVersion(),
-          ).thenAnswer((_) async => Version(3, 50, 1));
+          ).thenAnswer((_) async => Version(3, 50, 0));
           await expectLater(
             () => runWithOverrides(releaser.buildReleaseArtifacts),
             throwsA(
@@ -484,6 +484,33 @@ void main() {
                 ),
               ),
             );
+          });
+
+          test('with an unknown Flutter version, builds and fails after the '
+              'build when the arm64 snapshot was not linked for the '
+              'interpreter', () async {
+            when(
+              () => shorebirdFlutter.getVersion(),
+            ).thenAnswer((_) async => null);
+            writeAppBinary(cpuType: 0x0100000c);
+            await expectLater(
+              () => runWithOverrides(releaser.buildReleaseArtifacts),
+              throwsA(
+                isA<CommandError>().having(
+                  (e) => e.message,
+                  'message',
+                  contains('loads arm64 patches as machine code'),
+                ),
+              ),
+            );
+            verify(
+              () => artifactBuilder.buildMacos(
+                flavor: any(named: 'flavor'),
+                target: any(named: 'target'),
+                args: any(named: 'args'),
+                base64PublicKey: any(named: 'base64PublicKey'),
+              ),
+            ).called(1);
           });
         });
       });

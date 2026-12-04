@@ -3256,6 +3256,161 @@ void main() {
       });
     });
 
+    group('getReleaseProduction', () {
+      const releaseId = 42;
+      const production = ReleaseProduction(
+        ios: ReleasePlatformProduction(
+          setting: 'automatic',
+          source: 'app_store',
+        ),
+        android: ReleasePlatformProduction(setting: 'not_production'),
+      );
+
+      test('makes the correct request', () async {
+        codePushClient
+            .getReleaseProduction(appId: appId, releaseId: releaseId)
+            .ignore();
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.BaseRequest;
+        expect(request.method, equals('GET'));
+        expect(
+          request.url,
+          equals(v1('apps/$appId/releases/$releaseId/production')),
+        );
+        expect(request.hasHeaders(expectedHeaders), isTrue);
+      });
+
+      test('throws CodePushForbiddenException on 403', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            Stream.value(utf8.encode(json.encode(errorResponse.toJson()))),
+            HttpStatus.forbidden,
+          ),
+        );
+
+        expect(
+          codePushClient.getReleaseProduction(
+            appId: appId,
+            releaseId: releaseId,
+          ),
+          throwsA(isA<CodePushForbiddenException>()),
+        );
+      });
+
+      test('returns the production answer on success', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            Stream.value(utf8.encode(json.encode(production.toJson()))),
+            HttpStatus.ok,
+          ),
+        );
+
+        await expectLater(
+          codePushClient.getReleaseProduction(
+            appId: appId,
+            releaseId: releaseId,
+          ),
+          completion(equals(production)),
+        );
+      });
+    });
+
+    group('setReleasePlatformProduction', () {
+      const releaseId = 42;
+      const answer = ReleasePlatformProduction(
+        setting: 'production',
+        source: 'user',
+      );
+
+      test('makes the correct request', () async {
+        codePushClient
+            .setReleasePlatformProduction(
+              appId: appId,
+              releaseId: releaseId,
+              platform: ReleasePlatform.android,
+              setting: ReleaseProductionSetting.production,
+            )
+            .ignore();
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(request.method, equals('PUT'));
+        expect(
+          request.url,
+          equals(v1('apps/$appId/releases/$releaseId/production/android')),
+        );
+        expect(request.hasHeaders(expectedHeaders), isTrue);
+        expect(
+          json.decode(request.body),
+          equals({'setting': 'production'}),
+        );
+      });
+
+      test('throws CodePushForbiddenException on 403', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            Stream.value(utf8.encode(json.encode(errorResponse.toJson()))),
+            HttpStatus.forbidden,
+          ),
+        );
+
+        expect(
+          codePushClient.setReleasePlatformProduction(
+            appId: appId,
+            releaseId: releaseId,
+            platform: ReleasePlatform.android,
+            setting: ReleaseProductionSetting.production,
+          ),
+          throwsA(
+            isA<CodePushForbiddenException>().having(
+              (e) => e.message,
+              'message',
+              errorResponse.message,
+            ),
+          ),
+        );
+      });
+
+      test('throws CodePushNotFoundException on 404', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            Stream.value(utf8.encode(json.encode(errorResponse.toJson()))),
+            HttpStatus.notFound,
+          ),
+        );
+
+        expect(
+          codePushClient.setReleasePlatformProduction(
+            appId: appId,
+            releaseId: releaseId,
+            platform: ReleasePlatform.ios,
+            setting: ReleaseProductionSetting.automatic,
+          ),
+          throwsA(isA<CodePushNotFoundException>()),
+        );
+      });
+
+      test('returns the platform answer on success', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            Stream.value(utf8.encode(json.encode(answer.toJson()))),
+            HttpStatus.ok,
+          ),
+        );
+
+        await expectLater(
+          codePushClient.setReleasePlatformProduction(
+            appId: appId,
+            releaseId: releaseId,
+            platform: ReleasePlatform.android,
+            setting: ReleaseProductionSetting.production,
+          ),
+          completion(equals(answer)),
+        );
+      });
+    });
+
     group('getApp', () {
       final app = AppMetadata(
         appId: 'app-id',

@@ -200,6 +200,10 @@ abstract final class MachOBuilder {
     bool useLegacyDyldInfo = false,
     List<MachODylib> dylibs = const [],
     List<int> functionStartOffsets = const [],
+    List<MachOChainedFixup> chainedFixups = const [],
+    int chainedPointerFormat = 6,
+    int chainedImportsFormat = 1,
+    int chainedPageSize = 0x4000,
     Uint8List? codeSignatureBytes,
     Uint8List? linkeditTrailingPadding,
   }) {
@@ -312,6 +316,7 @@ abstract final class MachOBuilder {
         indirectSymbols.isNotEmpty ||
         exportedSymbols.isNotEmpty ||
         functionStartOffsets.isNotEmpty ||
+        chainedFixups.isNotEmpty ||
         codeSignatureBytes != null ||
         linkeditTrailingPadding != null;
     if (hasLinkedit) {
@@ -337,7 +342,13 @@ abstract final class MachOBuilder {
       sizeofcmds += 80;
     }
 
-    // 8. LC_DYLD_EXPORTS_TRIE or LC_DYLD_INFO.
+    // 8. LC_DYLD_CHAINED_FIXUPS.
+    if (chainedFixups.isNotEmpty) {
+      ncmds++;
+      sizeofcmds += 16;
+    }
+
+    // 9. LC_DYLD_EXPORTS_TRIE or LC_DYLD_INFO.
     if (exportedSymbols.isNotEmpty) {
       ncmds++;
       sizeofcmds += useLegacyDyldInfo ? 48 : 16;
@@ -465,6 +476,37 @@ abstract final class MachOBuilder {
     fileCursor = _alignUp(fileCursor, 16);
     final linkeditFileOff = fileCursor;
     final linkeditVmaddr = _alignUp(vmCursor + 0x1000, 0x1000);
+
+    final segmentLayouts = <({int vmaddr, int fileoff, int filesize})>[
+      (vmaddr: 0, fileoff: textSegFileOff, filesize: textSegFileSize),
+      if (resolvedDataSects.isNotEmpty)
+        (
+          vmaddr: dataSegVmaddr,
+          fileoff: dataSegFileOff,
+          filesize: dataSegFileSize,
+        ),
+      if (resolvedDwarfSects.isNotEmpty)
+        (
+          vmaddr: dwarfSegVmaddr,
+          fileoff: dwarfSegFileOff,
+          filesize: dwarfSegFileSize,
+        ),
+      if (hasLinkedit)
+        (vmaddr: linkeditVmaddr, fileoff: linkeditFileOff, filesize: 0),
+    ];
+
+    final (chainedFixupsBytes, chainedSlotPatches) = chainedFixups.isNotEmpty
+        ? _encodeChainedFixups(
+            fixups: chainedFixups,
+            segments: segmentLayouts,
+            pointerFormat: chainedPointerFormat,
+            importsFormat: chainedImportsFormat,
+            pageSize: chainedPageSize,
+          )
+        : (Uint8List(0), const <({int fileOff, int value})>[]);
+
+    final chainedFixupsOff = fileCursor;
+    fileCursor += chainedFixupsBytes.length;
 
     final exportTrieOff = fileCursor;
     fileCursor += exportTrieBytes.length;
@@ -630,6 +672,20 @@ abstract final class MachOBuilder {
       cmdCursor += 80;
     }
 
+    // Write LC_DYLD_CHAINED_FIXUPS.
+    if (chainedFixupsBytes.isNotEmpty) {
+      data
+        ..setUint32(
+          cmdCursor,
+          MachOLoadCommandType.dyldChainedFixups,
+          Endian.little,
+        )
+        ..setUint32(cmdCursor + 4, 16, Endian.little)
+        ..setUint32(cmdCursor + 8, chainedFixupsOff, Endian.little)
+        ..setUint32(cmdCursor + 12, chainedFixupsBytes.length, Endian.little);
+      cmdCursor += 16;
+    }
+
     // Write LC_DYLD_EXPORTS_TRIE or LC_DYLD_INFO.
     if (exportedSymbols.isNotEmpty) {
       if (useLegacyDyldInfo) {
@@ -706,7 +762,19 @@ abstract final class MachOBuilder {
       }
     }
 
+    // Apply encoded chained-fixup pointer slots inside section payloads.
+    for (final patch in chainedSlotPatches) {
+      data.setUint64(patch.fileOff, patch.value, Endian.little);
+    }
+
     // Write __LINKEDIT payloads.
+    if (chainedFixupsBytes.isNotEmpty) {
+      out.setRange(
+        chainedFixupsOff,
+        chainedFixupsOff + chainedFixupsBytes.length,
+        chainedFixupsBytes,
+      );
+    }
     if (exportTrieBytes.isNotEmpty) {
       out.setRange(
         exportTrieOff,
@@ -1061,6 +1129,233 @@ abstract final class MachOBuilder {
     for (var i = 0; i < count; i++) {
       out[offset + i] = encoded[i];
     }
+  }
+
+  static (Uint8List, List<({int fileOff, int value})>) _encodeChainedFixups({
+    required List<MachOChainedFixup> fixups,
+    required List<({int vmaddr, int fileoff, int filesize})> segments,
+    required int pointerFormat,
+    required int importsFormat,
+    required int pageSize,
+  }) {
+    final isPtr64 = pointerFormat == 2 || pointerFormat == 6;
+    final isArm64e =
+        pointerFormat == 1 || pointerFormat == 9 || pointerFormat == 12;
+    if (!isPtr64 && !isArm64e) {
+      throw ArgumentError.value(pointerFormat, 'chainedPointerFormat');
+    }
+    if (importsFormat < 1 || importsFormat > 3) {
+      throw ArgumentError.value(importsFormat, 'chainedImportsFormat');
+    }
+    if (pageSize != 0x1000 && pageSize != 0x4000) {
+      throw ArgumentError.value(pageSize, 'chainedPageSize');
+    }
+
+    final stride = isPtr64 ? 4 : 8;
+    final bySegment = <int, List<MachOChainedFixup>>{};
+    for (final fixup in fixups) {
+      final segIndex = segments.indexWhere(
+        (s) =>
+            fixup.address >= s.vmaddr &&
+            fixup.address + 8 <= s.vmaddr + s.filesize,
+      );
+      if (segIndex < 0) {
+        throw ArgumentError.value(fixup.address, 'chainedFixups');
+      }
+      if ((fixup.address - segments[segIndex].vmaddr) % stride != 0) {
+        throw ArgumentError.value(fixup.address, 'chainedFixups');
+      }
+      bySegment.putIfAbsent(segIndex, () => []).add(fixup);
+    }
+
+    final symbolsBuilder = BytesBuilder(copy: false)..addByte(0);
+    final symbolOffsets = <String, int>{};
+    final importOrdinals = <String, int>{};
+    final imports =
+        <({int libOrdinal, bool isWeak, int nameOff, int addend})>[];
+    final fixupOrdinals = <MachOChainedFixup, int>{};
+
+    final sortedSegIndices = bySegment.keys.toList()..sort();
+    for (final segIndex in sortedSegIndices) {
+      final list = bySegment[segIndex]!
+        ..sort((a, b) => a.address.compareTo(b.address));
+      for (var i = 0; i < list.length; i++) {
+        if (i > 0 && list[i].address - list[i - 1].address < 8) {
+          throw ArgumentError.value(list[i].address, 'chainedFixups');
+        }
+        final fixup = list[i];
+        if (!fixup.isBind) continue;
+        final name = fixup.symbolName!;
+        final nameOff = symbolOffsets.putIfAbsent(name, () {
+          final off = symbolsBuilder.length;
+          symbolsBuilder
+            ..add(utf8.encode(name))
+            ..addByte(0);
+          return off;
+        });
+        final key = importsFormat == 1
+            ? '${fixup.libOrdinal}:${fixup.isWeakImport}:$nameOff'
+            : '${fixup.libOrdinal}:${fixup.isWeakImport}:'
+                  '$nameOff:${fixup.addend}';
+        fixupOrdinals[fixup] = importOrdinals.putIfAbsent(key, () {
+          imports.add((
+            libOrdinal: fixup.libOrdinal,
+            isWeak: fixup.isWeakImport,
+            nameOff: nameOff,
+            addend: fixup.addend,
+          ));
+          return imports.length - 1;
+        });
+      }
+    }
+
+    final segInfoOffsets = List<int>.filled(segments.length, 0);
+    final segChunks = <(int, Uint8List)>[];
+    final slotPatches = <({int fileOff, int value})>[];
+
+    var startsCursor = _alignUp(4 + segments.length * 4, 8);
+    for (final segIndex in sortedSegIndices) {
+      final seg = segments[segIndex];
+      final byPage = <int, List<MachOChainedFixup>>{};
+      for (final fixup in bySegment[segIndex]!) {
+        final pageIdx = (fixup.address - seg.vmaddr) ~/ pageSize;
+        byPage.putIfAbsent(pageIdx, () => []).add(fixup);
+      }
+      final pageCount = byPage.keys.reduce((a, b) => a > b ? a : b) + 1;
+      final segStructSize = _alignUp(22 + pageCount * 2, 4);
+      final chunk = Uint8List(segStructSize);
+      final chunkData = ByteData.sublistView(chunk)
+        ..setUint32(0, segStructSize, Endian.little)
+        ..setUint16(4, pageSize, Endian.little)
+        ..setUint16(6, pointerFormat, Endian.little)
+        ..setUint64(8, seg.vmaddr, Endian.little)
+        ..setUint16(20, pageCount, Endian.little);
+
+      for (var p = 0; p < pageCount; p++) {
+        final pageFixups = byPage[p];
+        if (pageFixups == null) {
+          chunkData.setUint16(22 + p * 2, 0xffff, Endian.little);
+          continue;
+        }
+        chunkData.setUint16(
+          22 + p * 2,
+          pageFixups.first.address - seg.vmaddr - p * pageSize,
+          Endian.little,
+        );
+        for (var i = 0; i < pageFixups.length; i++) {
+          final fixup = pageFixups[i];
+          final nextUnits = i + 1 < pageFixups.length
+              ? (pageFixups[i + 1].address - fixup.address) ~/ stride
+              : 0;
+          slotPatches.add((
+            fileOff: seg.fileoff + (fixup.address - seg.vmaddr),
+            value: _encodeChainedPointer(
+              fixup: fixup,
+              pointerFormat: pointerFormat,
+              importsFormat: importsFormat,
+              ordinal: fixupOrdinals[fixup] ?? 0,
+              nextUnits: nextUnits,
+            ),
+          ));
+        }
+      }
+
+      segInfoOffsets[segIndex] = startsCursor;
+      segChunks.add((startsCursor, chunk));
+      startsCursor = _alignUp(startsCursor + segStructSize, 8);
+    }
+
+    final startsBytes = Uint8List(startsCursor);
+    final startsData = ByteData.sublistView(startsBytes)
+      ..setUint32(0, segments.length, Endian.little);
+    for (var i = 0; i < segments.length; i++) {
+      startsData.setUint32(4 + i * 4, segInfoOffsets[i], Endian.little);
+    }
+    for (final (off, chunk) in segChunks) {
+      startsBytes.setRange(off, off + chunk.length, chunk);
+    }
+
+    final entrySize = importsFormat == 1 ? 4 : (importsFormat == 2 ? 8 : 16);
+    final importsBytes = Uint8List(imports.length * entrySize);
+    final importsData = ByteData.sublistView(importsBytes);
+    for (var i = 0; i < imports.length; i++) {
+      final e = imports[i];
+      final off = i * entrySize;
+      if (importsFormat != 3) {
+        final packed =
+            ((e.nameOff & 0x7fffff) << 9) |
+            ((e.isWeak ? 1 : 0) << 8) |
+            (e.libOrdinal & 0xff);
+        importsData.setUint32(off, packed, Endian.little);
+        if (importsFormat == 2) {
+          importsData.setInt32(off + 4, e.addend, Endian.little);
+        }
+      } else {
+        final packed =
+            ((e.nameOff & 0xffffffff) << 32) |
+            ((e.isWeak ? 1 : 0) << 16) |
+            (e.libOrdinal & 0xffff);
+        importsData
+          ..setUint64(off, packed, Endian.little)
+          ..setInt64(off + 8, e.addend, Endian.little);
+      }
+    }
+
+    final symbolsBytes = symbolsBuilder.takeBytes();
+    const startsOffset = 32;
+    final importsOffset = _alignUp(startsOffset + startsBytes.length, 8);
+    final symbolsOffset = importsOffset + importsBytes.length;
+    final out = Uint8List(_alignUp(symbolsOffset + symbolsBytes.length, 8));
+    ByteData.sublistView(out)
+      ..setUint32(4, startsOffset, Endian.little)
+      ..setUint32(8, importsOffset, Endian.little)
+      ..setUint32(12, symbolsOffset, Endian.little)
+      ..setUint32(16, imports.length, Endian.little)
+      ..setUint32(20, importsFormat, Endian.little);
+    out
+      ..setRange(startsOffset, startsOffset + startsBytes.length, startsBytes)
+      ..setRange(
+        importsOffset,
+        importsOffset + importsBytes.length,
+        importsBytes,
+      )
+      ..setRange(
+        symbolsOffset,
+        symbolsOffset + symbolsBytes.length,
+        symbolsBytes,
+      );
+
+    return (out, slotPatches);
+  }
+
+  static int _encodeChainedPointer({
+    required MachOChainedFixup fixup,
+    required int pointerFormat,
+    required int importsFormat,
+    required int ordinal,
+    required int nextUnits,
+  }) {
+    final isPtr64 = pointerFormat == 2 || pointerFormat == 6;
+    if (!fixup.isBind) {
+      final target = fixup.target!;
+      if (isPtr64) {
+        return (target & 0xfffffffff) | ((nextUnits & 0xfff) << 51);
+      }
+      return (target & 0x7ffffffffff) | ((nextUnits & 0x7ff) << 51);
+    }
+
+    final inlineAddend = importsFormat == 1 ? fixup.addend : 0;
+    if (isPtr64) {
+      return (1 << 63) |
+          ((nextUnits & 0xfff) << 51) |
+          ((inlineAddend & 0xff) << 24) |
+          (ordinal & 0xffffff);
+    }
+    final ordinalMask = pointerFormat == 12 ? 0xffffff : 0xffff;
+    return (1 << 62) |
+        ((nextUnits & 0x7ff) << 51) |
+        ((inlineAddend & 0x7ffff) << 32) |
+        (ordinal & ordinalMask);
   }
 
   static int _alignUp(int value, int alignment) {

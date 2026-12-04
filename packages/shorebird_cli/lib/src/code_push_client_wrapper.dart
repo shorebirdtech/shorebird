@@ -896,6 +896,40 @@ class CodePushClientWrapper {
     );
   }
 
+  /// Gets whether the release with [releaseId] is production on each of its
+  /// iOS and Android platforms, and why.
+  Future<ReleaseProduction> getReleaseProduction({
+    required String appId,
+    required int releaseId,
+  }) {
+    return _withProgress(
+      'Fetching release production',
+      () => codePushClient.getReleaseProduction(
+        appId: appId,
+        releaseId: releaseId,
+      ),
+    );
+  }
+
+  /// Sets the production [setting] of the [platform] of the release with
+  /// [releaseId] and returns the platform's production answer.
+  Future<ReleasePlatformProduction> setReleasePlatformProduction({
+    required String appId,
+    required int releaseId,
+    required ReleasePlatform platform,
+    required ReleaseProductionSetting setting,
+  }) {
+    return _withProgress(
+      'Setting the ${platform.value} production setting to ${setting.value}',
+      () => codePushClient.setReleasePlatformProduction(
+        appId: appId,
+        releaseId: releaseId,
+        platform: platform,
+        setting: setting,
+      ),
+    );
+  }
+
   /// Moves the app with the provided [appId] into [organizationId].
   Future<void> transferApp({
     required int organizationId,

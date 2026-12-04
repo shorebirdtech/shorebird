@@ -34,16 +34,6 @@ Future<int?> runGenerate(
   ]);
 }
 
-/// A generated Run Tests step, with the workflow and job holding it.
-typedef TestSite = ({
-  String name,
-  String executable,
-  String style,
-  bool hasCodecov,
-  String workflow,
-  String job,
-});
-
 void main() {
   setUpTempDir('shorebird_ci_generate_');
 
@@ -178,6 +168,9 @@ void main() {
       );
       expect(yaml, contains('persist-credentials: false'));
       expect(yaml, isNot(contains('cspell-action')));
+      // The job checks .github/ with --dot, and the generated workflows'
+      // own words (esac, mktemp, zizmor) are in no dictionary.
+      expect(yaml, contains('\n# cspell:disable\n'));
     });
 
     test('returns 1 when no packages discovered', () async {
@@ -485,6 +478,19 @@ void main() {
         File(p.join(workflows, '_shorebird_ci_flutter.yaml')).existsSync(),
         isTrue,
       );
+      // The reusables hold the shell words (esac, mktemp) cspell's --dot
+      // run would otherwise flag.
+      for (final name in [
+        'shorebird_ci.yaml',
+        '_shorebird_ci_dart.yaml',
+        '_shorebird_ci_flutter.yaml',
+      ]) {
+        expect(
+          File(p.join(workflows, name)).readAsLinesSync()[1],
+          '# cspell:disable',
+          reason: name,
+        );
+      }
     });
 
     test(
@@ -652,6 +658,9 @@ void main() {
       );
       expect(yaml, contains('persist-credentials: false'));
       expect(yaml, isNot(contains('cspell-action')));
+      // The job checks .github/ with --dot, and the generated workflows'
+      // own words (esac, mktemp, zizmor) are in no dictionary.
+      expect(yaml, contains('\n# cspell:disable\n'));
     });
 
     test(
@@ -1232,12 +1241,21 @@ void main() {
           }
         }
         expect(unpinnedActionRefs(_readAll(dir)), isEmpty);
-        // Flutter installs in a run: step, not an action that could call
-        // a nested action by tag, which SHA-pinning-required repos refuse.
+        // Flutter installs through setup-shorebird, which pins its own
+        // nested actions, not subosito/flutter-action, which calls
+        // actions/cache by tag and fails in SHA-pinning-required repos.
         expect(_readAll(dir), isNot(contains('flutter-action')));
+        // Without flutter-version, setup-shorebird installs only the CLI
+        // and every Flutter job fails at `flutter pub get`.
+        final source = style == 'static' ? 'inputs' : 'matrix';
         expect(
           _readAll(dir),
-          contains('storage.googleapis.com/flutter_infra_release/releases'),
+          contains(
+            'uses: $setupShorebirdAction\n'
+            '        with:\n'
+            '          flutter-version: '
+            "\${{ $source.flutter_version || 'latest' }}\n",
+          ),
         );
         // Every action the templates can emit showed up, so each was
         // checked.
@@ -1247,6 +1265,7 @@ void main() {
             'actions/checkout',
             'dart-lang/setup-dart',
             'codecov/codecov-action',
+            'shorebirdtech/setup-shorebird',
             if (style == 'static') 'dorny/paths-filter',
           ]),
         );
@@ -1827,176 +1846,35 @@ shorebird_ci:
   });
 
   group('Run Tests step', () {
-    /// Every generated step the retry wraps.
-    const sites = <TestSite>[
-      (
-        name: 'static dart',
-        executable: 'dart',
-        style: 'static',
-        hasCodecov: false,
-        workflow: '_shorebird_ci_dart.yaml',
-        job: 'ci',
-      ),
-      (
-        name: 'static flutter',
-        executable: 'flutter',
-        style: 'static',
-        hasCodecov: false,
-        workflow: '_shorebird_ci_flutter.yaml',
-        job: 'ci',
-      ),
-      (
-        name: 'dynamic dart',
-        executable: 'dart',
-        style: 'dynamic',
-        hasCodecov: true,
-        workflow: 'shorebird_ci.yaml',
-        job: 'dart_ci',
-      ),
-      (
-        name: 'dynamic flutter',
-        executable: 'flutter',
-        style: 'dynamic',
-        hasCodecov: true,
-        workflow: 'shorebird_ci.yaml',
-        job: 'flutter_ci',
-      ),
-    ];
-
-    /// The `run:` script of the Run Tests step in [job] of [workflow].
-    String runTestsStep(String workflow, String job) {
-      final steps =
-          ((loadYaml(workflow) as YamlMap)['jobs'] as YamlMap)[job] as YamlMap;
-      final step = (steps['steps'] as YamlList).cast<YamlMap>().firstWhere(
-        (step) => step['name'] == 'Run Tests',
-      );
-      return step['run'] as String;
-    }
-
-    /// Writes an [executable] into [dir] that answers each `test` invocation
-    /// with the next entry of [runs] and every other invocation with success,
-    /// recording the `test` ones in `attempts` beside itself. The last entry
-    /// answers every `test` invocation after it.
-    void writeStub(
-      Directory dir,
-      String executable,
-      List<({String output, int exitCode})> runs,
-    ) {
-      final cases = [
-        for (final (index, run) in runs.indexed)
-          '''
-  ${index == runs.length - 1 ? '*' : index + 1})
-    printf '%s\\n' '${run.output}'
-    exit ${run.exitCode}
-    ;;''',
-      ].join('\n');
-      final stub = File(p.join(dir.path, executable))
-        ..writeAsStringSync('''
-#!/usr/bin/env bash
-if [ "\$1" != test ]; then
-  exit 0
-fi
-attempts="\$(dirname "\$0")/attempts"
-echo "$executable \$*" >> "\$attempts"
-case "\$(grep -c . "\$attempts")" in
-$cases
-esac
-''');
-      Process.runSync('chmod', ['+x', stub.path]);
-    }
-
-    /// Runs [site]'s generated step over one test file, against an SDK
-    /// answering with [runs]. Returns the step's exit code and how many
-    /// times it ran the SDK's `test`.
-    Future<({int exitCode, int testRuns})> runStep(
-      TestSite site,
-      List<({String output, int exitCode})> runs,
-    ) async {
-      final isFlutter = site.executable == 'flutter';
-      createPackage(
-        tempDir,
-        'pkg',
-        'pkg',
-        addTestDir: true,
-        flutterLine: isFlutter ? 'any' : null,
-      );
-      if (site.hasCodecov) {
-        File(p.join(tempDir.path, 'codecov.yml')).writeAsStringSync('');
-      }
-      initGitRepo(tempDir);
-      await runGenerate(tempDir, extra: ['--style', site.style]);
-
-      final stubDir = Directory(p.join(tempDir.path, 'stub'))..createSync();
-      writeStub(stubDir, site.executable, runs);
-      final script = File(p.join(tempDir.path, 'step.sh'))
-        ..writeAsStringSync(
-          runTestsStep(readWorkflow(site.workflow), site.job),
+    test(
+      'static and dynamic workflows omit retry_test and call test directly',
+      () async {
+        createPackage(tempDir, 'packages/foo', 'foo', addTestDir: true);
+        createPackage(
+          tempDir,
+          'packages/bar',
+          'bar',
+          flutterLine: 'any',
+          addTestDir: true,
         );
+        File(p.join(tempDir.path, 'codecov.yml')).writeAsStringSync('');
+        initGitRepo(tempDir);
 
-      // The static workflows declare `shell: bash`, which GitHub runs with
-      // `-eo pipefail`. The dynamic ones take the default `bash -e`, so the
-      // step cannot lean on its caller for pipefail.
-      final result = Process.runSync(
-        'bash',
-        [
-          '--noprofile',
-          '--norc',
-          if (site.style == 'static') ...['-eo', 'pipefail'] else '-e',
-          script.path,
-        ],
-        workingDirectory: p.join(tempDir.path, 'pkg'),
-        environment: {
-          'MIN_COVERAGE': '',
-          'PATH': '${stubDir.path}:${Platform.environment['PATH']}',
-          'RUNNER_OS_NAME': 'ubuntu-latest',
-          'SHARD_INDEX': '0',
-          'TOTAL_SHARDS': '1',
-        },
-      );
-      printOnFailure('${result.stdout}${result.stderr}');
-      final attempts = File(p.join(stubDir.path, 'attempts'));
-      return (
-        exitCode: result.exitCode,
-        testRuns: attempts.existsSync()
-            ? attempts.readAsLinesSync().where((l) => l.isNotEmpty).length
-            : 0,
-      );
-    }
+        await runGenerate(tempDir, extra: ['--style', 'static']);
+        final staticDart = readWorkflow('_shorebird_ci_dart.yaml');
+        final staticFlutter = readWorkflow('_shorebird_ci_flutter.yaml');
+        expect(staticDart, isNot(contains('retry_test')));
+        expect(staticFlutter, isNot(contains('retry_test')));
+        expect(staticDart, contains('xargs -n 50 dart test'));
+        expect(staticFlutter, contains('xargs -n 50 flutter test'));
 
-    const droppedConnection =
-        'Failed to load "test/example_test.dart": '
-        'Connection closed before full header was received';
-
-    for (final site in sites) {
-      group(site.name, () {
-        test('a dropped suite connection passes on the second run', () async {
-          final step = await runStep(site, [
-            (output: droppedConnection, exitCode: 1),
-            (output: 'All tests passed!', exitCode: 0),
-          ]);
-
-          expect(step, (exitCode: 0, testRuns: 2));
-        }, testOn: '!windows');
-
-        test('a failing test is not retried and fails the step', () async {
-          final step = await runStep(site, [
-            (output: 'Some tests failed.', exitCode: 1),
-          ]);
-
-          expect(step.exitCode, isNot(0));
-          expect(step.testRuns, 1);
-        }, testOn: '!windows');
-
-        test('a connection that drops twice fails the step', () async {
-          final step = await runStep(site, [
-            (output: droppedConnection, exitCode: 1),
-          ]);
-
-          expect(step.exitCode, isNot(0));
-          expect(step.testRuns, 2);
-        }, testOn: '!windows');
-      });
-    }
+        await runGenerate(tempDir, extra: ['--style', 'dynamic']);
+        final dynamicYaml = _readMain(tempDir);
+        expect(dynamicYaml, isNot(contains('retry_test')));
+        expect(dynamicYaml, contains('dart test --coverage=coverage'));
+        expect(dynamicYaml, contains('flutter test --coverage'));
+      },
+    );
   });
 
   group('the repository-wide shorebird_ci block', () {
@@ -2156,13 +2034,65 @@ esac
         }
         expect(install, contains('/releases/download/v$zizmorVersion/'));
         expect(install, contains('sha256sum -c -'));
-        expect(steps.last['run'], 'zizmor --offline .github/workflows');
+        final lint = steps.last['run'] as String;
+        expect(lint, contains('args=(--offline .github/workflows)'));
+        expect(lint, contains('if [ -d .github/actions ]; then'));
+        expect(lint, contains('args+=(.github/actions)'));
+        expect(lint, contains(r'zizmor "${args[@]}"'));
         expect(
           (jobs['required'] as YamlMap)['needs'] as YamlList,
           contains('zizmor'),
         );
       });
     }
+
+    test(
+      'Lint workflows step audits .github/actions only when present',
+      () async {
+        createPackage(tempDir, 'packages/foo', 'foo');
+        initGitRepo(tempDir);
+        await runGenerate(tempDir);
+
+        final jobs =
+            (loadYaml(_readMain(tempDir)) as YamlMap)['jobs'] as YamlMap;
+        final steps = ((jobs['zizmor'] as YamlMap)['steps'] as YamlList)
+            .cast<YamlMap>();
+        final script = File(p.join(tempDir.path, 'lint.sh'))
+          ..writeAsStringSync(steps.last['run'] as String);
+
+        final stubDir = Directory(p.join(tempDir.path, 'stub'))..createSync();
+        final stub = File(p.join(stubDir.path, 'zizmor'))
+          ..writeAsStringSync('#!/bin/sh\necho "\$*"\n');
+        Process.runSync('chmod', ['+x', stub.path]);
+
+        ProcessResult runLint() => Process.runSync(
+          'bash',
+          ['--noprofile', '--norc', '-eo', 'pipefail', script.path],
+          workingDirectory: tempDir.path,
+          environment: {
+            'PATH': '${stubDir.path}:${Platform.environment['PATH']}',
+          },
+        );
+
+        final withoutActions = runLint();
+        expect(withoutActions.exitCode, 0);
+        expect(
+          (withoutActions.stdout as String).trim(),
+          '--offline .github/workflows',
+        );
+
+        Directory(
+          p.join(tempDir.path, '.github', 'actions'),
+        ).createSync(recursive: true);
+        final withActions = runLint();
+        expect(withActions.exitCode, 0);
+        expect(
+          (withActions.stdout as String).trim(),
+          '--offline .github/workflows .github/actions',
+        );
+      },
+      testOn: '!windows',
+    );
 
     test('checkouts keep no credentials and run: steps take no '
         'template expansions of inputs', () async {

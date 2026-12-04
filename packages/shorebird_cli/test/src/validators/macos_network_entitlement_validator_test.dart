@@ -6,6 +6,7 @@ import 'package:platform/testing.dart';
 import 'package:pub_semver/pub_semver.dart';
 import 'package:pubspec_parse/pubspec_parse.dart';
 import 'package:scoped_deps/scoped_deps.dart';
+import 'package:shorebird_cli/src/flutter_version_constraints.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/platform/platform.dart' show Arch;
 import 'package:shorebird_cli/src/shorebird_env.dart';
@@ -103,7 +104,7 @@ void main() {
       when(() => shorebirdEnv.getPubspecYaml()).thenReturn(null);
       when(
         () => shorebirdFlutter.getVersion(),
-      ).thenAnswer((_) async => Version(3, 50, 1));
+      ).thenAnswer((_) async => Version(3, 50, 0));
       when(() => shorebirdFlutter.getConfig()).thenReturn({});
 
       validator = MacosEntitlementsValidator();
@@ -254,7 +255,7 @@ void main() {
             );
           }
 
-          test('requires it before Flutter 3.50.2, even arm64 only', () async {
+          test('requires it before Flutter 3.50.1, even arm64 only', () async {
             platform = TestNativePlatform(
               operatingSystem: NativePlatform.macOS,
               environment: {'FLUTTER_MACOS_ARM64_ONLY': 'true'},
@@ -262,16 +263,54 @@ void main() {
             expectExecutableMemoryRequired(await validate());
           });
 
-          test('does not read flutter config before 3.50.2', () async {
+          test('does not read flutter config before 3.50.1', () async {
             expectExecutableMemoryRequired(await validate());
             verifyNever(() => shorebirdFlutter.getConfig());
           });
 
-          test('requires it when the Flutter version is unknown', () async {
+          test('requires it on the first cut of 3.50.1, even arm64 '
+              'only', () async {
             when(
               () => shorebirdFlutter.getVersion(),
-            ).thenAnswer((_) async => null);
+            ).thenAnswer((_) async => Version(3, 50, 1));
+            when(
+              () => shorebirdEnv.flutterRevision,
+            ).thenReturn(macosArm64InterpreterFirst3501Revision);
+            when(
+              () => shorebirdFlutter.getConfig(),
+            ).thenReturn({'enable-macos-arm64-only': 'true'});
             expectExecutableMemoryRequired(await validate());
+          });
+
+          test('allows leaving it out on a later cut of 3.50.1, arm64 '
+              'only', () async {
+            when(
+              () => shorebirdFlutter.getVersion(),
+            ).thenAnswer((_) async => Version(3, 50, 1));
+            when(
+              () => shorebirdFlutter.getConfig(),
+            ).thenReturn({'enable-macos-arm64-only': 'true'});
+            expect(await validate(), isEmpty);
+          });
+
+          group('when the Flutter version is unknown', () {
+            setUp(() {
+              when(
+                () => shorebirdFlutter.getVersion(),
+              ).thenAnswer((_) async => null);
+            });
+
+            test('requires it for a universal build', () async {
+              expectExecutableMemoryRequired(await validate());
+            });
+
+            test('leaves an arm64-only build to the post-build '
+                'check', () async {
+              when(
+                () => shorebirdFlutter.getConfig(),
+              ).thenReturn({'enable-macos-arm64-only': 'true'});
+              expect(await validate(), isEmpty);
+            });
           });
 
           test('is not checked when checkExecutableMemory is false', () async {
