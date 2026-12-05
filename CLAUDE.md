@@ -1,4 +1,4 @@
-<!-- cspell:words sandboxed ADRALN -->
+<!-- cspell:words sandboxed -->
 
 # CLAUDE.md
 
@@ -42,10 +42,9 @@ It runs a Dart of the version CI runs (current stable, which `setup-dart` instal
 - Renaming `main.yaml` needs a new dev trust rule for its Android Build E2E job (see the comment above that job).
 - macOS updater logs go only to `os_log`; `OS_ACTIVITY_DT_MODE=1` mirrors them to stderr. A sandboxed macOS app keeps its updater state under `~/Library/Containers/<bundle id>`.
 
-Known flakes; rerun the job:
+Known flake; rerun the job:
 
-- `dart test --coverage` fails with `getSourceReport: (112) Service has disappeared` (about 1 in 200 runs): DDS lost its connection to the VM.
-- An e2e `shorebird release ios` on a macOS arm64 runner crashes in `flutter precache` with `BUS_ADRALN` (the host Dart in Shorebird's Flutter fork).
+- `dart test --coverage` fails with `getSourceReport: (112) Service has disappeared` when DDS loses its connection to the VM.
 
 ## Landing a PR
 
