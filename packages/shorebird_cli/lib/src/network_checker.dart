@@ -38,8 +38,8 @@ class ReachabilityResult {
   /// {@macro reachability_result}
   const ReachabilityResult({required this.url, this.error});
 
-  /// The URL that was checked.
-  final Uri url;
+  /// The URL that was checked, as configured: it may not parse.
+  final String url;
 
   /// Why [url] could not be reached, or null if it responded.
   final Object? error;
@@ -50,7 +50,7 @@ class ReachabilityResult {
   bool get reachable => error == null;
 
   /// The JSON representation of this result.
-  Map<String, Object> toJson() => {'url': '$url', 'reachable': reachable};
+  Map<String, Object> toJson() => {'url': url, 'reachable': reachable};
 }
 
 /// {@template network_checker}
@@ -64,23 +64,26 @@ class NetworkChecker {
   /// the bucket release and patch artifacts upload to and download from, and
   /// the CDN apps download patches from. GitHub, which serves the Flutter
   /// fork and bundletool, is not probed.
-  List<Uri> get urlsToCheck => [
-    shorebirdEnv.hostedUri ?? Uri.parse(productionEnvironment.hostedUrl),
-    shorebirdEnv.authServiceUri,
-    ShorebirdWebConsole.baseUri,
-    Uri.parse(shorebirdEnv.downloadUrl),
-    Uri.https('storage.googleapis.com'),
-    Uri.https('cdn.shorebird.cloud'),
+  ///
+  /// Overrides are not parsed here: [checkUrl] reports a malformed one.
+  List<String> get urlsToCheck => [
+    '${shorebirdEnv.hostedUri ?? productionEnvironment.hostedUrl}',
+    shorebirdEnv.authServiceUrl,
+    '${ShorebirdWebConsole.baseUri}',
+    shorebirdEnv.downloadUrl,
+    'https://storage.googleapis.com',
+    'https://cdn.shorebird.cloud',
   ];
 
   /// Checks whether [url] responds to an HTTP GET request.
-  Future<ReachabilityResult> checkUrl(Uri url) async {
+  Future<ReachabilityResult> checkUrl(String url) async {
     try {
-      await httpClient.get(url);
+      await httpClient.get(Uri.parse(url));
       return ReachabilityResult(url: url);
     } on Object catch (e) {
-      // A mistyped override, such as a URL with no scheme, makes the client
-      // throw an [ArgumentError]: report it as unreachable, not a crash.
+      // A mistyped override, such as a URL with no scheme, fails to parse
+      // ([FormatException]) or makes the client throw an [ArgumentError]:
+      // report it as unreachable, not a crash.
       return ReachabilityResult(url: url, error: e);
     }
   }
