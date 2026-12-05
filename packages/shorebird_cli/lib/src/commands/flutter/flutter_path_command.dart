@@ -107,8 +107,17 @@ shorebird.yaml, then the version this Shorebird uses when building with
       );
     }
 
-    // From the working directory, as the shims look for it.
-    final pin = findFlutterPin(cwd: Directory.current, flag: flag);
+    final FlutterPin? pin;
+    try {
+      // From the working directory, as the shims look for it.
+      pin = findFlutterPin(cwd: Directory.current, flag: flag);
+    } on FlutterPinFormatException catch (error) {
+      return reportError(
+        message: error.message,
+        code: JsonErrorCode.preconditionFailed,
+        exitCode: ExitCode.config.code,
+      );
+    }
     if (pin != null && pin.source != FlutterPinSource.flag) {
       if (pin.formatError case final error?) {
         return reportError(

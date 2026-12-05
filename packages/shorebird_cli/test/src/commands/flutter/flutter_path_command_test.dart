@@ -269,6 +269,31 @@ flutter_version: $value
         });
       });
 
+      test('refuses a flutter_version it cannot read', () async {
+        File('shorebird.yaml').writeAsStringSync('flutter_version:\n  3.38\n');
+        final (:exitCode, :error) = await runJsonError();
+        expect(exitCode, equals(ExitCode.config.code));
+        expect(error, {
+          'code': 'precondition_failed',
+          'message':
+              "Couldn't read flutter_version in shorebird.yaml. Write it as a "
+              'top-level line, such as `flutter_version: 3.38`.',
+        });
+      });
+
+      test('ignores a parent pin when the nearest shorebird.yaml has '
+          'none', () async {
+        pin('3.38.5');
+        final app = Directory('app')..createSync();
+        File('app/shorebird.yaml').writeAsStringSync('app_id: x\n');
+        addTearDown(() => app.deleteSync(recursive: true));
+        final result = await IOOverrides.runZoned(
+          runCommand,
+          getCurrentDirectory: () => app.absolute,
+        );
+        expect(result.stdout, equals([pinnedPath]));
+      });
+
       test('refuses a pin that is not a version', () async {
         pin('stable');
         final (:exitCode, :error) = await runJsonError();

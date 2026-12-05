@@ -30,26 +30,40 @@ unset CDPATH
 # Prints flutter_version from the nearest shorebird.yaml, walking up from the
 # working directory with symlinks resolved, as the CLI's findFlutterPin
 # (packages/shorebird_cli/lib/src/flutter_pin.dart) does. The nearest
-# shorebird.yaml decides: one without the key means no pin. Returns 1 when
-# there is no pin. The value is read as text from the top-level line, quotes
-# and a trailing comment stripped, by the same pattern as the CLI's.
+# shorebird.yaml decides: one without the key means no pin, whatever is
+# further up. The value is read as text from the top-level line, quotes and a
+# trailing comment stripped, by the same pattern as the CLI's.
+#
+# Returns 0 with a pin, 1 with none, and 2 when the CLI has to say: the
+# nearest shorebird.yaml can't be read, or sets flutter_version in a form the
+# line doesn't match (which the CLI reports).
 shim_find_pin() {
   shim_dir=$(pwd -P) || return 1
-  while :; do
-    if [ -f "$shim_dir/shorebird.yaml" ] && [ -r "$shim_dir/shorebird.yaml" ]; then
-      # `=` marks a match, so `flutter_version: ""` is a pin (that the CLI
-      # rejects), as it is to the CLI.
-      shim_pin=$(tr -d '\r' < "$shim_dir/shorebird.yaml" |
-        sed -n -E "s/^flutter_version:[[:blank:]]*(\"([^\"]*)\"|'([^']*)'|([^[:space:]#'\"]+))[[:blank:]]*(#.*)?\$/=\\2\\3\\4/p" |
-        head -n 1)
-      [ -n "$shim_pin" ] || return 1
-      printf '%s\n' "${shim_pin#=}"
-      return 0
-    fi
+  while [ ! -f "$shim_dir/shorebird.yaml" ]; do
     [ "$shim_dir" = / ] && return 1
     shim_dir=${shim_dir%/*}
     [ -n "$shim_dir" ] || shim_dir=/
   done
+  shim_yaml=$shim_dir/shorebird.yaml
+  [ -r "$shim_yaml" ] || return 2
+  # Without the UTF-8 byte order mark and carriage returns, as the CLI reads
+  # it. `=` marks a match, so `flutter_version: ""` is a pin (that the CLI
+  # rejects), as it is to the CLI.
+  shim_bom=$(printf '\357\273\277')
+  shim_pin=$(LC_ALL=C sed -e "1s/^$shim_bom//" "$shim_yaml" | tr -d '\r' |
+    LC_ALL=C sed -n -E "s/^flutter_version:[[:blank:]]*(\"([^\"]*)\"|'([^']*)'|([^[:space:]#'\"]+))[[:blank:]]*(#.*)?\$/=\\2\\3\\4/p" |
+    head -n 1)
+  if [ -n "$shim_pin" ]; then
+    printf '%s\n' "${shim_pin#=}"
+    return 0
+  fi
+  # A top-level flutter_version key in another form: a space before the
+  # colon, a quoted key, the value on the next line.
+  if LC_ALL=C sed -e "1s/^$shim_bom//" "$shim_yaml" |
+    LC_ALL=C grep -Eq "^(flutter_version|\"flutter_version\"|'flutter_version')[[:blank:]]*:"; then
+    return 2
+  fi
+  return 1
 }
 
 # Prints the path of the file $1 names, every symlink followed.
@@ -203,9 +217,10 @@ shim_main() {
     exit 127
   fi
 
-  if shim_find_pin > /dev/null; then
-    shim_exec_resolved "$shim_name" "$@"
-  fi
+  shim_find_pin > /dev/null
+  case $? in
+    0 | 2) shim_exec_resolved "$shim_name" "$@" ;;
+  esac
 
   if shim_other=$(shim_find_other "$shim_name"); then
     shim_exec_other "$shim_other" "$shim_name" warn "$@"

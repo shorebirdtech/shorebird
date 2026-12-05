@@ -150,6 +150,17 @@ case_pin_cli_fails() {
   [[ "$err" == "bad pin" ]] || fail "stderr: $err"
 }
 
+# A flutter_version the line doesn't match goes to the CLI, which says what's
+# wrong, rather than running another Flutter.
+case_pin_unreadable_form() {
+  new_install
+  printf 'flutter_version:\n  3.38\n' > "$project/shorebird.yaml"
+  fake_flutter "$other" other 3.50.0
+  PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/flutter" --version
+  expect_ran "pinned flutter --version"
+  [[ -e "$sb/shorebird.log" ]] || fail "didn't run shorebird"
+}
+
 # The nearest shorebird.yaml decides, pinned or not.
 case_nearest_unpinned() {
   new_install
@@ -324,6 +335,7 @@ run_case() {
 run_case "runs the pinned Flutter from a subdirectory" case_pin
 run_case "runs the pinned Dart with SHOREBIRD_DOWNLOAD_URL's storage URL" case_pin_dart
 run_case "exits with the CLI's code when it can't resolve the pin" case_pin_cli_fails
+run_case "asks the CLI about a flutter_version it can't read" case_pin_unreadable_form
 run_case "takes no pin from a parent when the nearest shorebird.yaml has none" case_nearest_unpinned
 run_case "takes the nearest pin" case_nearest_pinned
 run_case "runs another Flutter on PATH, with the warning" case_other

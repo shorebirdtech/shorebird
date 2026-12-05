@@ -3,6 +3,8 @@ library;
 
 import 'dart:io';
 
+import 'package:path/path.dart' as p;
+
 import 'package:shorebird_cli/src/flutter_pin.dart';
 import 'package:test/test.dart';
 
@@ -17,22 +19,53 @@ void main() {
 
   final shim = packagePath('../../bin/internal/flutter_shim.sh');
 
-  /// What the shim's lookup prints from a directory holding a shorebird.yaml
-  /// of [text]: the pin, or null when it finds none.
-  String? shimPin(String text) {
-    final directory = Directory.systemTemp.createTempSync();
-    addTearDown(() => directory.deleteSync(recursive: true));
-    File('${directory.path}/shorebird.yaml').writeAsStringSync(text);
+  /// What the shim's lookup finds from [directory]: exit code 0 and the
+  /// pin, 1 for none, or 2 when it leaves the answer to the CLI.
+  (int, String?) shimPin(Directory directory) {
     final result = Process.runSync('sh', [
       '-c',
       r'. "$1" && shim_find_pin',
       'sh',
       shim,
     ], workingDirectory: directory.path);
-    if (result.exitCode != 0) return null;
     final stdout = result.stdout as String;
+    if (result.exitCode != 0) {
+      expect(stdout, isEmpty);
+      return (result.exitCode, null);
+    }
     expect(stdout, endsWith('\n'));
-    return stdout.substring(0, stdout.length - 1);
+    return (0, stdout.substring(0, stdout.length - 1));
+  }
+
+  /// Expects the shim and the CLI to agree from [directory]: the same pin,
+  /// or no pin, or (exit 2) the shim asking the CLI, which then fails or
+  /// finds none. The shim never runs without a pin the CLI would find.
+  void expectAgreement(Directory directory) {
+    final (code, shimValue) = shimPin(directory);
+    FlutterPin? pin;
+    Object? error;
+    try {
+      pin = findFlutterPin(cwd: directory);
+    } on FlutterPinFormatException catch (e) {
+      error = e;
+    }
+    switch (code) {
+      case 0:
+        expect(pin?.value, equals(shimValue));
+      case 1:
+        expect(error, isNull);
+        expect(pin, isNull);
+      case 2:
+        expect(pin, isNull);
+      default:
+        fail('the shim exited $code');
+    }
+  }
+
+  Directory tempDirectory() {
+    final directory = Directory.systemTemp.createTempSync();
+    addTearDown(() => directory.deleteSync(recursive: true));
+    return directory;
   }
 
   const texts = {
@@ -45,6 +78,7 @@ void main() {
     'a commit': 'flutter_version: 611a4066f1\n',
     'a suffixed version': 'flutter_version: 3.47.9-sb.1\n',
     'CRLF line endings': 'app_id: x\r\nflutter_version: 3.38\r\n',
+    'a byte order mark': '﻿flutter_version: 3.38\n',
     'no trailing newline': 'flutter_version: 3.38',
     'empty quotes': 'flutter_version: ""\n',
     'quotes holding a #': 'flutter_version: "3.38#x"\n',
@@ -53,6 +87,9 @@ void main() {
         'flutter_version: 3.38 x\nflutter_version: 3.39\n',
     'two lines': 'flutter_version: 3.38\nflutter_version: 3.39\n',
     'no value': 'flutter_version:\n',
+    'the value on the next line': 'flutter_version:\n  3.38\n',
+    'a space before the colon': 'flutter_version : 3.38\n',
+    'a quoted key': '"flutter_version": 3.38\n',
     'an indented key': 'flavors:\n  flutter_version: 3.38\n',
     'a commented-out key': '# flutter_version: 3.38\n',
     'no key': 'app_id: x\n',
@@ -61,7 +98,25 @@ void main() {
 
   for (final MapEntry(key: name, value: text) in texts.entries) {
     test('the shim reads $name as the CLI does', () {
-      expect(shimPin(text), equals(readFlutterVersionFromShorebirdYaml(text)));
+      final directory = tempDirectory();
+      File(p.join(directory.path, 'shorebird.yaml')).writeAsStringSync(text);
+      expectAgreement(directory);
     });
   }
+
+  test('the shim stops at the nearest shorebird.yaml, as the CLI does', () {
+    final root = tempDirectory();
+    File(
+      p.join(root.path, 'shorebird.yaml'),
+    ).writeAsStringSync('flutter_version: 3.38\n');
+    final app = Directory(p.join(root.path, 'app', 'lib'))
+      ..createSync(recursive: true);
+    expectAgreement(app);
+    expect(shimPin(app), equals((0, '3.38')));
+    File(
+      p.join(root.path, 'app', 'shorebird.yaml'),
+    ).writeAsStringSync('app_id: x\n');
+    expectAgreement(app);
+    expect(shimPin(app), equals((1, null)));
+  });
 }
