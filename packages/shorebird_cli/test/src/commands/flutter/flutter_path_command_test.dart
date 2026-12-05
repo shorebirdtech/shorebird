@@ -434,10 +434,14 @@ flutter_version: $value
             return runCommand();
           }
 
-          test('records the revision the pin resolved to', () async {
+          test('records the revision the pin resolved to, and the '
+              "CLI's Flutter revision it resolved under", () async {
             final result = await runCommand();
             expect(result.exitCode, equals(ExitCode.success.code));
-            expect(entry().readAsStringSync(), equals('$requestedRevision\n'));
+            expect(
+              entry().readAsStringSync(),
+              equals('$requestedRevision $pinnedRevision\n'),
+            );
             // Only the entry: no temporary file left behind.
             expect(
               pinsDirectory.listSync().map((e) => p.basename(e.path)),
@@ -450,7 +454,10 @@ flutter_version: $value
               ..createSync(recursive: true)
               ..writeAsStringSync('old\n');
             await runCommand();
-            expect(entry().readAsStringSync(), equals('$requestedRevision\n'));
+            expect(
+              entry().readAsStringSync(),
+              equals('$requestedRevision $pinnedRevision\n'),
+            );
           });
 
           test('writes nothing when the install fails', () async {
@@ -529,7 +536,7 @@ flutter_version: $value
         await runCommand();
         expect(
           File(p.join(pinsDirectory.path, '3.38.5')).readAsStringSync(),
-          equals('$requestedRevision\n'),
+          equals('$requestedRevision $pinnedRevision\n'),
         );
       });
 

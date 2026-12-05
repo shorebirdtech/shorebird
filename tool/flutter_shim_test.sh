@@ -53,6 +53,9 @@ EOF
 # directory and guard to $sb/shorebird.log, then prints $pinned_flutter.
 # Neither its default Flutter nor anything else is installed. Also a project
 # directory, $project, with no shorebird.yaml, and the working directory.
+# The CLI's Flutter (bin/internal/flutter.version) of each install.
+default_revision=fedcba9876543210fedcba9876543210fedcba98
+
 new_install() {
   local case_dir
   case_dir="$(mktemp -d "$tmp_root/case.XXXXXX")"
@@ -60,7 +63,7 @@ new_install() {
   mkdir -p "$sb/bin/internal"
   cp "$repo_root/bin/flutter" "$repo_root/bin/dart" "$sb/bin/"
   cp "$repo_root/bin/internal/flutter_shim.sh" "$sb/bin/internal/"
-  echo "default-revision" > "$sb/bin/internal/flutter.version"
+  echo "$default_revision" > "$sb/bin/internal/flutter.version"
   pinned_flutter="$case_dir/pinned"
   fake_flutter "$pinned_flutter" pinned
   cat > "$sb/bin/shorebird" <<EOF
@@ -70,7 +73,7 @@ echo "Setting up..." >&2
 echo "$pinned_flutter"
 EOF
   chmod +x "$sb/bin/shorebird"
-  default_flutter="$sb/bin/cache/flutter/default-revision"
+  default_flutter="$sb/bin/cache/flutter/$default_revision"
   other="$case_dir/other"
   project="$case_dir/project"
   mkdir -p "$project"
@@ -84,12 +87,13 @@ install_default() {
 # A revision as the CLI writes one to the pin cache.
 cached_revision=0123456789abcdef0123456789abcdef01234567
 
-# Records in the pin cache that the pin $1 resolved to $cached_revision, as
-# the CLI does, and installs that Flutter as `flutter path --install` leaves
-# it (checked out and precached) at $cached_flutter.
+# Records in the pin cache that the pin $1 resolved to $cached_revision under
+# the install's Flutter, as the CLI does, and installs that Flutter as
+# `flutter path --install` leaves it (checked out and precached) at
+# $cached_flutter.
 cache_pin() {
   mkdir -p "$sb/bin/cache/flutter_pins"
-  echo "$cached_revision" > "$sb/bin/cache/flutter_pins/$1"
+  echo "$cached_revision $default_revision" > "$sb/bin/cache/flutter_pins/$1"
   cached_flutter="$sb/bin/cache/flutter/$cached_revision"
   fake_flutter "$cached_flutter" cached
   touch "$cached_flutter/.shorebird_precache"
@@ -472,7 +476,8 @@ case_cache_hit_version() {
   new_install
   echo "flutter_version: '3.47.9-sb.1'" > "$project/shorebird.yaml"
   cache_pin 3.47.9-sb.1
-  printf '%s' "$cached_revision" > "$sb/bin/cache/flutter_pins/3.47.9-sb.1"
+  printf '%s' "$cached_revision $default_revision" \
+    > "$sb/bin/cache/flutter_pins/3.47.9-sb.1"
   PATH="$sb/bin:$system_path" run "$sb/bin/flutter" --version
   expect_ran "cached flutter --version"
   expect_no_cli
@@ -545,7 +550,15 @@ case_cache_corrupt() {
   for text in '' 'garbage\n' '0123456789abcdef\n' \
     '0123456789ABCDEF0123456789ABCDEF01234567\n' \
     '0123456789abcdef0123456789abcdef012345678\n' \
-    '../0123456789abcdef0123456789abcdef01234\n'; do
+    '../0123456789abcdef0123456789abcdef01234\n' \
+    "$cached_revision\\n" \
+    "$cached_revision  \\n" \
+    "$cached_revision $default_revision extra\\n" \
+    "$cached_revision FEDCBA9876543210FEDCBA9876543210FEDCBA98\\n" \
+    "$cached_revision ${default_revision}0\\n" \
+    "$cached_revision ../${default_revision:3}\\n" \
+    "$cached_revision,$default_revision\\n" \
+    "$default_revision\\n"; do
     new_install
     echo "flutter_version: 3.38" > "$project/shorebird.yaml"
     cache_pin 3.38
@@ -570,6 +583,29 @@ case_cache_other_entries() {
     echo "$cached_revision" > "$sb/bin/cache/flutter_pins/.x"
     PATH="$sb/bin:$system_path" run "$sb/bin/flutter" --version
     echo "  $pin:"
+    expect_ran "pinned flutter --version"
+    [[ -e "$sb/shorebird.log" ]] || fail "didn't run shorebird"
+  done
+}
+
+# An entry from another CLI Flutter (before `shorebird upgrade`, or another
+# checkout of a dev tree): its refs answered the pin, so the CLI resolves it
+# again. As does an entry when flutter.version can't be read.
+case_cache_other_cli_flutter() {
+  local change
+  for change in upgraded missing; do
+    new_install
+    echo "flutter_version: 3.38" > "$project/shorebird.yaml"
+    cache_pin 3.38
+    case $change in
+      upgraded)
+        echo 0000000000000000000000000000000000000000 \
+          > "$sb/bin/internal/flutter.version"
+        ;;
+      missing) rm "$sb/bin/internal/flutter.version" ;;
+    esac
+    PATH="$sb/bin:$system_path" run "$sb/bin/flutter" --version
+    echo "  $change:"
     expect_ran "pinned flutter --version"
     [[ -e "$sb/shorebird.log" ]] || fail "didn't run shorebird"
   done
@@ -652,6 +688,7 @@ run_case "never expires a commit's entry" case_cache_commit_never_stale
 run_case "asks the CLI when the cached Flutter isn't installed" case_cache_not_installed
 run_case "asks the CLI when the entry isn't a revision" case_cache_corrupt
 run_case "reads only the pin's own entry" case_cache_other_entries
+run_case "asks the CLI when the entry is from another CLI Flutter" case_cache_other_cli_flutter
 run_case "with the guard, runs only the next Flutter on PATH" case_guard
 run_case "ignores an exported CDPATH" case_cdpath
 

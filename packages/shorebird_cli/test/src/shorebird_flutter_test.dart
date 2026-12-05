@@ -925,6 +925,15 @@ Tools • Dart 3.0.6 • DevTools 2.23.1''';
             expect(lookupDirectory(), equals(refsDirectory.path));
           });
 
+          // A version pin may resolve to a newer revision now.
+          test('clears the pin cache', () async {
+            File(
+              p.join(pinsDirectory.path, '3.38'),
+            ).createSync(recursive: true);
+            await lookUp();
+            expect(pinsDirectory.existsSync(), isFalse);
+          });
+
           test('still looks up when the fetch fails', () async {
             when(
               () => git.fetch(directory: refsDirectory.path),
@@ -932,11 +941,24 @@ Tools • Dart 3.0.6 • DevTools 2.23.1''';
             await lookUp();
             expect(lookupDirectory(), equals(refsDirectory.path));
           });
+
+          test('keeps the pin cache when the fetch fails', () async {
+            when(
+              () => git.fetch(directory: refsDirectory.path),
+            ).thenThrow(Exception('offline'));
+            final entry = File(p.join(pinsDirectory.path, '3.38'))
+              ..createSync(recursive: true);
+            await lookUp();
+            expect(entry.existsSync(), isTrue);
+          });
         });
 
         test('does not fetch when the refs repository has it', () async {
+          final entry = File(p.join(pinsDirectory.path, '3.38'))
+            ..createSync(recursive: true);
           await lookUp();
           verifyNever(() => git.fetch(directory: any(named: 'directory')));
+          expect(entry.existsSync(), isTrue);
         });
 
         test('runs in the refs repository', () async {
@@ -980,6 +1002,15 @@ Tools • Dart 3.0.6 • DevTools 2.23.1''';
             expect(refsDirectory.existsSync(), isTrue);
             expect(lookupDirectory(), equals(refsDirectory.path));
             verify(() => progress.complete()).called(1);
+          });
+
+          // Its refs may be newer than those that answered the cached pins.
+          test('clears the pin cache', () async {
+            File(
+              p.join(pinsDirectory.path, '3.38'),
+            ).createSync(recursive: true);
+            await lookUp();
+            expect(pinsDirectory.existsSync(), isFalse);
           });
 
           group('and the clone fails', () {

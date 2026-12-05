@@ -208,7 +208,8 @@ class ShorebirdEnv {
 
   /// The pin cache the `flutter` and `dart` shims in bin/ read: one file per
   /// `flutter_version` pin, named for it and holding the revision it
-  /// resolved to. See bin/internal/flutter_shim.sh.
+  /// resolved to and the CLI's Flutter revision it resolved under. See
+  /// bin/internal/flutter_shim.sh.
   Directory get flutterPinsDirectory {
     return Directory(
       p.join(shorebirdRoot.path, 'bin', 'cache', 'flutter_pins'),

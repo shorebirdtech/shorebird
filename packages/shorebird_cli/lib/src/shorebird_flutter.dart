@@ -65,6 +65,8 @@ class ShorebirdFlutter {
     if (!await _hasCommit(directory: refsDirectory, revision: revision)) {
       try {
         await git.fetch(directory: refsDirectory);
+        // A version pin may resolve to a newer revision now.
+        clearFlutterPinCache();
       } on Exception catch (error) {
         logger.detail('Failed to fetch Flutter versions: $error');
       }
@@ -119,6 +121,8 @@ class ShorebirdFlutter {
       // clone's own fetch, which would leave refs/remotes/origin empty.
       await git.fetch(directory: stagingDirectory.path);
       stagingDirectory.renameSync(refsDirectory.path);
+      // Its refs may be newer than those that answered the cached pins.
+      clearFlutterPinCache();
       progress.complete();
     } catch (error) {
       deleteIgnoringErrors(stagingDirectory);

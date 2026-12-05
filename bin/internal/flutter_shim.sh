@@ -249,19 +249,33 @@ shim_exec_shorebird() {
   exec "$shim_flutter_dir/bin/$shim_name" "$@"
 }
 
+# Whether $1 is a revision as the CLI writes one: 40 lowercase hex
+# characters.
+shim_is_revision() {
+  case $1 in
+    *[!0-9a-f]*) return 1 ;;
+  esac
+  [ ${#1} -eq 40 ]
+}
+
 # Runs $2 (flutter or dart) with the rest of the arguments from the Flutter
 # the pin cache holds for the pin $1, when the entry is fresh and that
 # Flutter is installed: no CLI start. Returns otherwise, for the CLI to
 # resolve the pin.
 #
 # The CLI writes the pin cache: each time `shorebird flutter path --install`
-# resolves a pin, bin/cache/flutter_pins/<pin> gets the 40-character
-# revision it resolved to, by a rename, so a read sees one whole revision.
-# It empties the cache when it fetches Flutter's refs, after which a version
-# may resolve to a newer revision. A commit pin always resolves to the same
-# revision, so its entry never expires. A version's (X.Y, the newest X.Y.Z
-# Shorebird serves; or X.Y.Z, whose revision moves when Shorebird ships a
-# fix to it) is trusted for an hour after the CLI wrote it.
+# resolves a pin, bin/cache/flutter_pins/<pin> gets one line, by a rename, so
+# a read sees one whole line: the 40-character revision the pin resolved to,
+# a space, and the CLI's Flutter revision (bin/internal/flutter.version) it
+# resolved under. An entry from another CLI Flutter (`shorebird upgrade`, or
+# another checkout of a dev tree) is a miss: that one's refs answer the pin.
+# The CLI also empties the cache when it fetches or clones Flutter's refs,
+# after which a version may resolve to a newer revision. A commit pin always
+# resolves to the same revision, so its entry never expires. A version's
+# (X.Y, the newest X.Y.Z Shorebird serves; or X.Y.Z, whose revision moves
+# when Shorebird ships a fix to it) is trusted for an hour after the CLI
+# wrote it. (`find -mmin -60` also matches a time in the future, written
+# while the clock ran ahead; such an entry is still for this CLI's Flutter.)
 shim_exec_cached() {
   shim_cache_pin=$1
   shim_name=$2
@@ -279,12 +293,15 @@ shim_exec_cached() {
       ;;
   esac
   shim_cache_revision=
-  # No trailing newline still reads the line, with status 1.
-  { IFS= read -r shim_cache_revision < "$shim_cache_entry"; } 2>/dev/null
-  case $shim_cache_revision in
-    *[!0-9a-f]*) return 0 ;;
-  esac
-  [ ${#shim_cache_revision} -eq 40 ] || return 0
+  shim_cache_cli_revision=
+  shim_cli_revision=
+  # No trailing newline still reads the line, with status 1. A third field
+  # stays in the second, which then fails the check.
+  { read -r shim_cache_revision shim_cache_cli_revision < "$shim_cache_entry"; } 2>/dev/null
+  shim_is_revision "$shim_cache_revision" &&
+    shim_is_revision "$shim_cache_cli_revision" || return 0
+  { read -r shim_cli_revision < "$shim_bin_dir/internal/flutter.version"; } 2>/dev/null
+  [ "$shim_cache_cli_revision" = "$shim_cli_revision" ] || return 0
   shim_cache_flutter=$shim_bin_dir/cache/flutter/$shim_cache_revision
   # Installed as `shorebird flutter path --install` leaves it: checked out
   # and precached.
