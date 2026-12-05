@@ -8,7 +8,6 @@ import 'package:pubspec_parse/pubspec_parse.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/cache.dart';
 import 'package:shorebird_cli/src/config/shorebird_yaml.dart';
-import 'package:shorebird_cli/src/flutter_pin.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/shorebird_cli_command_runner.dart';
@@ -286,21 +285,9 @@ class ShorebirdEnv {
   }
 
   /// Returns the root directory of the nearest Shorebird project.
-  ///
-  /// A shorebird.yaml with only toolchain settings (a workspace root's
-  /// `flutter_version`, no `app_id`) doesn't make a project.
   Directory? getShorebirdProjectRoot() {
     final file = findNearestAncestor(
-      where: (path) {
-        final file = getShorebirdYamlFile(cwd: Directory(path));
-        try {
-          return isToolchainOnlyShorebirdYaml(file.readAsStringSync())
-              ? null
-              : file;
-        } on FileSystemException {
-          return null;
-        }
-      },
+      where: (path) => getShorebirdYamlFile(cwd: Directory(path)),
     );
     if (file == null || !file.existsSync()) return null;
     return Directory(p.dirname(file.path));

@@ -234,26 +234,6 @@ void main() {
           expect(projectRoot!.path, equals(tempDir.path));
         },
       );
-
-      test('skips a toolchain-only shorebird.yaml at a workspace root', () {
-        final tempDir = Directory.systemTemp.createTempSync();
-        final appDir = Directory(p.join(tempDir.path, 'apps', 'app'))
-          ..createSync(recursive: true);
-        final packageDir = Directory(p.join(tempDir.path, 'packages', 'ui'))
-          ..createSync(recursive: true);
-        File(
-          p.join(tempDir.path, 'shorebird.yaml'),
-        ).writeAsStringSync('flutter_version: 3.38\n');
-        File(
-          p.join(appDir.path, 'shorebird.yaml'),
-        ).writeAsStringSync('app_id: abc\n');
-        Directory? rootFrom(Directory cwd) => IOOverrides.runZoned(
-          () => runWithOverrides(() => shorebirdEnv.getShorebirdProjectRoot()),
-          getCurrentDirectory: () => cwd,
-        );
-        expect(rootFrom(appDir)!.path, equals(appDir.path));
-        expect(rootFrom(packageDir), isNull);
-      });
     });
 
     group('dartBinaryFile', () {

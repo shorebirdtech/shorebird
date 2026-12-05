@@ -2838,24 +2838,6 @@ void main() {
           ),
         );
       });
-
-      test('warns when .fvmrc pins another version', () async {
-        pin('3.16.3');
-        File(
-          p.join(projectRoot.path, '.fvmrc'),
-        ).writeAsStringSync('{"flutter": "3.10.0"}');
-        await runWithOverrides(command.run);
-
-        verify(
-          () => logger.warn(
-            any(
-              that: startsWith(
-                '.fvmrc pins Flutter 3.10.0, but flutter_version (from ',
-              ),
-            ),
-          ),
-        ).called(1);
-      });
     });
 
     group('when nothing pins Flutter', () {
@@ -2877,33 +2859,6 @@ void main() {
             'Using Flutter $flutterVersionString (default, no project pin)',
           ),
         ).called(1);
-      });
-
-      test('warns that a future version will use .fvmrc', () async {
-        File(
-          p.join(projectRoot.path, '.fvmrc'),
-        ).writeAsStringSync('{"flutter": "3.10.0"}');
-        await runWithOverrides(command.run);
-
-        verify(
-          () => logger.warn(
-            any(
-              that: allOf(
-                startsWith('.fvmrc pins Flutter 3.10.0, but this release '),
-                contains('A future version of Shorebird will use .fvmrc.'),
-              ),
-            ),
-          ),
-        ).called(1);
-      });
-
-      test('says nothing of a .fvmrc that agrees', () async {
-        File(
-          p.join(projectRoot.path, '.fvmrc'),
-        ).writeAsStringSync('{"flutter": "$flutterVersionString"}');
-        await runWithOverrides(command.run);
-
-        verifyNever(() => logger.warn(any(that: contains('.fvmrc'))));
       });
     });
 

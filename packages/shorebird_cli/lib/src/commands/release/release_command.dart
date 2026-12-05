@@ -141,12 +141,11 @@ class ReleaseCommand extends ShorebirdCommand {
       )
       ..addOption(
         'flutter-version',
-        help:
-            '''
+        help: '''
 The Flutter version to use when building the app (e.g: 3.16.3), or a
 major.minor prefix (e.g. 3.38) for the newest one Shorebird serves.
-Defaults to $flutterVersionEnvVar, then flutter_version in the nearest
-shorebird.yaml, then the Flutter this Shorebird uses.
+Defaults to flutter_version in the nearest shorebird.yaml, then the
+Flutter this Shorebird uses.
 This option also accepts Flutter commit hashes (e.g. 611a4066f1).
 Also accepts the following special values:
   * "latest" builds using the Flutter this Shorebird uses, ignoring any pin.
@@ -713,15 +712,13 @@ Flutter, it must equal the version of the app that embeds the module.''',
   late final String? target = resolveTarget();
 
   /// The Flutter pin this release builds with: `--flutter-version`, else
-  /// [flutterVersionEnvVar], else the nearest shorebird.yaml's
-  /// `flutter_version`. Null when nothing pins it and the CLI's own Flutter
-  /// is used.
+  /// the nearest shorebird.yaml's `flutter_version`. Null when nothing pins
+  /// it and the CLI's own Flutter is used.
   late final FlutterPin? flutterPin = _findFlutterPin();
 
   FlutterPin? _findFlutterPin() {
     final pin = findFlutterPin(
       cwd: shorebirdEnv.getFlutterProjectRoot() ?? Directory.current,
-      environment: platform.environment,
       flag: results['flutter-version'] as String?,
     );
     // The flag keeps its own special values (latest, system, fvm) and the
@@ -746,7 +743,6 @@ Flutter, it must equal the version of the app that embeds the module.''',
   String get _changeFlutterVersionHint => switch (flutterPin?.source) {
     FlutterPinSource.shorebirdYaml =>
       'Change $flutterVersionKey in ${flutterPin!.origin}',
-    FlutterPinSource.environment => 'Change $flutterVersionEnvVar',
     _ => 'Change --flutter-version',
   };
 
@@ -1669,8 +1665,7 @@ Flutter, it must equal the version of the app that embeds the module.''',
     _ => '',
   };
 
-  /// Says which Flutter this release builds with and where that came from,
-  /// and warns when the project's fvm pin names another.
+  /// Says which Flutter this release builds with and where that came from.
   Future<void> _reportFlutterSource(String revision) async {
     // These already said where their version came from.
     if (flutterVersionArg == 'system' || flutterVersionArg == 'fvm') return;
@@ -1690,46 +1685,6 @@ Flutter, it must equal the version of the app that embeds the module.''',
       _ => pin.sourceDescription,
     };
     logger.info('Using Flutter $label ($source)');
-    _warnIfFvmDisagrees(label: label, version: version, revision: revision);
-  }
-
-  /// Warns when `.fvmrc` names a Flutter other than the one this release
-  /// builds with, unless the version was chosen for this run (the flag or
-  /// [flutterVersionEnvVar]).
-  ///
-  /// Shorebird doesn't read `.fvmrc` for its version yet; a later release
-  /// will, when shorebird.yaml pins none, so this says so first.
-  void _warnIfFvmDisagrees({
-    required String label,
-    required String? version,
-    required String revision,
-  }) {
-    final pin = flutterPin;
-    if (pin != null && pin.source != FlutterPinSource.shorebirdYaml) return;
-    final fvm = findFvmPin(
-      cwd: shorebirdEnv.getFlutterProjectRoot() ?? Directory.current,
-    );
-    if (fvm == null) return;
-    final fvmAsPin = FlutterPin(
-      value: fvm.value,
-      source: FlutterPinSource.flag,
-    );
-    if (fvmAsPin.matches(version: version, revision: revision)) return;
-    final fvmFile = p.basename(fvm.file.path);
-    if (pin == null) {
-      logger.warn(
-        '$fvmFile pins Flutter ${fvm.value}, but this release builds with '
-        "Shorebird's default, Flutter $label. A future version of Shorebird "
-        'will use $fvmFile. To choose, pin $flutterVersionKey in '
-        'shorebird.yaml or pass --flutter-version.',
-      );
-    } else {
-      logger.warn(
-        '$fvmFile pins Flutter ${fvm.value}, but $flutterVersionKey '
-        '(${pin.sourceDescription}) pins ${pin.value}. Shorebird builds with '
-        "shorebird.yaml's.",
-      );
-    }
   }
 
   /// Asserts that a release with version [version] can be released using

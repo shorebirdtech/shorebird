@@ -91,7 +91,6 @@ void main() {
       hasNativeChanges: false,
     );
     final patchMetadata = CreatePatchMetadata.forTest();
-    late Directory projectDirectory;
 
     final appMetadata = AppMetadata(
       appId: appId,
@@ -268,11 +267,6 @@ void main() {
       final buildDirectory = Directory.systemTemp.createTempSync();
       addTearDown(() => buildDirectory.deleteSync(recursive: true));
       when(() => shorebirdEnv.buildDirectory).thenReturn(buildDirectory);
-      projectDirectory = Directory.systemTemp.createTempSync();
-      addTearDown(() => projectDirectory.deleteSync(recursive: true));
-      when(
-        () => shorebirdEnv.getFlutterProjectRoot(),
-      ).thenReturn(projectDirectory);
 
       when(() => argResults['dry-run']).thenReturn(false);
       when(() => argResults['platforms']).thenReturn(['android']);
@@ -4568,40 +4562,6 @@ A patch cannot change the Flutter version a release was built with. To fix this,
             },
           );
         });
-      });
-    });
-
-    group('when shorebird.yaml pins flutter_version', () {
-      void pin(String value) => File(
-        p.join(projectDirectory.path, 'shorebird.yaml'),
-      ).writeAsStringSync('app_id: $appId\nflutter_version: $value\n');
-
-      test("says the patch builds with its release's Flutter", () async {
-        pin('9.9');
-        await runWithOverrides(command.run);
-
-        verify(
-          () => logger.info(
-            any(
-              that: allOf(
-                startsWith(
-                  'Patching with Flutter $flutterVersion, as release '
-                  '$releaseVersion was built. ',
-                ),
-                endsWith('shorebird.yaml pins 9.9, which new releases use.'),
-              ),
-            ),
-          ),
-        ).called(1);
-      });
-
-      test("says nothing when the pin covers the release's", () async {
-        pin(flutterVersion);
-        await runWithOverrides(command.run);
-
-        verifyNever(
-          () => logger.info(any(that: startsWith('Patching with Flutter'))),
-        );
       });
     });
 
