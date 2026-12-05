@@ -167,13 +167,14 @@ jobs:
   # A real Android release and patch built by this PR's CLI against dev,
   # with no device: PR CI's unit tests mock the builds, so a `flutter build`
   # or Gradle invocation no Flutter accepts used to show first in the nightly
-  # e2e (#4406's `--init-script`, red on 11-11 and 11-12). The nightly also
-  # runs the app on an emulator and covers older Flutter versions.
+  # e2e (#4406's `--init-script`, red on 11-11 and 11-12). e2e.yaml, which the
+  # release gate runs, also runs the app on an emulator and covers older
+  # Flutter versions.
   #
   # Signs in with OIDC as dev's Shorebird E2E (437) e2e account, whose trust
   # rule admits this file on refs/pull/*. GitHub gives a fork's PR no OIDC
-  # token, so a fork's PR skips it, as do Dependabot's (the nightly covers
-  # those).
+  # token, so a fork's PR skips it, as do Dependabot's (the release gate's
+  # e2e covers those).
   android_build_e2e:
     name: 🤖 Android Build E2E
     needs: changes
