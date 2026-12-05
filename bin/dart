@@ -1,0 +1,24 @@
+#!/bin/sh
+# cspell:words SCRIPTDIR
+# Runs `dart` from the Flutter this project pins (flutter_version in
+# shorebird.yaml), installing it with Shorebird, or else of another Flutter on
+# PATH, or else of Shorebird's own. See bin/internal/flutter_shim.sh.
+
+# This script's directory, through any symlinks to the script.
+shim_path=$0
+case $shim_path in
+  */*) ;;
+  *) shim_path=./$shim_path ;;
+esac
+while [ -L "$shim_path" ]; do
+  shim_link=$(readlink "$shim_path") || break
+  case $shim_link in
+    /*) shim_path=$shim_link ;;
+    *) shim_path=${shim_path%/*}/$shim_link ;;
+  esac
+done
+shim_bin_dir=$(cd -P "${shim_path%/*}" && pwd) || exit 1
+
+# shellcheck source-path=SCRIPTDIR source=internal/flutter_shim.sh
+. "$shim_bin_dir/internal/flutter_shim.sh"
+shim_main dart "$@"

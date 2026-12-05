@@ -72,3 +72,8 @@ shorebird_ci:
     - windows-latest
     - ubuntu-latest
   min_coverage: 94.7
+
+verify_cache:
+  inputs:
+    # flutter_shim_pin_test.dart runs the shims' pin lookup.
+    - ../../bin/internal/flutter_shim.sh
