@@ -121,6 +121,7 @@ jobs:
             shorebird_cli:
               - ./.github/workflows/main.yaml
               - ./.github/actions/verify_version/action.yaml
+              - bin/internal/flutter_shim.sh
               - packages/dex/**
               - packages/elf/**
               - packages/macho/**
