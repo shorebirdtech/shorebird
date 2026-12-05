@@ -17,10 +17,12 @@ import 'package:shorebird_cli/src/config/config.dart';
 import 'package:shorebird_cli/src/extensions/arg_results.dart';
 import 'package:shorebird_cli/src/extensions/string.dart';
 import 'package:shorebird_cli/src/flutter_build_options.dart';
+import 'package:shorebird_cli/src/flutter_pin.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/patch_verification.dart';
+import 'package:shorebird_cli/src/path_flutter.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/release_build_check.dart';
@@ -140,12 +142,14 @@ class ReleaseCommand extends ShorebirdCommand {
       )
       ..addOption(
         'flutter-version',
-        defaultsTo: 'latest',
         help: '''
-The Flutter version to use when building the app (e.g: 3.16.3).
+The Flutter version to use when building the app (e.g: 3.16.3), or a
+major.minor prefix (e.g. 3.38) for the newest one Shorebird serves.
+Defaults to flutter_version in the nearest shorebird.yaml, then the
+Flutter this Shorebird uses.
 This option also accepts Flutter commit hashes (e.g. 611a4066f1).
 Also accepts the following special values:
-  * "latest" builds using the latest stable Flutter version.
+  * "latest" builds using the Flutter this Shorebird uses, ignoring any pin.
   * "system" uses the version reported by the `flutter` on your PATH.
   * "fvm" uses the version fvm resolves for this project.''',
       )
@@ -708,8 +712,68 @@ Flutter, it must equal the version of the app that embeds the module.''',
   /// The target script, if provided.
   late final String? target = resolveTarget();
 
-  /// The flutter version specified.
-  String get flutterVersionArg => results['flutter-version'] as String;
+  /// The Flutter pin this release builds with: `--flutter-version`, else
+  /// the nearest shorebird.yaml's `flutter_version`. Null when nothing pins
+  /// it and the CLI's own Flutter is used.
+  late final FlutterPin? flutterPin = _findFlutterPin();
+
+  FlutterPin? _findFlutterPin() {
+    final FlutterPin? pin;
+    try {
+      pin = findFlutterPin(
+        cwd: _flutterPinCwd,
+        flag: results['flutter-version'] as String?,
+      );
+    } on FlutterPinFormatException catch (error) {
+      throw CommandError(message: error.message, exitCode: ExitCode.config);
+    }
+    // The flag keeps its own special values (latest, system, fvm) and the
+    // suffixed branch names it has always taken.
+    if (pin != null && pin.source != FlutterPinSource.flag) {
+      if (pin.formatError case final error?) {
+        throw CommandError(
+          message: '$error (${pin.sourceDescription})',
+          hint: 'Run: shorebird flutter versions list',
+          exitCode: ExitCode.config,
+        );
+      }
+    }
+    return pin;
+  }
+
+  Directory get _flutterPinCwd =>
+      shorebirdEnv.getFlutterProjectRoot() ?? Directory.current;
+
+  /// The shorebird.yaml pin that applies without `--flutter-version`, for
+  /// hints. Null when there is none or it can't be read.
+  FlutterPin? _shorebirdYamlPin() {
+    try {
+      return findFlutterPin(cwd: _flutterPinCwd);
+    } on FlutterPinFormatException {
+      return null;
+    }
+  }
+
+  /// The Flutter version asked for: [flutterPin]'s value, or `latest` (the
+  /// CLI's own Flutter) when nothing pins one.
+  String get flutterVersionArg => flutterPin?.value ?? 'latest';
+
+  /// How to choose another Flutter, for hints: where the pin came from.
+  String get _changeFlutterVersionHint => switch (flutterPin) {
+    FlutterPin(source: FlutterPinSource.shorebirdYaml, :final origin) =>
+      'Change $flutterVersionKey in $origin',
+    _ => 'Change --flutter-version',
+  };
+
+  bool _fetchedRemoteRefs = false;
+
+  /// Fetches the Flutter refs at most once per command, so a version pinned
+  /// since the last fetch is found.
+  Future<void> _fetchRemoteRefsOnce() async {
+    if (_fetchedRemoteRefs) return;
+    _fetchedRemoteRefs = true;
+    await shorebirdFlutter.fetchRemoteRefs();
+  }
 
   String? _resolvedFlutterVersionArg;
 
@@ -737,6 +801,9 @@ Flutter, it must equal the version of the app that embeds the module.''',
         command = 'fvm';
         getVersion = shorebirdFlutter.getFvmVersion;
       default:
+        if (flutterPin case final pin? when pin.isPrefix) {
+          return _resolvedFlutterVersionArg = await _resolvePrefix(pin);
+        }
         return _resolvedFlutterVersionArg = flutterVersionArg;
     }
 
@@ -764,6 +831,36 @@ Flutter, it must equal the version of the app that embeds the module.''',
 
     logger.info('Using Flutter $version, as reported by `$command`.');
     return _resolvedFlutterVersionArg = version;
+  }
+
+  /// The newest Flutter Shorebird serves that [pin], a `major.minor`
+  /// prefix, covers.
+  Future<String> _resolvePrefix(FlutterPin pin) async {
+    await _fetchRemoteRefsOnce();
+    final List<String> versions;
+    try {
+      versions = await shorebirdFlutter.getVersions();
+    } on Exception catch (error) {
+      throw CommandError(
+        message: 'Unable to list Flutter versions to resolve $pin: $error',
+        hint: 'Run: shorebird flutter versions list',
+        exitCode: ExitCode.software,
+      );
+    }
+    final matching = versions.where((v) => v.startsWith('${pin.value}.'));
+    if (matching.isEmpty) {
+      throw CommandError(
+        message:
+            'Shorebird serves no Flutter ${pin.value}.x '
+            '(${pin.sourceDescription}).',
+        hint:
+            '$_changeFlutterVersionHint. '
+            'Run: shorebird flutter versions list',
+        exitCode: ExitCode.software,
+      );
+    }
+    // getVersions lists oldest first.
+    return matching.last;
   }
 
   /// The hint for a `--flutter-version` (`system`, `fvm`) whose version
@@ -1502,10 +1599,19 @@ Flutter, it must equal the version of the app that embeds the module.''',
         message:
             'At least Flutter $minimumFlutterVersion is required to release '
             'with `$cliName` (see $supportedFlutterVersionsUrl).',
-        hint: flutterVersionArg == 'latest'
-            ? null
-            : 'Drop --flutter-version to release with the latest supported '
+        hint: switch (flutterPin?.source) {
+          _ when flutterVersionArg == 'latest' => null,
+          FlutterPinSource.flag => switch (_shorebirdYamlPin()) {
+            final yamlPin? =>
+              'Use --flutter-version=$minimumFlutterVersion or later, or drop '
+                  'it to release with Flutter ${yamlPin.value} '
+                  '(${yamlPin.sourceDescription}).',
+            null =>
+              'Drop --flutter-version to release with the latest supported '
                   'Flutter. Run: ${releaser.releaseType.releaseCommand()}',
+          },
+          _ => '$_changeFlutterVersionHint to $minimumFlutterVersion or later.',
+        },
       );
     }
 
@@ -1535,13 +1641,19 @@ Flutter, it must equal the version of the app that embeds the module.''',
   /// [shorebirdEnv]. Will exit with [ExitCode.software] if the version
   /// specified by the user is not found/supported.
   Future<String> resolveTargetFlutterRevision() async {
+    final revision = await _resolveTargetFlutterRevision();
+    await _reportFlutterSource(revision);
+    return revision;
+  }
+
+  Future<String> _resolveTargetFlutterRevision() async {
     if (flutterVersionArg == 'latest') return shorebirdEnv.flutterRevision;
 
     final versionOrHash = await resolveFlutterVersionArg();
 
     // Fetch the latest remote refs so that release branch pointers
     // (e.g. flutter_release/3.38.5) are up to date.
-    await shorebirdFlutter.fetchRemoteRefs();
+    await _fetchRemoteRefsOnce();
 
     final String? revision;
     try {
@@ -1559,8 +1671,8 @@ Flutter, it must equal the version of the app that embeds the module.''',
     if (revision == null) {
       throw CommandError(
         message:
-            'Flutter $versionOrHash is not available to Shorebird. To request '
-            'it, open an issue at '
+            'Flutter $versionOrHash${_pinSuffix()} is not available to '
+            'Shorebird. To request it, open an issue at '
             'https://github.com/shorebirdtech/shorebird/issues/new.',
         hint: 'Run: shorebird flutter versions list',
         exitCode: ExitCode.software,
@@ -1568,6 +1680,68 @@ Flutter, it must equal the version of the app that embeds the module.''',
     }
 
     return revision;
+  }
+
+  /// Where a pin that didn't come from the flag came from, for messages
+  /// about the version it names: ` (from shorebird.yaml)`.
+  String _pinSuffix() => switch (flutterPin) {
+    final pin? when pin.source != FlutterPinSource.flag =>
+      ' (${pin.sourceDescription})',
+    _ => '',
+  };
+
+  /// Says which Flutter this release builds with and where that came from.
+  Future<void> _reportFlutterSource(String revision) async {
+    // These already said where their version came from.
+    if (flutterVersionArg == 'system' || flutterVersionArg == 'fvm') return;
+    String? version;
+    try {
+      version = await shorebirdFlutter.getVersionForRevision(
+        flutterRevision: revision,
+      );
+    } on Exception catch (error) {
+      logger.detail('Unable to name the version of Flutter $revision: $error');
+    }
+    final label = version ?? shorebirdFlutter.shortRevisionString(revision);
+    final pin = flutterPin;
+    final source = switch (pin) {
+      null => 'default, no project pin',
+      FlutterPin(value: 'latest') => 'default, from --flutter-version=latest',
+      _ => pin.sourceDescription,
+    };
+    logger.info('Using Flutter $label ($source)');
+    if (pin == null && version != null) _warnAboutPathFlutter(version);
+  }
+
+  /// Warns when the `flutter` on PATH, which the project's own `flutter`
+  /// commands run, is a different version than [version], the one this
+  /// unpinned release builds with. Silent when that version can't be read.
+  void _warnAboutPathFlutter(String version) {
+    // The search follows the POSIX shims; Windows has none yet.
+    if (platform.isWindows) return;
+    final shorebirdBin = p.join(shorebirdEnv.shorebirdRoot.path, 'bin');
+    final pathFlutter = findPathFlutter(
+      path: platform.environment['PATH'] ?? '',
+      shorebirdBin: shorebirdBin,
+      cwd: Directory.current.path,
+    );
+    if (pathFlutter == null || pathFlutter.version == version) return;
+    final majorMinor = pathFlutter.majorMinor;
+    final pin = majorMinor == null
+        ? flutterVersionKey
+        : '$flutterVersionKey: $majorMinor';
+    // Only Shorebird's own `flutter` follows the pin, so it has to come
+    // first on PATH.
+    final order = pathFlutter.afterShorebirdBin
+        ? ''
+        : ' and put $shorebirdBin ahead of '
+              '${p.dirname(pathFlutter.executable)} on your PATH';
+    logger.warn(
+      'flutter on your PATH is ${pathFlutter.version} '
+      '(${pathFlutter.executable}); this release builds with $version '
+      '(default, no project pin). Pin with $pin in shorebird.yaml$order '
+      'to use one Flutter for both.',
+    );
   }
 
   /// Asserts that a release with version [version] can be released using
