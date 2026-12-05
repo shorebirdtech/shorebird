@@ -717,10 +717,15 @@ Flutter, it must equal the version of the app that embeds the module.''',
   late final FlutterPin? flutterPin = _findFlutterPin();
 
   FlutterPin? _findFlutterPin() {
-    final pin = findFlutterPin(
-      cwd: shorebirdEnv.getFlutterProjectRoot() ?? Directory.current,
-      flag: results['flutter-version'] as String?,
-    );
+    final FlutterPin? pin;
+    try {
+      pin = findFlutterPin(
+        cwd: _flutterPinCwd,
+        flag: results['flutter-version'] as String?,
+      );
+    } on FlutterPinFormatException catch (error) {
+      throw CommandError(message: error.message, exitCode: ExitCode.config);
+    }
     // The flag keeps its own special values (latest, system, fvm) and the
     // suffixed branch names it has always taken.
     if (pin != null && pin.source != FlutterPinSource.flag) {
@@ -735,14 +740,27 @@ Flutter, it must equal the version of the app that embeds the module.''',
     return pin;
   }
 
+  Directory get _flutterPinCwd =>
+      shorebirdEnv.getFlutterProjectRoot() ?? Directory.current;
+
+  /// The shorebird.yaml pin that applies without `--flutter-version`, for
+  /// hints. Null when there is none or it can't be read.
+  FlutterPin? _shorebirdYamlPin() {
+    try {
+      return findFlutterPin(cwd: _flutterPinCwd);
+    } on FlutterPinFormatException {
+      return null;
+    }
+  }
+
   /// The Flutter version asked for: [flutterPin]'s value, or `latest` (the
   /// CLI's own Flutter) when nothing pins one.
   String get flutterVersionArg => flutterPin?.value ?? 'latest';
 
   /// How to choose another Flutter, for hints: where the pin came from.
-  String get _changeFlutterVersionHint => switch (flutterPin?.source) {
-    FlutterPinSource.shorebirdYaml =>
-      'Change $flutterVersionKey in ${flutterPin!.origin}',
+  String get _changeFlutterVersionHint => switch (flutterPin) {
+    FlutterPin(source: FlutterPinSource.shorebirdYaml, :final origin) =>
+      'Change $flutterVersionKey in $origin',
     _ => 'Change --flutter-version',
   };
 
@@ -1582,9 +1600,15 @@ Flutter, it must equal the version of the app that embeds the module.''',
             'with `$cliName` (see $supportedFlutterVersionsUrl).',
         hint: switch (flutterPin?.source) {
           _ when flutterVersionArg == 'latest' => null,
-          FlutterPinSource.flag =>
-            'Drop --flutter-version to release with the latest supported '
-                'Flutter. Run: ${releaser.releaseType.releaseCommand()}',
+          FlutterPinSource.flag => switch (_shorebirdYamlPin()) {
+            final yamlPin? =>
+              'Use --flutter-version=$minimumFlutterVersion or later, or drop '
+                  'it to release with Flutter ${yamlPin.value} '
+                  '(${yamlPin.sourceDescription}).',
+            null =>
+              'Drop --flutter-version to release with the latest supported '
+                  'Flutter. Run: ${releaser.releaseType.releaseCommand()}',
+          },
           _ => '$_changeFlutterVersionHint to $minimumFlutterVersion or later.',
         },
       );

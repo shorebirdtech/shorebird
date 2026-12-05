@@ -2838,6 +2838,134 @@ void main() {
           ),
         );
       });
+
+      test('a pin the line read misses is an error', () async {
+        shorebirdYaml.writeAsStringSync(
+          'app_id: test-app-id\nflutter_version : 3.16.3\n',
+        );
+        await expectLater(
+          () => runWithOverrides(command.run),
+          exitsWithError(
+            message: endsWith(
+              'Write it as a top-level line, such as '
+              '`flutter_version: 3.38`.',
+            ),
+            exitCode: ExitCode.config,
+          ),
+        );
+      });
+
+      test('says where an unavailable version came from', () async {
+        pin('3.16.3');
+        when(
+          () => shorebirdFlutter.resolveFlutterRevision(any()),
+        ).thenAnswer((_) async => null);
+        await expectLater(
+          () => runWithOverrides(command.run),
+          exitsWithError(
+            message: allOf(
+              startsWith('Flutter 3.16.3 (from '),
+              contains('shorebird.yaml) is not available to Shorebird.'),
+            ),
+            hint: 'Run: shorebird flutter versions list',
+            exitCode: ExitCode.software,
+          ),
+        );
+      });
+
+      test('fails when the versions to resolve a major.minor pin against '
+          "can't be listed", () async {
+        pin('3.16');
+        when(
+          () => shorebirdFlutter.getVersions(),
+        ).thenThrow(Exception('oops'));
+        await expectLater(
+          () => runWithOverrides(command.run),
+          exitsWithError(
+            message: allOf(
+              startsWith('Unable to list Flutter versions to resolve 3.16 '),
+              endsWith('Exception: oops'),
+            ),
+            hint: 'Run: shorebird flutter versions list',
+            exitCode: ExitCode.software,
+          ),
+        );
+      });
+
+      test("names the revision when its version can't be read", () async {
+        pin('3.16.3');
+        var calls = 0;
+        when(
+          () => shorebirdFlutter.getVersionForRevision(
+            flutterRevision: any(named: 'flutterRevision'),
+          ),
+        ).thenAnswer((_) async {
+          // Only the first call, which names the Flutter in use, fails.
+          if (calls++ == 0) throw Exception('oops');
+          return flutterVersionString;
+        });
+        when(
+          () => shorebirdFlutter.shortRevisionString(revision),
+        ).thenReturn('771d07b');
+        await runWithOverrides(command.run);
+
+        verify(
+          () => logger.info(
+            any(
+              that: allOf(
+                startsWith('Using Flutter 771d07b (from '),
+                endsWith('shorebird.yaml)'),
+              ),
+            ),
+          ),
+        ).called(1);
+        verify(
+          () => logger.detail(
+            'Unable to name the version of Flutter $revision: '
+            'Exception: oops',
+          ),
+        ).called(1);
+      });
+    });
+
+    group('when --flutter-version is a major.minor prefix', () {
+      const revision = '771d07b2cf';
+
+      setUp(() {
+        when(() => argResults['flutter-version']).thenReturn('3.16');
+        when(
+          () => shorebirdFlutter.getVersions(),
+        ).thenAnswer((_) async => ['3.16.1', '3.16.9', '3.17.0']);
+        when(
+          () => shorebirdFlutter.resolveFlutterRevision(any()),
+        ).thenAnswer((_) async => revision);
+      });
+
+      test('builds with the newest we serve', () async {
+        await runWithOverrides(command.run);
+
+        verify(
+          () => shorebirdFlutter.resolveFlutterRevision('3.16.9'),
+        ).called(1);
+        verify(
+          () => logger.info(
+            'Using Flutter $flutterVersionString (from --flutter-version)',
+          ),
+        ).called(1);
+      });
+    });
+
+    group('when --flutter-version is latest', () {
+      test('builds with the default and says so', () async {
+        await runWithOverrides(command.run);
+
+        verify(
+          () => logger.info(
+            'Using Flutter $flutterVersionString '
+            '(default, from --flutter-version=latest)',
+          ),
+        ).called(1);
+      });
     });
 
     group('when nothing pins Flutter', () {
@@ -3437,6 +3565,61 @@ Did you mean --release-version=1.0.0+1?''',
           );
         },
       );
+
+      group('when shorebird.yaml pins an old Flutter', () {
+        late MockReleaser releaser;
+        final laterFlutterVersion = Version(3, 23, 0);
+
+        setUp(() {
+          releaser = MockReleaser();
+          when(
+            () => releaser.releaseType,
+          ).thenReturn(ReleaseType.iosFramework);
+          when(releaser.assertArgsAreValid).thenAnswer((_) async => {});
+          when(
+            () => releaser.minimumFlutterVersion,
+          ).thenReturn(laterFlutterVersion);
+          when(
+            () => shorebirdEnv.getFlutterProjectRoot(),
+          ).thenReturn(projectRoot);
+          File(
+            p.join(projectRoot.path, 'shorebird.yaml'),
+          ).writeAsStringSync('app_id: test-app-id\nflutter_version: 3.22.0\n');
+        });
+
+        test('suggests changing the pin', () async {
+          when(() => argResults['flutter-version']).thenReturn(null);
+          await expectLater(
+            () => runWithOverrides(() => command.assertArgsAreValid(releaser)),
+            exitsWithError(
+              message: startsWith('At least Flutter $laterFlutterVersion'),
+              hint: allOf(
+                startsWith('Change flutter_version in '),
+                endsWith(
+                  'shorebird.yaml to $laterFlutterVersion or later.',
+                ),
+              ),
+            ),
+          );
+        });
+
+        test('says dropping --flutter-version gives the pin', () async {
+          when(() => argResults['flutter-version']).thenReturn('3.21.0');
+          await expectLater(
+            () => runWithOverrides(() => command.assertArgsAreValid(releaser)),
+            exitsWithError(
+              message: startsWith('At least Flutter $laterFlutterVersion'),
+              hint: allOf(
+                startsWith(
+                  'Use --flutter-version=$laterFlutterVersion or later, or '
+                  'drop it to release with Flutter 3.22.0 (from ',
+                ),
+                endsWith('shorebird.yaml).'),
+              ),
+            ),
+          );
+        });
+      });
 
       group('when the Flutter version is a Shorebird side version', () {
         late MockReleaser releaser;

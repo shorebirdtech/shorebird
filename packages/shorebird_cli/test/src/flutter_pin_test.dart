@@ -1,3 +1,4 @@
+// cspell:words FEFF
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -30,6 +31,27 @@ void main() {
       );
     });
 
+    test('reads CRLF line endings', () {
+      expect(
+        readFlutterVersionFromShorebirdYaml(
+          'app_id: x\r\n'
+          'flutter_version: 3.38 # pinned\r\n'
+          'auto_update: true\r\n',
+        ),
+        equals('3.38'),
+      );
+    });
+
+    test('ignores a leading byte order mark', () {
+      expect(
+        readFlutterVersionFromShorebirdYaml(
+          '\uFEFF'
+          'flutter_version: 3.38\n',
+        ),
+        equals('3.38'),
+      );
+    });
+
     test('ignores an indented key and a missing one', () {
       expect(
         readFlutterVersionFromShorebirdYaml(
@@ -42,8 +64,7 @@ void main() {
   });
 
   group('FlutterPin', () {
-    FlutterPin pin(String value) =>
-        FlutterPin(value: value, source: FlutterPinSource.flag);
+    FlutterPin pin(String value) => FlutterPin.flag(value);
 
     test('accepts versions, prefixes, suffixed versions and commits', () {
       for (final value in [
@@ -93,29 +114,76 @@ void main() {
       expect(findFlutterPin(cwd: app), isNull);
     });
 
-    test('reads a workspace root pin from below it', () {
-      writeYaml(root, 'flutter_version: 3.38\n');
-      writeYaml(app, 'app_id: x\n');
-      final pin = findFlutterPin(cwd: app)!;
-      expect(pin.value, equals('3.38'));
-      expect(pin.source, equals(FlutterPinSource.shorebirdYaml));
-      expect(pin.file!.path, equals(p.join(root.path, 'shorebird.yaml')));
+    test('is null when there is no shorebird.yaml', () {
+      expect(findFlutterPin(cwd: app), isNull);
     });
 
-    test("an app's own pin overrides the root's", () {
-      writeYaml(root, 'flutter_version: 3.38\n');
+    test("reads the app's own pin", () {
       writeYaml(app, 'app_id: x\nflutter_version: 3.41.2\n');
-      expect(
-        findFlutterPin(cwd: app)!.value,
-        equals('3.41.2'),
-      );
+      final pin = findFlutterPin(cwd: app);
+      expect(pin?.value, equals('3.41.2'));
+      expect(pin?.source, equals(FlutterPinSource.shorebirdYaml));
+      expect(pin?.file?.path, equals(p.join(app.path, 'shorebird.yaml')));
+    });
+
+    test('reads the nearest shorebird.yaml above cwd', () {
+      writeYaml(app, 'app_id: x\nflutter_version: 3.38\n');
+      final lib = Directory(p.join(app.path, 'lib'))..createSync();
+      expect(findFlutterPin(cwd: lib)?.value, equals('3.38'));
+    });
+
+    test("a nested app under a pinned parent isn't pinned", () {
+      writeYaml(root, 'app_id: y\nflutter_version: 3.38\n');
+      writeYaml(app, 'app_id: x\n');
+      expect(findFlutterPin(cwd: app), isNull);
+    });
+
+    test("a nested app's own pin is used, not its parent's", () {
+      writeYaml(root, 'app_id: y\nflutter_version: 3.38\n');
+      writeYaml(app, 'app_id: x\nflutter_version: 3.41.2\n');
+      expect(findFlutterPin(cwd: app)?.value, equals('3.41.2'));
+    });
+
+    group('when flutter_version is set in a form the line read misses', () {
+      for (final (name, text) in [
+        ('a space before the colon', 'flutter_version : 3.38\n'),
+        ('the value on the next line', 'flutter_version:\n  3.38\n'),
+        ('a flow mapping', '{app_id: x, flutter_version: 3.38}\n'),
+      ]) {
+        test('throws for $name', () {
+          writeYaml(app, text);
+          expect(
+            () => findFlutterPin(cwd: app),
+            throwsA(
+              isA<FlutterPinFormatException>().having(
+                (e) => e.message,
+                'message',
+                contains(
+                  'Write it as a top-level line, such as '
+                  '`flutter_version: 3.38`.',
+                ),
+              ),
+            ),
+          );
+        });
+      }
+    });
+
+    test('is null for an empty flutter_version', () {
+      writeYaml(app, 'app_id: x\nflutter_version:\n');
+      expect(findFlutterPin(cwd: app), isNull);
+    });
+
+    test("is null for a shorebird.yaml that isn't YAML", () {
+      writeYaml(app, 'app_id: [\n');
+      expect(findFlutterPin(cwd: app), isNull);
     });
 
     test('the flag overrides shorebird.yaml', () {
       writeYaml(app, 'app_id: x\nflutter_version: 3.41.2\n');
-      final pin = findFlutterPin(cwd: app, flag: '3.35.0')!;
-      expect(pin.value, equals('3.35.0'));
-      expect(pin.source, equals(FlutterPinSource.flag));
+      final pin = findFlutterPin(cwd: app, flag: '3.35.0');
+      expect(pin?.value, equals('3.35.0'));
+      expect(pin?.source, equals(FlutterPinSource.flag));
     });
   });
 }
