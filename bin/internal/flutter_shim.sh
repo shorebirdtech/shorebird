@@ -35,8 +35,10 @@ unset CDPATH
 # trailing comment stripped, by the same pattern as the CLI's.
 #
 # Returns 0 with a pin, 1 with none, and 2 when the CLI has to say: the
-# nearest shorebird.yaml can't be read, or sets flutter_version in a form the
-# line doesn't match (which the CLI reports).
+# nearest shorebird.yaml can't be read, or sets flutter_version to a value in
+# a form the line doesn't match (which the CLI reports). A key with no value
+# (`flutter_version:`, or only a comment after it) is no pin, as YAML's null
+# is to the CLI, unless the value continues on the next line.
 shim_find_pin() {
   shim_dir=$(pwd -P) || return 1
   while [ ! -f "$shim_dir/shorebird.yaml" ]; do
@@ -46,24 +48,38 @@ shim_find_pin() {
   done
   shim_yaml=$shim_dir/shorebird.yaml
   [ -r "$shim_yaml" ] || return 2
-  # Without the UTF-8 byte order mark and carriage returns, as the CLI reads
-  # it. `=` marks a match, so `flutter_version: ""` is a pin (that the CLI
-  # rejects), as it is to the CLI.
+  # Without the UTF-8 byte order mark, and with a carriage return (CRLF or
+  # CR alone) ending a line, as the CLI reads it.
   shim_bom=$(printf '\357\273\277')
-  shim_pin=$(LC_ALL=C sed -e "1s/^$shim_bom//" "$shim_yaml" | tr -d '\r' |
+  shim_text=$(LC_ALL=C sed -e "1s/^$shim_bom//" "$shim_yaml" | tr '\r' '\n')
+  # `=` marks a match, so `flutter_version: ""` is a pin (that the CLI
+  # rejects), as it is to the CLI.
+  shim_pin=$(printf '%s\n' "$shim_text" |
     LC_ALL=C sed -n -E "s/^flutter_version:[[:blank:]]*(\"([^\"]*)\"|'([^']*)'|([^[:space:]#'\"]+))[[:blank:]]*(#.*)?\$/=\\2\\3\\4/p" |
     head -n 1)
   if [ -n "$shim_pin" ]; then
     printf '%s\n' "${shim_pin#=}"
     return 0
   fi
-  # A top-level flutter_version key in another form: a space before the
-  # colon, a quoted key, the value on the next line.
-  if LC_ALL=C sed -e "1s/^$shim_bom//" "$shim_yaml" |
-    LC_ALL=C grep -Eq "^(flutter_version|\"flutter_version\"|'flutter_version')[[:blank:]]*:"; then
-    return 2
-  fi
-  return 1
+  # A top-level flutter_version key in another form (a space before the
+  # colon, a quoted key, a value the line doesn't match) is the CLI's to
+  # read. One with no value is no pin, unless the next line that isn't blank
+  # or a comment continues the value: indented, or a `-` list item.
+  printf '%s\n' "$shim_text" | LC_ALL=C awk \
+    -v keys="^(flutter_version|\"flutter_version\"|'flutter_version')[ \t]*:" '
+    !key && $0 ~ keys {
+      rest = $0
+      sub(/^[^:]*:/, "", rest)
+      if (rest !~ /^[ \t]*(#.*)?$/) { found = 2; exit }
+      key = 1
+      next
+    }
+    key && !/^[ \t]*(#.*)?$/ {
+      if (/^[ \t-]/) found = 2
+      exit
+    }
+    END { exit found == 2 ? 2 : 1 }
+  '
 }
 
 # Prints the path of the file $1 names, every symlink followed.
@@ -97,9 +113,11 @@ shim_find_other() {
     shim_real=$(shim_physical_dir "$shim_entry")
     [ -n "$shim_real" ] && shim_skip="$shim_skip$shim_real:"
   done
-  # An empty PATH entry is the working directory.
+  # An empty PATH entry (leading, trailing or `::`) is the working directory.
+  # Splitting drops a trailing empty field, so one more `:` keeps it.
+  shim_path_list=$PATH:
   # shellcheck disable=SC2086
-  for shim_entry in $PATH; do
+  for shim_entry in $shim_path_list; do
     [ -n "$shim_entry" ] || shim_entry=.
     shim_candidate=$shim_entry/$1
     [ -f "$shim_candidate" ] && [ -x "$shim_candidate" ] || continue
@@ -141,15 +159,15 @@ shim_sdk_version() {
   fi
 }
 
-# Says, at most once a day, that the Flutter at $1 (on PATH in $2, an SDK
-# rooted at $3) ran in place of Shorebird's.
+# Says, at most once a day, that the Flutter at $1 (an SDK rooted at $3) ran
+# in place of Shorebird's, and how to stop that: $2.
 shim_warn() {
   shim_stamp=$shim_bin_dir/cache/flutter_shim_warning.stamp
   if [ -f "$shim_stamp" ] && [ -n "$(find "$shim_stamp" -mtime -1 2>/dev/null)" ]; then
     return 0
   fi
   shim_version=$(shim_sdk_version "$3")
-  echo "shorebird: you no longer need to install Flutter separately. Shorebird can install Flutter and keep each project on the version it pins, the same Flutter shorebird release and patch build with. This run used the Flutter at $1 (${shim_version:-unknown version}) because it's also on your PATH. To use Shorebird's Flutter: remove $2 from your PATH (or uninstall it), and optionally add flutter_version: <major.minor> to shorebird.yaml to pin. https://docs.shorebird.dev/flutter-version" >&2
+  echo "shorebird: you no longer need to install Flutter separately. Shorebird can install Flutter and keep each project on the version it pins, the same Flutter shorebird release and patch build with. This run used the Flutter at $1 (${shim_version:-unknown version}) because it's also on your PATH. To use Shorebird's Flutter: $2, and optionally add flutter_version: <major.minor> to shorebird.yaml to pin. https://docs.shorebird.dev/flutter-version" >&2
   # Best effort: a read-only install warns every run.
   { mkdir -p "$shim_bin_dir/cache" && touch "$shim_stamp"; } 2>/dev/null || :
 }
@@ -169,7 +187,16 @@ shim_exec_other() {
     FLUTTER_ROOT=$shim_root
     export FLUTTER_ROOT
     if [ "$shim_quiet" != quiet ] && ! shim_is_machine "$@"; then
-      shim_warn "$shim_other" "$shim_other_dir" "$shim_root"
+      # A link from a shared directory (Homebrew's /opt/homebrew/bin,
+      # /snap/bin) into the SDK: taking that directory off PATH would break
+      # everything else in it, so name the SDK.
+      if [ "$(shim_physical_dir "$shim_other_dir")" = \
+        "$(shim_physical_dir "${shim_target%/*}")" ]; then
+        shim_warn "$shim_other" \
+          "remove $shim_other_dir from your PATH (or uninstall it)" "$shim_root"
+      else
+        shim_warn "$shim_root" "uninstall it" "$shim_root"
+      fi
     fi
   fi
   exec "$shim_other" "$@"

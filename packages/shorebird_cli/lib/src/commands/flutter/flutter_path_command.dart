@@ -30,7 +30,8 @@ import 'package:shorebird_cli/src/shorebird_flutter.dart';
 /// resolves and installs it first, as `shorebird release` does.
 /// It does record the install as used, as a build would: the caller is about
 /// to build with it, and an install that goes unused for long enough is
-/// pruned after the next command, this one included.
+/// pruned after the next command, this one included unless it ran with
+/// `--install`, which skips pruning and the update check to stay fast.
 /// {@endtemplate}
 class FlutterPathCommand extends ShorebirdCommand {
   /// {@macro flutter_path_command}
@@ -69,6 +70,12 @@ shorebird.yaml, then the version this Shorebird uses when building with
   // --install installs the one it prints.
   @override
   bool get usesPinnedFlutter => false;
+
+  // The shims pass --install before every flutter and dart call, which
+  // can't wait on the update check's git fetch nor print its notice.
+  // Pruning waits for the next other command.
+  @override
+  bool get runsUpkeep => results['install'] != true;
 
   @override
   Future<int> run() {
@@ -114,6 +121,16 @@ shorebird.yaml, then the version this Shorebird uses when building with
     } on FlutterPinFormatException catch (error) {
       return reportError(
         message: error.message,
+        code: JsonErrorCode.preconditionFailed,
+        exitCode: ExitCode.config.code,
+      );
+    } on FileSystemException catch (error) {
+      // The shims run this for every flutter and dart call in the project,
+      // so name the file rather than throw.
+      final reason = error.osError?.message ?? error.message;
+      return reportError(
+        message: "Couldn't read ${error.path ?? 'shorebird.yaml'}: $reason",
+        hint: 'Make it readable, as UTF-8 text.',
         code: JsonErrorCode.preconditionFailed,
         exitCode: ExitCode.config.code,
       );

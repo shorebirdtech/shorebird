@@ -1,8 +1,11 @@
 #!/bin/sh
-# cspell:words SCRIPTDIR
+# cspell:words CDPATH SCRIPTDIR
 # Runs `dart` from the Flutter this project pins (flutter_version in
 # shorebird.yaml), installing it with Shorebird, or else of another Flutter on
 # PATH, or else of Shorebird's own. See bin/internal/flutter_shim.sh.
+
+# So `cd` below prints nothing and goes where it's told.
+unset CDPATH
 
 # This script's directory, through any symlinks to the script.
 shim_path=$0

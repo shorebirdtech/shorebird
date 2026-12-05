@@ -104,10 +104,16 @@ expect_no_cli() {
   [[ ! -e "$sb/shorebird.log" ]] || fail "ran shorebird: $(cat "$sb/shorebird.log")"
 }
 
-expect_warning() {
-  local path="$1" version="$2" dir="$3"
-  local expected="shorebird: you no longer need to install Flutter separately. Shorebird can install Flutter and keep each project on the version it pins, the same Flutter shorebird release and patch build with. This run used the Flutter at $path ($version) because it's also on your PATH. To use Shorebird's Flutter: remove $dir from your PATH (or uninstall it), and optionally add flutter_version: <major.minor> to shorebird.yaml to pin. https://docs.shorebird.dev/flutter-version"
+# The warning for the Flutter at $1 ($2), saying to do $3.
+expect_warning_advice() {
+  local path="$1" version="$2" advice="$3"
+  local expected="shorebird: you no longer need to install Flutter separately. Shorebird can install Flutter and keep each project on the version it pins, the same Flutter shorebird release and patch build with. This run used the Flutter at $path ($version) because it's also on your PATH. To use Shorebird's Flutter: $advice, and optionally add flutter_version: <major.minor> to shorebird.yaml to pin. https://docs.shorebird.dev/flutter-version"
   [[ "$err" == "$expected" ]] || fail "stderr isn't the warning: $err"
+}
+
+# The warning for the Flutter at $1 ($2) on PATH in $3.
+expect_warning() {
+  expect_warning_advice "$1" "$2" "remove $3 from your PATH (or uninstall it)"
 }
 
 expect_quiet() {
@@ -161,6 +167,33 @@ case_pin_unreadable_form() {
   [[ -e "$sb/shorebird.log" ]] || fail "didn't run shorebird"
 }
 
+# A flutter_version with no value is no pin, as it is to the CLI: the other
+# Flutter runs, with no CLI.
+case_empty_pin() {
+  local text
+  for text in 'app_id: x\nflutter_version:\n' 'flutter_version: # TODO\n' \
+    'flutter_version:\r\napp_id: x\r\n'; do
+    new_install
+    # shellcheck disable=SC2059 # The text's escapes are the point.
+    printf "$text" > "$project/shorebird.yaml"
+    fake_flutter "$other" other 3.50.0
+    PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/flutter" --version
+    echo "  $text:"
+    expect_ran "other flutter --version"
+    expect_no_cli
+    expect_warning "$other/bin/flutter" 3.50.0 "$other/bin"
+  done
+}
+
+# A carriage return alone ends a line, as it does to the CLI.
+case_pin_cr_only() {
+  new_install
+  printf 'app_id: x\rflutter_version: 3.38\r' > "$project/shorebird.yaml"
+  fake_flutter "$other" other 3.50.0
+  PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/flutter" --version
+  expect_ran "pinned flutter --version"
+}
+
 # The nearest shorebird.yaml decides, pinned or not.
 case_nearest_unpinned() {
   new_install
@@ -210,6 +243,42 @@ case_other_version_json() {
   expect_ran "other dart --version"
   expect_env "FLUTTER_ROOT=$other"
   expect_warning "$tmp_root/linked-bin-$$/dart" 3.49.1 "$tmp_root/linked-bin-$$"
+}
+
+# A flutter linked into a shared directory (Homebrew's /opt/homebrew/bin):
+# the warning says to uninstall the SDK it names, not to take the shared
+# directory off PATH.
+case_other_symlinked() {
+  new_install
+  fake_flutter "$other" other 3.50.0
+  local shared="$tmp_root/shared-$$"
+  mkdir -p "$shared"
+  ln -s "$other/bin/flutter" "$shared/flutter"
+  PATH="$sb/bin:$shared:$system_path" run "$sb/bin/flutter" --version
+  rm -rf "$shared"
+  expect_ran "other flutter --version"
+  expect_env "FLUTTER_ROOT=$other"
+  expect_warning_advice "$other" 3.50.0 "uninstall it"
+}
+
+# An empty PATH entry, trailing, leading or in the middle, is the working
+# directory.
+case_empty_path_entry() {
+  local form path
+  for form in trailing leading middle; do
+    new_install
+    fake_flutter "$other" other 3.50.0
+    cd "$other/bin" || return
+    case $form in
+      trailing) path="$sb/bin:$system_path:" ;;
+      leading) path=":$sb/bin:$system_path" ;;
+      middle) path="$sb/bin::$system_path" ;;
+    esac
+    PATH="$path" run "$sb/bin/flutter" --version
+    echo "  $form:"
+    expect_ran "other flutter --version"
+    expect_no_cli
+  done
 }
 
 # A Dart SDK that isn't Flutter's: no warning about Flutter, no FLUTTER_ROOT.
@@ -325,6 +394,21 @@ case_guard() {
   expect_no_cli
 }
 
+# An exported CDPATH doesn't send the shim's `cd` elsewhere when it's run
+# through a relative PATH entry.
+case_cdpath() {
+  new_install
+  install_default
+  local cdpath="$tmp_root/cdpath-$$"
+  mkdir -p "$cdpath/bin"
+  cd "$sb" || return
+  CDPATH="$cdpath" PATH="bin:$system_path" run flutter --version
+  rm -rf "$cdpath"
+  expect_ran "default flutter --version"
+  [[ "$code" == 0 ]] || fail "exited $code"
+  expect_quiet
+}
+
 run_case() {
   local before=$failures
   echo "• $1"
@@ -336,10 +420,14 @@ run_case "runs the pinned Flutter from a subdirectory" case_pin
 run_case "runs the pinned Dart with SHOREBIRD_DOWNLOAD_URL's storage URL" case_pin_dart
 run_case "exits with the CLI's code when it can't resolve the pin" case_pin_cli_fails
 run_case "asks the CLI about a flutter_version it can't read" case_pin_unreadable_form
+run_case "runs no CLI for a flutter_version with no value" case_empty_pin
+run_case "ends a line at a carriage return alone" case_pin_cr_only
 run_case "takes no pin from a parent when the nearest shorebird.yaml has none" case_nearest_unpinned
 run_case "takes the nearest pin" case_nearest_pinned
 run_case "runs another Flutter on PATH, with the warning" case_other
 run_case "reads its version from flutter.version.json" case_other_version_json
+run_case "names the SDK, not a shared PATH entry linking to it" case_other_symlinked
+run_case "searches empty PATH entries as the working directory" case_empty_path_entry
 run_case "runs a plain Dart SDK quietly" case_other_dart_sdk
 run_case "warns at most once a day" case_once_a_day
 run_case "doesn't warn with --machine or daemon" case_machine
@@ -348,6 +436,7 @@ run_case "installs the default through the CLI" case_default_not_installed
 run_case "skips its own directory through symlinks and duplicates" case_own_dir_skipped
 run_case "skips another Shorebird's shims" case_other_shorebird_skipped
 run_case "with the guard, runs only the next Flutter on PATH" case_guard
+run_case "ignores an exported CDPATH" case_cdpath
 
 if [[ $failures != 0 ]]; then
   echo "❌ $failures check(s) failed."

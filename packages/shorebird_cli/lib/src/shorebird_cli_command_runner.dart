@@ -545,6 +545,10 @@ ${currentRunLogFile.absolute.path}
 ''');
     }
 
+    // A command that has to stay fast and quiet (the shims' `flutter path
+    // --install`) gets neither pruning nor the update check.
+    if (!_runsUpkeep(topLevelResults)) return exitCode;
+
     if (reservesStdout) {
       await runWithStdoutOnStderr(() async => _pruneUnusedCaches());
     } else {
@@ -627,6 +631,14 @@ ${currentRunLogFile.absolute.path}
   bool _reservesStdout(ArgResults topLevelResults) {
     final command = _commandOf(topLevelResults);
     return command is ShorebirdCommand && command.reservesStdout;
+  }
+
+  /// Whether the command [topLevelResults] ran wants the runner's upkeep
+  /// after it (see [ShorebirdCommand.runsUpkeep]). A command that isn't a
+  /// [ShorebirdCommand], or none, gets it.
+  bool _runsUpkeep(ArgResults topLevelResults) {
+    final command = _commandOf(topLevelResults);
+    return command is! ShorebirdCommand || command.runsUpkeep;
   }
 
   /// Installs the pinned Flutter before a command that may use it, if it

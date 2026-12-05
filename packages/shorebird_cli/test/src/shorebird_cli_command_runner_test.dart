@@ -124,6 +124,20 @@ void main() {
         verify(() => cache.pruneUnusedReleaseArtifacts()).called(1);
       });
 
+      test('skips pruning after a command that runs no upkeep', () async {
+        commandRunner.addCommand(_NoUpkeepCommand());
+
+        final result = await runWithOverrides(
+          () => commandRunner.run(['no-upkeep']),
+        );
+
+        expect(result, equals(ExitCode.success.code));
+        verifyNever(() => shorebirdFlutter.pruneUnusedRevisions());
+        verifyNever(() => cache.pruneUnusedArtifacts());
+        verifyNever(() => cache.pruneUnusedPreviews());
+        verifyNever(() => cache.pruneUnusedReleaseArtifacts());
+      });
+
       test('does not fail the command when pruning throws', () async {
         when(
           () => shorebirdFlutter.pruneUnusedRevisions(),
@@ -1277,6 +1291,25 @@ Engine • revision unknown (Flutter not installed yet)'''),
             ).called(1);
           },
         );
+
+        group('after a command that runs no upkeep', () {
+          setUp(() {
+            when(shorebirdVersion.isLatest).thenAnswer((_) async => false);
+            commandRunner.addCommand(_NoUpkeepCommand());
+          });
+
+          test('does not check for updates or print the notice', () async {
+            final result = await runWithOverrides(
+              () => commandRunner.run(['no-upkeep']),
+            );
+            expect(result, equals(ExitCode.success.code));
+            verifyNever(() => shorebirdVersion.isTrackingStable());
+            verifyNever(() => shorebirdVersion.isLatest());
+            verifyNever(
+              () => logger.info('A new version of shorebird is available!'),
+            );
+          });
+        });
       });
 
       group('when not tracking the stable branch', () {
@@ -2173,6 +2206,21 @@ class _TestCommand extends ShorebirdCommand {
   Future<int> run() async {
     throw ProcessExit(exitCode.code);
   }
+}
+
+/// Succeeds, and asks the runner for no upkeep after it.
+class _NoUpkeepCommand extends ShorebirdCommand {
+  @override
+  String get name => 'no-upkeep';
+
+  @override
+  String get description => 'A command that runs no upkeep';
+
+  @override
+  bool get runsUpkeep => false;
+
+  @override
+  Future<int> run() async => ExitCode.success.code;
 }
 
 /// Succeeds, and installs the Flutter it uses itself.

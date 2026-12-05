@@ -87,7 +87,14 @@ void main() {
         'flutter_version: 3.38 x\nflutter_version: 3.39\n',
     'two lines': 'flutter_version: 3.38\nflutter_version: 3.39\n',
     'no value': 'flutter_version:\n',
+    'only a comment': 'flutter_version: # TODO\n',
+    'no value, then another key': 'flutter_version:\napp_id: x\n',
+    'no value, with CRLF line endings': 'flutter_version:\r\napp_id: x\r\n',
+    'no value after a space before the colon': 'flutter_version :\n',
+    'CR line endings': 'app_id: x\rflutter_version: 3.38\r',
     'the value on the next line': 'flutter_version:\n  3.38\n',
+    'the value after a comment line': 'flutter_version:\n# x\n\n  3.38\n',
+    'a list on the next line': 'flutter_version:\n- 3.38\n',
     'a space before the colon': 'flutter_version : 3.38\n',
     'a quoted key': '"flutter_version": 3.38\n',
     'an indented key': 'flavors:\n  flutter_version: 3.38\n',
@@ -96,11 +103,28 @@ void main() {
     'an unclosed quote': 'flutter_version: "3.38\n',
   };
 
+  // What the shim does with these, beyond agreeing with the CLI: no value
+  // is no pin, in pure sh, and a value on a later line is the CLI's.
+  const shimCodes = {
+    'no value': 1,
+    'only a comment': 1,
+    'no value, then another key': 1,
+    'no value, with CRLF line endings': 1,
+    'no value after a space before the colon': 1,
+    'CR line endings': 0,
+    'the value on the next line': 2,
+    'the value after a comment line': 2,
+    'a list on the next line': 2,
+  };
+
   for (final MapEntry(key: name, value: text) in texts.entries) {
     test('the shim reads $name as the CLI does', () {
       final directory = tempDirectory();
       File(p.join(directory.path, 'shorebird.yaml')).writeAsStringSync(text);
       expectAgreement(directory);
+      if (shimCodes[name] case final code?) {
+        expect(shimPin(directory).$1, equals(code));
+      }
     });
   }
 

@@ -103,6 +103,38 @@ void main() {
       expect(command.usesPinnedFlutter, isFalse);
     });
 
+    group('runsUpkeep', () {
+      test('is true without --install', () {
+        expect(command.runsUpkeep, isTrue);
+      });
+
+      // The shims run it before every flutter and dart call.
+      test('is false with --install', () {
+        when(() => argResults['install']).thenReturn(true);
+        expect(command.runsUpkeep, isFalse);
+      });
+    });
+
+    group('when shorebird.yaml is not UTF-8', () {
+      setUp(() {
+        File('shorebird.yaml').writeAsBytesSync([0xff, 0xfe, 0x0a]);
+      });
+
+      test('names the file in a config error', () async {
+        final (:exitCode, :error) = await runJsonError();
+        expect(exitCode, equals(ExitCode.config.code));
+        expect(error['code'], equals('precondition_failed'));
+        expect(
+          error['message'],
+          allOf(
+            startsWith("Couldn't read "),
+            contains('${p.separator}shorebird.yaml: '),
+          ),
+        );
+        expect(error['hint'], equals('Make it readable, as UTF-8 text.'));
+      });
+    });
+
     group('when --flutter-version is omitted', () {
       test('prints only the pinned Flutter directory', () async {
         final result = await runCommand();
