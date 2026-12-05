@@ -3022,8 +3022,53 @@ void main() {
           );
         }
 
-        test('warns when it is a different version', () async {
+        group("when Shorebird's bin comes first", () {
+          late String ownBin;
+
+          setUp(() {
+            ownBin = p.join(shorebirdRoot.path, 'bin');
+            final ownFlutter = File(p.join(ownBin, 'flutter'))
+              ..createSync(recursive: true);
+            Process.runSync('chmod', ['+x', ownFlutter.path]);
+          });
+
+          test('warns, advising a pin', () async {
+            flutterOnPath('3.38.5', before: [ownBin]);
+            await runWithOverrides(command.run);
+
+            verify(
+              () => logger.warn(
+                'flutter on your PATH is 3.38.5 ($pathFlutterBin/flutter); '
+                'this release builds with $flutterVersionString (default, no '
+                'project pin). Pin with flutter_version: 3.38 in '
+                'shorebird.yaml to use one Flutter for both.',
+              ),
+            ).called(1);
+          });
+
+          test('advises a pin with no number for a pre-release', () async {
+            flutterOnPath('3.50.0-1.0.pre-289', before: [ownBin]);
+            await runWithOverrides(command.run);
+
+            verify(
+              () => logger.warn(
+                'flutter on your PATH is 3.50.0-1.0.pre-289 '
+                '($pathFlutterBin/flutter); this release builds with '
+                '$flutterVersionString (default, no project pin). Pin with '
+                'flutter_version in shorebird.yaml to use one Flutter for '
+                'both.',
+              ),
+            ).called(1);
+          });
+        });
+
+        test("warns, advising to put Shorebird's bin first, when it comes "
+            'later', () async {
+          final ownBin = p.join(shorebirdRoot.path, 'bin');
           flutterOnPath('3.38.5');
+          testPlatform = hostPlatform(
+            environment: {'PATH': '$pathFlutterBin:$ownBin'},
+          );
           await runWithOverrides(command.run);
 
           verify(
@@ -3031,22 +3076,24 @@ void main() {
               'flutter on your PATH is 3.38.5 ($pathFlutterBin/flutter); '
               'this release builds with $flutterVersionString (default, no '
               'project pin). Pin with flutter_version: 3.38 in shorebird.yaml '
-              'to use one Flutter for both.',
+              'and put $ownBin ahead of $pathFlutterBin on your PATH to use '
+              'one Flutter for both.',
             ),
           ).called(1);
         });
 
-        test("skips Shorebird's own bin", () async {
-          final ownBin = p.join(shorebirdRoot.path, 'bin');
-          final ownFlutter = File(p.join(ownBin, 'flutter'))
-            ..createSync(recursive: true);
-          Process.runSync('chmod', ['+x', ownFlutter.path]);
-          flutterOnPath('3.38.5', before: [ownBin]);
+        test("warns, advising to put Shorebird's bin on PATH, when it isn't "
+            'there', () async {
+          flutterOnPath('0.0.0-unknown');
           await runWithOverrides(command.run);
 
           verify(
             () => logger.warn(
-              any(that: startsWith('flutter on your PATH is 3.38.5 (')),
+              'flutter on your PATH is 0.0.0-unknown ($pathFlutterBin/flutter); '
+              'this release builds with $flutterVersionString (default, no '
+              'project pin). Pin with flutter_version in shorebird.yaml and '
+              'put ${p.join(shorebirdRoot.path, 'bin')} ahead of '
+              '$pathFlutterBin on your PATH to use one Flutter for both.',
             ),
           ).called(1);
         });

@@ -1719,19 +1719,28 @@ Flutter, it must equal the version of the app that embeds the module.''',
   void _warnAboutPathFlutter(String version) {
     // The search follows the POSIX shims; Windows has none yet.
     if (platform.isWindows) return;
+    final shorebirdBin = p.join(shorebirdEnv.shorebirdRoot.path, 'bin');
     final pathFlutter = findPathFlutter(
       path: platform.environment['PATH'] ?? '',
-      shorebirdBin: p.join(shorebirdEnv.shorebirdRoot.path, 'bin'),
+      shorebirdBin: shorebirdBin,
       cwd: Directory.current.path,
     );
     if (pathFlutter == null || pathFlutter.version == version) return;
     final majorMinor = pathFlutter.majorMinor;
-    if (majorMinor == null) return;
+    final pin = majorMinor == null
+        ? flutterVersionKey
+        : '$flutterVersionKey: $majorMinor';
+    // Only Shorebird's own `flutter` follows the pin, so it has to come
+    // first on PATH.
+    final order = pathFlutter.afterShorebirdBin
+        ? ''
+        : ' and put $shorebirdBin ahead of '
+              '${p.dirname(pathFlutter.executable)} on your PATH';
     logger.warn(
       'flutter on your PATH is ${pathFlutter.version} '
       '(${pathFlutter.executable}); this release builds with $version '
-      '(default, no project pin). Pin with $flutterVersionKey: $majorMinor '
-      'in shorebird.yaml to use one Flutter for both.',
+      '(default, no project pin). Pin with $pin in shorebird.yaml$order '
+      'to use one Flutter for both.',
     );
   }
 

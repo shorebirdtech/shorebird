@@ -9,45 +9,41 @@ class PathFlutter {
   /// Creates a [PathFlutter].
   const PathFlutter({
     required this.executable,
-    required this.root,
     required this.version,
+    required this.afterShorebirdBin,
   });
 
   /// The `flutter` as found on PATH, symlinks not resolved.
   final String executable;
 
-  /// The SDK's root directory, symlinks resolved.
-  final String root;
-
   /// The version the SDK's files name.
   final String version;
 
-  /// [version]'s `major.minor`, such as `3.38`, or null when it doesn't
-  /// start with one.
-  String? get majorMinor => _majorMinorPattern.firstMatch(version)?.group(0);
+  /// Whether Shorebird's bin comes before [executable] on PATH, so that
+  /// `flutter` runs Shorebird's rather than this one.
+  final bool afterShorebirdBin;
 
-  static final _majorMinorPattern = RegExp(r'^\d+\.\d+');
+  /// [version]'s `major.minor`, such as `3.38`, when [version] is a release
+  /// (`X.Y.Z`), else null: an untagged clone's `0.0.0-unknown` or a
+  /// pre-release's `3.50.0-1.0.pre` names no `major.minor` worth pinning.
+  String? get majorMinor => _releasePattern.firstMatch(version)?.group(1);
+
+  static final _releasePattern = RegExp(r'^(\d+\.\d+)\.\d+$');
 }
 
 /// The Flutter SDK of the first `flutter` on [path] (a POSIX PATH value)
-/// that isn't a Shorebird shim, or null when there is none, it isn't a
-/// Flutter SDK, or its version can't be read.
-///
-/// The `flutter` is found as the shims in [shorebirdBin]
-/// (bin/internal/flutter_shim.sh) find the one they pass through to: see
-/// [findOtherFlutter]. The version is read from the SDK's files, never by
+/// that isn't Shorebird's, as [findOtherFlutter] finds it, or null when
+/// there is none, it isn't in a Flutter SDK (a wrapper script), or the SDK's
+/// version can't be read. The version is read from the SDK's files, never by
 /// running it.
 PathFlutter? findPathFlutter({
   required String path,
   required String shorebirdBin,
   required String cwd,
 }) {
-  final executable = findOtherFlutter(
-    path: path,
-    shorebirdBin: shorebirdBin,
-    cwd: cwd,
-  );
-  if (executable == null) return null;
+  final found = _searchPath(path: path, shorebirdBin: shorebirdBin, cwd: cwd);
+  if (found == null) return null;
+  final (executable, :afterShorebirdBin) = found;
   final root = _physicalDirectory(
     p.join(p.dirname(_resolveFile(p.join(cwd, executable))), '..'),
   );
@@ -58,26 +54,46 @@ PathFlutter? findPathFlutter({
   }
   final version = readFlutterSdkVersion(root);
   if (version == null) return null;
-  return PathFlutter(executable: executable, root: root, version: version);
+  return PathFlutter(
+    executable: executable,
+    version: version,
+    afterShorebirdBin: afterShorebirdBin,
+  );
 }
 
 /// The first executable `flutter` on [path] that isn't in [shorebirdBin]
 /// nor any other Shorebird's bin (a directory holding
 /// internal/flutter_shim.sh), as found on PATH, or null when there is none.
+/// This is the `flutter` Shorebird's own `flutter` passes through to when
+/// the project pins no Flutter.
 ///
 /// Directories are compared with symlinks resolved, both the PATH entry and
-/// the `flutter` itself, so a link to a shim is skipped too. An empty PATH
-/// entry is [cwd], as it is to the shell. Matches `shim_find_other` in
-/// bin/internal/flutter_shim.sh.
+/// the `flutter` itself, so a link to Shorebird's `flutter` is skipped too.
+/// An empty PATH entry is [cwd], as it is to the shell.
 String? findOtherFlutter({
+  required String path,
+  required String shorebirdBin,
+  required String cwd,
+}) => _searchPath(path: path, shorebirdBin: shorebirdBin, cwd: cwd)?.$1;
+
+/// [findOtherFlutter]'s `flutter`, and whether [shorebirdBin] came before
+/// it: as a PATH entry, or as the directory of a `flutter` linked to.
+(String, {bool afterShorebirdBin})? _searchPath({
   required String path,
   required String shorebirdBin,
   required String cwd,
 }) {
   final ownBin = _physicalDirectory(shorebirdBin);
+  var afterShorebirdBin = false;
   for (final entry in path.split(':')) {
-    // Built as the shim builds it, so the two print the same path.
-    final candidate = '${entry.isEmpty ? '.' : entry}/flutter';
+    // Built as the shell builds it, so the two print the same path.
+    final directory = entry.isEmpty ? '.' : entry;
+    if (!afterShorebirdBin &&
+        ownBin != null &&
+        _physicalDirectory(p.join(cwd, directory)) == ownBin) {
+      afterShorebirdBin = true;
+    }
+    final candidate = '$directory/flutter';
     final absolute = p.join(cwd, candidate);
     final stat = FileStat.statSync(absolute);
     // Any execute bit: the shell's `-x` asks about this user, which is near
@@ -85,12 +101,16 @@ String? findOtherFlutter({
     if (stat.type != FileSystemEntityType.file || stat.mode & 0x49 == 0) {
       continue;
     }
-    final directory = _physicalDirectory(p.dirname(_resolveFile(absolute)));
-    if (directory == null || directory == ownBin) continue;
-    if (File(p.join(directory, 'internal', 'flutter_shim.sh')).existsSync()) {
+    final target = _physicalDirectory(p.dirname(_resolveFile(absolute)));
+    if (target == null) continue;
+    if (target == ownBin) {
+      afterShorebirdBin = true;
       continue;
     }
-    return candidate;
+    if (File(p.join(target, 'internal', 'flutter_shim.sh')).existsSync()) {
+      continue;
+    }
+    return (candidate, afterShorebirdBin: afterShorebirdBin);
   }
   return null;
 }

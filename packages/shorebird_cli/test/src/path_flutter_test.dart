@@ -60,25 +60,35 @@ void main() {
       final later = flutterSdk(p.join(root.path, 'later'), version: '1.0.0');
       final found = find([bin, later])!;
       expect(found.executable, equals('$bin/flutter'));
-      expect(
-        found.root,
-        equals(
-          Directory(p.join(root.path, 'flutter')).resolveSymbolicLinksSync(),
-        ),
-      );
       expect(found.version, equals('3.38.5'));
       expect(found.majorMinor, equals('3.38'));
+      expect(found.afterShorebirdBin, isFalse);
     });
 
     test("skips Shorebird's own bin", () {
       final bin = flutterSdk(p.join(root.path, 'flutter'));
-      expect(find([shorebirdBin, bin])?.executable, equals('$bin/flutter'));
+      final found = find([shorebirdBin, bin])!;
+      expect(found.executable, equals('$bin/flutter'));
+      expect(found.afterShorebirdBin, isTrue);
+    });
+
+    test("is not after Shorebird's bin when that comes later", () {
+      final bin = flutterSdk(p.join(root.path, 'flutter'));
+      expect(find([bin, shorebirdBin])?.afterShorebirdBin, isFalse);
+    });
+
+    test("is after Shorebird's bin even when it holds no flutter", () {
+      File(p.join(shorebirdBin, 'flutter')).deleteSync();
+      final bin = flutterSdk(p.join(root.path, 'flutter'));
+      expect(find([shorebirdBin, bin])?.afterShorebirdBin, isTrue);
     });
 
     test("skips Shorebird's own bin reached through a symlink", () {
       final link = Link(p.join(root.path, 'link'))..createSync(shorebirdBin);
       final bin = flutterSdk(p.join(root.path, 'flutter'));
-      expect(find([link.path, bin])?.executable, equals('$bin/flutter'));
+      final found = find([link.path, bin])!;
+      expect(found.executable, equals('$bin/flutter'));
+      expect(found.afterShorebirdBin, isTrue);
     });
 
     test("skips a symlink to Shorebird's flutter", () {
@@ -88,7 +98,19 @@ void main() {
         p.join(links, 'flutter'),
       ).createSync(p.join(shorebirdBin, 'flutter'));
       final bin = flutterSdk(p.join(root.path, 'flutter'));
-      expect(find([links, bin])?.executable, equals('$bin/flutter'));
+      final found = find([links, bin])!;
+      expect(found.executable, equals('$bin/flutter'));
+      expect(found.afterShorebirdBin, isTrue);
+    });
+
+    test("is not after another Shorebird's bin", () {
+      final other = p.join(root.path, 'other_shorebird', 'bin');
+      executable(other);
+      File(
+        p.join(other, 'internal', 'flutter_shim.sh'),
+      ).createSync(recursive: true);
+      final bin = flutterSdk(p.join(root.path, 'flutter'));
+      expect(find([other, bin])?.afterShorebirdBin, isFalse);
     });
 
     test("skips another Shorebird's bin", () {
@@ -186,14 +208,19 @@ void main() {
   });
 
   group('PathFlutter.majorMinor', () {
-    PathFlutter withVersion(String version) =>
-        PathFlutter(executable: 'flutter', root: '/', version: version);
+    PathFlutter withVersion(String version) => PathFlutter(
+      executable: 'flutter',
+      version: version,
+      afterShorebirdBin: false,
+    );
 
-    test('is the leading major.minor', () {
-      expect(withVersion('3.38.5-0.1.pre').majorMinor, equals('3.38'));
+    test("is a release's major.minor", () {
+      expect(withVersion('3.38.5').majorMinor, equals('3.38'));
     });
 
-    test('is null without one', () {
+    test('is null for a pre-release, a placeholder or no version', () {
+      expect(withVersion('3.50.0-1.0.pre-289').majorMinor, isNull);
+      expect(withVersion('0.0.0-unknown').majorMinor, isNull);
       expect(withVersion('unknown').majorMinor, isNull);
     });
   });
