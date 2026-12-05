@@ -26,6 +26,7 @@ import 'package:shorebird_cli/src/extensions/release_patch.dart';
 import 'package:shorebird_cli/src/extensions/string.dart';
 import 'package:shorebird_cli/src/extensions/version.dart';
 import 'package:shorebird_cli/src/flutter_build_options.dart';
+import 'package:shorebird_cli/src/flutter_pin.dart';
 import 'package:shorebird_cli/src/formatters/formatters.dart';
 import 'package:shorebird_cli/src/interactive_mode.dart';
 import 'package:shorebird_cli/src/json_output.dart';
@@ -904,6 +905,7 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
     _assertCanSignForRelease(release: release, patcher: patcher);
     _assertReleaseSignedForPolicy(app: app, release: release, patcher: patcher);
     _warnIfFlutterRevisionHasKnownIssue(release: release, patcher: patcher);
+    _noteIfPinDiffers(release);
     if (addToPatchNumber case final patchNumber?) {
       final patch = _patchToAddTo = await _findPatchToAddTo(
         patcher: patcher,
@@ -1852,6 +1854,30 @@ Building patch with Flutter $flutterVersionString
       '''
 shorebird.yaml sets `patch_verification: install_only`, which does not check patch signatures with Flutter $flutterVersion, the Flutter release ${release.version} was built with. If the release was built with this setting, devices on it will install this patch without checking its signature.
 To have signatures checked, remove `patch_verification` from shorebird.yaml (or set it to `strict`) and create a new release, or release with a Flutter version that checks signatures in install_only mode, such as --flutter-version=3.41.8.''',
+    );
+  }
+
+  /// Says so when the project's Flutter pin names another Flutter than
+  /// [release]'s: a patch always builds with its release's Flutter.
+  void _noteIfPinDiffers(Release release) {
+    final pin = findFlutterPin(
+      cwd: shorebirdEnv.getFlutterProjectRoot() ?? Directory.current,
+      environment: platform.environment,
+    );
+    if (pin == null || pin.formatError != null) return;
+    if (pin.matches(
+      version: release.flutterVersion,
+      revision: release.flutterRevision,
+    )) {
+      return;
+    }
+    final label =
+        release.flutterVersion ??
+        shorebirdFlutter.shortRevisionString(release.flutterRevision);
+    logger.info(
+      'Patching with Flutter $label, as release ${release.version} was built. '
+      '${pin.origin} pins '
+      '${pin.value}, which new releases use.',
     );
   }
 

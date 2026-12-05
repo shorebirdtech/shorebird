@@ -26,6 +26,7 @@ class ShorebirdYaml {
     this.autoUpdate,
     this.patchVerification,
     this.crashReporting,
+    this.flutterVersionValue,
   });
 
   /// Creates a [ShorebirdYaml] from a JSON map.
@@ -65,6 +66,13 @@ class ShorebirdYaml {
 
   /// Whether or not to enable crash reporting for the app.
   final bool? crashReporting;
+
+  /// `flutter_version` as a YAML parser reads it, which can be wrong:
+  /// `flutter_version: 3.40` is the number 3.4. Declared so the key is
+  /// accepted; read the pin with `findFlutterPin` (flutter_pin.dart), which
+  /// reads the text written.
+  @JsonKey(name: 'flutter_version', includeToJson: false)
+  final Object? flutterVersionValue;
 }
 
 /// Extension on [ShorebirdYaml] to get the app id for a specific flavor.

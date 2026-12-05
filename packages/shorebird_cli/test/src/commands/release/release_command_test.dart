@@ -2746,6 +2746,167 @@ void main() {
       });
     });
 
+    group('when shorebird.yaml pins flutter_version', () {
+      const revision = '771d07b2cf';
+      late File shorebirdYaml;
+
+      void pin(String value) => shorebirdYaml.writeAsStringSync(
+        'app_id: test-app-id\nflutter_version: $value\n',
+      );
+
+      setUp(() {
+        when(() => argResults['flutter-version']).thenReturn(null);
+        when(
+          () => shorebirdEnv.getFlutterProjectRoot(),
+        ).thenReturn(projectRoot);
+        shorebirdYaml = File(p.join(projectRoot.path, 'shorebird.yaml'));
+        when(
+          () => shorebirdFlutter.resolveFlutterRevision(any()),
+        ).thenAnswer((_) async => revision);
+      });
+
+      test('builds with the pinned version and says where it came '
+          'from', () async {
+        pin('3.16.3');
+        await runWithOverrides(command.run);
+
+        verify(
+          () => shorebirdFlutter.resolveFlutterRevision('3.16.3'),
+        ).called(1);
+        verify(
+          () => shorebirdFlutter.installRevision(revision: revision),
+        ).called(1);
+        verify(
+          () => logger.info(
+            any(
+              that: allOf(
+                startsWith('Using Flutter $flutterVersionString (from '),
+                endsWith('shorebird.yaml)'),
+              ),
+            ),
+          ),
+        ).called(1);
+      });
+
+      test('--flutter-version overrides the pin', () async {
+        pin('3.16.3');
+        when(() => argResults['flutter-version']).thenReturn('3.19.0');
+        await runWithOverrides(command.run);
+
+        verify(
+          () => shorebirdFlutter.resolveFlutterRevision('3.19.0'),
+        ).called(1);
+      });
+
+      test('a major.minor pin builds with the newest we serve', () async {
+        pin('3.16');
+        when(
+          () => shorebirdFlutter.getVersions(),
+        ).thenAnswer((_) async => ['3.16.1', '3.16.9', '3.17.0']);
+        await runWithOverrides(command.run);
+
+        verify(
+          () => shorebirdFlutter.resolveFlutterRevision('3.16.9'),
+        ).called(1);
+        verify(() => shorebirdFlutter.fetchRemoteRefs()).called(1);
+      });
+
+      test('a major.minor pin we serve nothing for is an error', () async {
+        pin('3.15');
+        when(
+          () => shorebirdFlutter.getVersions(),
+        ).thenAnswer((_) async => ['3.16.1']);
+        await expectLater(
+          () => runWithOverrides(command.run),
+          exitsWithError(
+            message: startsWith('Shorebird serves no Flutter 3.15.x (from '),
+            hint: startsWith('Change flutter_version in '),
+            exitCode: ExitCode.software,
+          ),
+        );
+      });
+
+      test('a range is refused', () async {
+        pin('3.16.x');
+        await expectLater(
+          () => runWithOverrides(command.run),
+          exitsWithError(
+            message: startsWith(
+              '"3.16.x" is not a Flutter version Shorebird can pin.',
+            ),
+            exitCode: ExitCode.config,
+          ),
+        );
+      });
+
+      test('warns when .fvmrc pins another version', () async {
+        pin('3.16.3');
+        File(
+          p.join(projectRoot.path, '.fvmrc'),
+        ).writeAsStringSync('{"flutter": "3.10.0"}');
+        await runWithOverrides(command.run);
+
+        verify(
+          () => logger.warn(
+            any(
+              that: startsWith(
+                '.fvmrc pins Flutter 3.10.0, but flutter_version (from ',
+              ),
+            ),
+          ),
+        ).called(1);
+      });
+    });
+
+    group('when nothing pins Flutter', () {
+      setUp(() {
+        when(() => argResults['flutter-version']).thenReturn(null);
+        when(
+          () => shorebirdEnv.getFlutterProjectRoot(),
+        ).thenReturn(projectRoot);
+      });
+
+      test('builds with the default and says so', () async {
+        await runWithOverrides(command.run);
+
+        verify(
+          () => shorebirdFlutter.installRevision(revision: flutterRevision),
+        ).called(1);
+        verify(
+          () => logger.info(
+            'Using Flutter $flutterVersionString (default, no project pin)',
+          ),
+        ).called(1);
+      });
+
+      test('warns that a future version will use .fvmrc', () async {
+        File(
+          p.join(projectRoot.path, '.fvmrc'),
+        ).writeAsStringSync('{"flutter": "3.10.0"}');
+        await runWithOverrides(command.run);
+
+        verify(
+          () => logger.warn(
+            any(
+              that: allOf(
+                startsWith('.fvmrc pins Flutter 3.10.0, but this release '),
+                contains('A future version of Shorebird will use .fvmrc.'),
+              ),
+            ),
+          ),
+        ).called(1);
+      });
+
+      test('says nothing of a .fvmrc that agrees', () async {
+        File(
+          p.join(projectRoot.path, '.fvmrc'),
+        ).writeAsStringSync('{"flutter": "$flutterVersionString"}');
+        await runWithOverrides(command.run);
+
+        verifyNever(() => logger.warn(any(that: contains('.fvmrc'))));
+      });
+    });
+
     /// Shared expectations for the `--flutter-version` values that ask the
     /// user's toolchain which Flutter version to build with.
     void testFlutterVersionAlias({

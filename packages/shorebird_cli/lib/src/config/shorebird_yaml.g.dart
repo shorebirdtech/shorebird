@@ -21,6 +21,7 @@ ShorebirdYaml _$ShorebirdYamlFromJson(Map json) => $checkedCreate(
         'auto_update',
         'patch_verification',
         'crash_reporting',
+        'flutter_version',
       ],
     );
     final val = ShorebirdYaml(
@@ -36,6 +37,7 @@ ShorebirdYaml _$ShorebirdYamlFromJson(Map json) => $checkedCreate(
         (v) => $enumDecodeNullable(_$PatchVerificationEnumMap, v),
       ),
       crashReporting: $checkedConvert('crash_reporting', (v) => v as bool?),
+      flutterVersionValue: $checkedConvert('flutter_version', (v) => v),
     );
     return val;
   },
@@ -45,6 +47,7 @@ ShorebirdYaml _$ShorebirdYamlFromJson(Map json) => $checkedCreate(
     'autoUpdate': 'auto_update',
     'patchVerification': 'patch_verification',
     'crashReporting': 'crash_reporting',
+    'flutterVersionValue': 'flutter_version',
   },
 );
 
