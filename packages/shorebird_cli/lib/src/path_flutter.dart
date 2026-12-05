@@ -44,14 +44,8 @@ PathFlutter? findPathFlutter({
   final found = _searchPath(path: path, shorebirdBin: shorebirdBin, cwd: cwd);
   if (found == null) return null;
   final (executable, :afterShorebirdBin) = found;
-  final root = _physicalDirectory(
-    p.join(p.dirname(_resolveFile(p.join(cwd, executable))), '..'),
-  );
-  // A wrapper script rather than an SDK's bin/flutter.
-  if (root == null ||
-      !Directory(p.join(root, 'packages', 'flutter_tools')).existsSync()) {
-    return null;
-  }
+  final root = flutterSdkRoot(executable, cwd: cwd);
+  if (root == null) return null;
   final version = readFlutterSdkVersion(root);
   if (version == null) return null;
   return PathFlutter(
@@ -59,6 +53,21 @@ PathFlutter? findPathFlutter({
     version: version,
     afterShorebirdBin: afterShorebirdBin,
   );
+}
+
+/// The root of the Flutter SDK whose bin/ holds [executable] (relative to
+/// [cwd]), symlinks resolved, or null when it isn't in a Flutter SDK: a
+/// standalone Dart SDK or a wrapper script. Matches `shim_sdk_root` in
+/// bin/internal/flutter_shim.sh.
+String? flutterSdkRoot(String executable, {required String cwd}) {
+  final root = _physicalDirectory(
+    p.join(p.dirname(_resolveFile(p.join(cwd, executable))), '..'),
+  );
+  if (root == null ||
+      !Directory(p.join(root, 'packages', 'flutter_tools')).existsSync()) {
+    return null;
+  }
+  return root;
 }
 
 /// The first executable `flutter` on [path] that isn't in [shorebirdBin]
@@ -69,7 +78,8 @@ PathFlutter? findPathFlutter({
 ///
 /// Directories are compared with symlinks resolved, both the PATH entry and
 /// the `flutter` itself, so a link to Shorebird's `flutter` is skipped too.
-/// An empty PATH entry is [cwd], as it is to the shell.
+/// An empty PATH entry is [cwd], as it is to the shell. Matches
+/// `shim_find_other` in bin/internal/flutter_shim.sh.
 String? findOtherFlutter({
   required String path,
   required String shorebirdBin,
@@ -117,7 +127,8 @@ String? findOtherFlutter({
 
 /// The version of the Flutter SDK at [root], from its `version` file, else
 /// `frameworkVersion` in bin/cache/flutter.version.json (newer Flutters
-/// write only that). Null when neither names one.
+/// write only that). Null when neither names one. Matches
+/// `shim_sdk_version` in bin/internal/flutter_shim.sh.
 String? readFlutterSdkVersion(String root) {
   try {
     final versionFile = File(p.join(root, 'version'));

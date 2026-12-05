@@ -108,9 +108,10 @@ expect_no_cli() {
 # default Flutter at [$4] (unnamed when not given).
 expect_warning_advice() {
   local path="$1" version="$2" advice="$3" default="${4:-}"
-  local major_minor
-  [[ "$version" =~ ^([0-9]+\.[0-9]+) ]] && major_minor="${BASH_REMATCH[1]}"
-  local expected="shorebird: you no longer need to install Flutter separately. Shorebird can install Flutter and keep each project on the version it pins. This run used the Flutter at $path ($version) because it's also on your PATH, but shorebird release builds with Shorebird's Flutter${default:+ $default}, so the two can differ. To use one Flutter for both: add flutter_version: $major_minor to shorebird.yaml, or $advice. https://docs.shorebird.dev/flutter-version"
+  # Only a release (X.Y.Z) gets a major.minor to pin.
+  local pin=flutter_version
+  [[ "$version" =~ ^([0-9]+\.[0-9]+)\.[0-9]+$ ]] && pin="flutter_version: ${BASH_REMATCH[1]}"
+  local expected="shorebird: you no longer need to install Flutter separately. Shorebird can install Flutter and keep each project on the version it pins. This run used the Flutter at $path ($version) because it's also on your PATH, but shorebird release builds with Shorebird's Flutter${default:+ $default}, so the two can differ. To use one Flutter for both: add $pin to shorebird.yaml, or $advice. https://docs.shorebird.dev/flutter-version"
   [[ "$err" == "$expected" ]] || fail "stderr isn't the warning: $err"
 }
 
@@ -259,6 +260,32 @@ case_other_version_json() {
   expect_ran "other dart --version"
   expect_env "FLUTTER_ROOT=$other"
   expect_warning "$tmp_root/linked-bin-$$/dart" 3.49.1 "$tmp_root/linked-bin-$$"
+}
+
+# flutter.version.json on one line, as any JSON encoder might write it.
+case_other_version_json_one_line() {
+  new_install
+  fake_flutter "$other" other
+  mkdir -p "$other/bin/cache"
+  printf '{"channel":"stable","frameworkVersion":"3.49.1"}' \
+    > "$other/bin/cache/flutter.version.json"
+  PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/flutter" --version
+  expect_ran "other flutter --version"
+  expect_warning "$other/bin/flutter" 3.49.1 "$other/bin"
+}
+
+# An untagged clone (0.0.0-unknown) or a pre-release names no major.minor
+# worth pinning, so the warning gives the key alone.
+case_other_not_release() {
+  local version
+  for version in 0.0.0-unknown 3.50.0-1.0.pre-289; do
+    new_install
+    fake_flutter "$other" other "$version"
+    PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/flutter" --version
+    echo "  $version:"
+    expect_ran "other flutter --version"
+    expect_warning "$other/bin/flutter" "$version" "$other/bin"
+  done
 }
 
 # A flutter linked into a shared directory (Homebrew's /opt/homebrew/bin):
@@ -443,6 +470,8 @@ run_case "takes the nearest pin" case_nearest_pinned
 run_case "runs another Flutter on PATH, with the warning" case_other
 run_case "names Shorebird's default Flutter when it's installed" case_other_default_installed
 run_case "reads its version from flutter.version.json" case_other_version_json
+run_case "reads one-line flutter.version.json" case_other_version_json_one_line
+run_case "gives no major.minor for an untagged clone or a pre-release" case_other_not_release
 run_case "names the SDK, not a shared PATH entry linking to it" case_other_symlinked
 run_case "searches empty PATH entries as the working directory" case_empty_path_entry
 run_case "runs a plain Dart SDK quietly" case_other_dart_sdk

@@ -149,14 +149,28 @@ shim_is_machine() {
 }
 
 # Prints the version of the Flutter SDK at $1, read from its files without
-# running it.
+# running it, as the CLI's readFlutterSdkVersion
+# (packages/shorebird_cli/lib/src/path_flutter.dart) reads it. The JSON is
+# read as one line, so any layout of it works; the last frameworkVersion
+# wins, as it does when the CLI decodes it.
 shim_sdk_version() {
   if [ -f "$1/version" ]; then
     head -n 1 "$1/version"
   elif [ -f "$1/bin/cache/flutter.version.json" ]; then
-    sed -n -E 's/^[[:blank:]]*"frameworkVersion":[[:blank:]]*"([^"]*)".*/\1/p' \
-      "$1/bin/cache/flutter.version.json" | head -n 1
+    tr '\n\r' '  ' < "$1/bin/cache/flutter.version.json" |
+      sed -n -E 's/.*"frameworkVersion"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p'
   fi
+}
+
+# Prints the root of the Flutter SDK whose bin/ holds $1 (a flutter or dart,
+# symlinks followed), as the CLI's findPathFlutter finds it. Returns 1 when
+# $1 isn't in a Flutter SDK: a standalone Dart SDK or a wrapper script.
+shim_sdk_root() {
+  shim_sdk_target=$(shim_resolve "$1")
+  shim_sdk_dir=$(shim_physical_dir "${shim_sdk_target%/*}/..")
+  [ -n "$shim_sdk_dir" ] && [ -d "$shim_sdk_dir/packages/flutter_tools" ] ||
+    return 1
+  printf '%s\n' "$shim_sdk_dir"
 }
 
 # Says, at most once a day, that the Flutter at $1 (an SDK rooted at $3) ran
@@ -167,8 +181,10 @@ shim_warn() {
     return 0
   fi
   shim_version=$(shim_sdk_version "$3")
+  # Only a release (X.Y.Z) names a major.minor worth pinning, not an
+  # untagged clone's 0.0.0-unknown nor a pre-release.
   shim_major_minor=$(printf '%s\n' "$shim_version" |
-    sed -n -E 's/^([0-9]+\.[0-9]+).*/\1/p')
+    sed -n -E 's/^([0-9]+\.[0-9]+)\.[0-9]+$/\1/p')
   # What shorebird release builds with unpinned: the CLI's default, named
   # only when it's installed (reading it otherwise would start the CLI).
   shim_default_revision=$(cat "$shim_bin_dir/internal/flutter.version" 2>/dev/null)
@@ -177,7 +193,7 @@ shim_warn() {
     shim_default_version=$(shim_sdk_version \
       "$shim_bin_dir/cache/flutter/$shim_default_revision")
   fi
-  echo "shorebird: you no longer need to install Flutter separately. Shorebird can install Flutter and keep each project on the version it pins. This run used the Flutter at $1 (${shim_version:-unknown version}) because it's also on your PATH, but shorebird release builds with Shorebird's Flutter${shim_default_version:+ $shim_default_version}, so the two can differ. To use one Flutter for both: add flutter_version: ${shim_major_minor:-<major.minor>} to shorebird.yaml, or $2. https://docs.shorebird.dev/flutter-version" >&2
+  echo "shorebird: you no longer need to install Flutter separately. Shorebird can install Flutter and keep each project on the version it pins. This run used the Flutter at $1 (${shim_version:-unknown version}) because it's also on your PATH, but shorebird release builds with Shorebird's Flutter${shim_default_version:+ $shim_default_version}, so the two can differ. To use one Flutter for both: add flutter_version${shim_major_minor:+: $shim_major_minor} to shorebird.yaml, or $2. https://docs.shorebird.dev/flutter-version" >&2
   # Best effort: a read-only install warns every run.
   { mkdir -p "$shim_bin_dir/cache" && touch "$shim_stamp"; } 2>/dev/null || :
 }
@@ -191,9 +207,7 @@ shim_exec_other() {
   shift 3
   shim_other_dir=${shim_other%/*}
   shim_target=$(shim_resolve "$shim_other")
-  shim_root=$(shim_physical_dir "${shim_target%/*}/..")
-  # A Flutter SDK, not a standalone Dart SDK or a wrapper script.
-  if [ -n "$shim_root" ] && [ -d "$shim_root/packages/flutter_tools" ]; then
+  if shim_root=$(shim_sdk_root "$shim_other"); then
     FLUTTER_ROOT=$shim_root
     export FLUTTER_ROOT
     if [ "$shim_quiet" != quiet ] && ! shim_is_machine "$@"; then
