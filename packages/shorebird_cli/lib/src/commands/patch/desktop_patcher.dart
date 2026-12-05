@@ -83,6 +83,8 @@ abstract class DesktopPatcher extends Patcher {
       archiveDiffer: archiveDiffer,
       allowAssetChanges: allowAssetDiffs,
       allowNativeChanges: allowNativeDiffs,
+      bundleAssets: bundleAssets,
+      confirmAssetChanges: confirmAssetChanges,
     );
   }
 

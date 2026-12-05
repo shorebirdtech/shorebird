@@ -175,7 +175,7 @@ void main() {
 
     group('allowAssetDiffs', () {
       test(
-        'is true when bundleAssets, --no-assets, or --allow-asset-diffs',
+        'is true only when --allow-asset-diffs is passed',
         () {
           final args = MockArgResults();
           final patcher = _TestPatcher(
@@ -184,14 +184,15 @@ void main() {
             flavor: null,
             target: null,
           );
+          expect(patcher.confirmAssetChanges, isTrue);
           expect(patcher.allowAssetDiffs, isFalse);
 
           patcher.bundleAssets = true;
-          expect(patcher.allowAssetDiffs, isTrue);
+          expect(patcher.allowAssetDiffs, isFalse);
 
           patcher.bundleAssets = false;
           when(() => args['assets']).thenReturn(false);
-          expect(patcher.allowAssetDiffs, isTrue);
+          expect(patcher.allowAssetDiffs, isFalse);
 
           when(() => args['assets']).thenReturn(true);
           when(() => args['allow-asset-diffs']).thenReturn(true);

@@ -1570,7 +1570,10 @@ Building patch with Flutter $flutterVersionString
         includeAssets &&
         addToPatchNumber == null &&
         AssetExtractor.supportsReleaseType(patcher.releaseType);
-    patcher.bundleAssets = shouldBundleAssets;
+    patcher
+      ..bundleAssets = shouldBundleAssets
+      ..confirmAssetChanges =
+          !(release.supportsAssets && addToPatchNumber != null);
 
     final diffStatus = await assertUnpatchableDiffs(
       releaseArtifact: releaseArtifact,
