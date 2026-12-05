@@ -342,12 +342,13 @@ jobs:
           key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
 
   # The patch job's release, patch and boot, run with a released CLI
-  # (cli_version) on another Flutter (flutter_version), and nothing else.
-  # This checkout's scripts drive it, so its checks are today's against
-  # today's dev API, while the CLI under test is the old one. Set up as the
-  # patch job's "default" leg.
+  # (cli_version) on another Flutter (flutter_version) in place of the patch
+  # matrix. cli_ref's scripts drive it, as they do the other jobs, so its
+  # checks are today's against today's dev API, while the CLI under test is
+  # the old one. Set up as the patch job's "default" leg.
   cli_version:
     name: patch (CLI ${{ inputs.cli_version }}, Flutter ${{ inputs.flutter_version || 'pinned' }})
+    needs: check_cli_ref
     if: ${{ inputs.cli_version }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -369,6 +370,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          ref: ${{ inputs.cli_ref }}
 
       - name: 🖥️ Add Shorebird to PATH
         run: echo "${GITHUB_WORKSPACE}/bin/" >> "$GITHUB_PATH"

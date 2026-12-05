@@ -230,8 +230,9 @@ void main() {
         workingDirectory: cwd,
       );
       // Assert on exit codes and server state, never on the CLI's success
-      // lines: this test runs only in e2e.yaml (nightly and on dispatch), so
-      // a wording change in lib/ would pass its PR and turn the nightly red.
+      // lines: this test runs only in e2e.yaml (on dispatch, as the release
+      // gate does), so a wording change in lib/ would pass its PR and turn
+      // the release gate red.
       // patch_command_test.dart and release_command_test.dart own the wording.
       expect(shorebirdReleaseResult.exitCode, equals(0));
 
