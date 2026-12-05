@@ -20,7 +20,7 @@ trap 'rm -rf "$tmp_root"' EXIT
 system_path=/usr/bin:/bin
 # What the shims read or set, from whatever ran this.
 unset FLUTTER_ROOT FLUTTER_STORAGE_BASE_URL SHOREBIRD_DOWNLOAD_URL \
-  SHOREBIRD_FLUTTER_SHIM_GUARD
+  SHOREBIRD_FLUTTER_SHIM_GUARD NO_COLOR
 
 failures=0
 fail() {
@@ -50,7 +50,9 @@ EOF
 
 # A fresh Shorebird install at $sb (bin/flutter, bin/dart and what they
 # source, from this checkout) whose `shorebird` logs its arguments, working
-# directory and guard to $sb/shorebird.log, then prints $pinned_flutter.
+# directory and guard to $sb/shorebird.log, then prints $pinned_flutter; or,
+# for `upgrade`, prints "upgraded" and exits 3; or, for `flutter path
+# --upgrade-check`, prints $sb/upgrade_check.
 # Neither its default Flutter nor anything else is installed. Also a project
 # directory, $project, with no shorebird.yaml, and the working directory.
 # The CLI's Flutter (bin/internal/flutter.version) of each install.
@@ -69,6 +71,16 @@ new_install() {
   cat > "$sb/bin/shorebird" <<EOF
 #!/bin/sh
 echo "\$* in \$(pwd -P) guard=\${SHOREBIRD_FLUTTER_SHIM_GUARD:-}" >> "$sb/shorebird.log"
+case "\$*" in
+  upgrade)
+    echo "upgraded"
+    exit 3
+    ;;
+  *--upgrade-check*)
+    cat "$sb/upgrade_check"
+    exit 0
+    ;;
+esac
 echo "Setting up..." >&2
 echo "$pinned_flutter"
 EOF
@@ -120,6 +132,38 @@ run() {
   err="$(cat "$tmp_root/err")"
 }
 
+# Runs what run_tty asks for, its stdout to $TTY_OUT and its exit code to
+# $TTY_CODE, so only stderr reaches the terminal.
+tty_runner="$tmp_root/tty_runner"
+# shellcheck disable=SC2016 # Expanded by the runner.
+printf '#!/bin/sh\n"$@" > "$TTY_OUT"\necho $? > "$TTY_CODE"\n' > "$tty_runner"
+chmod +x "$tty_runner"
+
+# Runs `$1 [args]` as run does, but with stderr a terminal: a pseudo-terminal
+# from script(1), whose BSD (macOS) and util-linux forms differ. Keeps
+# stderr's trailing newlines. NO_COLOR is 1 unless the caller sets it (empty,
+# for color).
+run_tty() {
+  local exe="$1" cmd
+  shift
+  rm -f "$tmp_root/out" "$tmp_root/code"
+  export TTY_OUT="$tmp_root/out" TTY_CODE="$tmp_root/code" NO_COLOR="${NO_COLOR-1}"
+  if [[ "$(uname)" == Darwin ]]; then
+    script -q /dev/null "$tty_runner" "$exe" "$@" < /dev/null > "$tmp_root/tty" 2>&1
+  else
+    printf -v cmd '%q ' "$tty_runner" "$exe" "$@"
+    SHELL=/bin/bash script -qec "$cmd" /dev/null < /dev/null > "$tmp_root/tty" 2>&1
+  fi
+  unset TTY_OUT TTY_CODE NO_COLOR
+  code="$(cat "$tmp_root/code")"
+  out="$(cat "$tmp_root/out")"
+  # The terminal ends lines with \r\n, and script echoes the end of its
+  # input (^D and two backspaces).
+  err="$(tr -d '\r' < "$tmp_root/tty"; echo x)"
+  err="${err%x}"
+  err="${err//$'^D\b\b'/}"
+}
+
 expect_ran() {
   local first_line
   first_line="$(head -n 1 <<< "$out")"
@@ -134,21 +178,22 @@ expect_no_cli() {
   [[ ! -e "$sb/shorebird.log" ]] || fail "ran shorebird: $(cat "$sb/shorebird.log")"
 }
 
-# The warning for the Flutter at $1 ($2), saying to do $3, with Shorebird's
-# default Flutter at [$4] (unnamed when not given).
-expect_warning_advice() {
-  local path="$1" version="$2" advice="$3" default="${4:-}"
-  # Only a release (X.Y.Z) gets a major.minor to pin.
-  local pin=flutter_version
-  [[ "$version" =~ ^([0-9]+\.[0-9]+)\.[0-9]+$ ]] && pin="flutter_version: ${BASH_REMATCH[1]}"
-  local expected="shorebird: you no longer need to install Flutter separately. Shorebird can install Flutter and keep each project on the version it pins. This run used the Flutter at $path ($version) because it's also on your PATH, but shorebird release builds with Shorebird's Flutter${default:+ $default}, so the two can differ. To use one Flutter for both: add $pin to shorebird.yaml, or $advice. https://docs.shorebird.dev/flutter-version"
-  [[ "$err" == "$expected" ]] || fail "stderr isn't the warning: $err"
+# The line `flutter --version` prints first on pass-through, for the
+# flutter at $1 with version [$2].
+version_line() {
+  echo "shorebird: flutter here is $1${2:+ ($2)}, passed through because no flutter_version pin was found."
 }
 
-# The warning for the Flutter at $1 ($2) on PATH in $3, with Shorebird's
-# default Flutter at [$4].
+# The warning, as run_tty keeps it (a blank line after), for the Flutter SDK
+# at $1 with version [$2], found in the PATH directory [$3] (empty for one
+# linked into a shared directory), after the --version line when there is
+# one.
 expect_warning() {
-  expect_warning_advice "$1" "$2" "remove $3 from your PATH (or uninstall it)" "${4:-}"
+  local sdk="$1" version="${2:-}" bin_dir="${3:-}" rest="$err" advice="uninstall it"
+  [[ "$rest" == "shorebird: flutter here is "* ]] && rest="${rest#*$'\n'}"
+  [[ -n "$bin_dir" ]] && advice="remove $bin_dir from your PATH (or uninstall it)"
+  local expected="Found Flutter at $sdk in addition to Shorebird. Shorebird can install Flutter for you and keep each project on the version it pins. This run used $sdk${version:+ ($version)}. To use Shorebird's Flutter, $advice, and optionally pin with flutter_version in shorebird.yaml. https://docs.shorebird.dev/flutter-version"
+  [[ "$rest" == "$expected"$'\n\n' ]] || fail "stderr isn't the warning: $err"
 }
 
 expect_quiet() {
@@ -212,11 +257,11 @@ case_empty_pin() {
     # shellcheck disable=SC2059 # The text's escapes are the point.
     printf "$text" > "$project/shorebird.yaml"
     fake_flutter "$other" other 3.50.0
-    PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/flutter" --version
+    PATH="$sb/bin:$other/bin:$system_path" run_tty "$sb/bin/flutter" --version
     echo "  $text:"
     expect_ran "other flutter --version"
     expect_no_cli
-    expect_warning "$other/bin/flutter" 3.50.0 "$other/bin"
+    expect_warning "$other" 3.50.0 "$other/bin"
   done
 }
 
@@ -255,25 +300,69 @@ case_nearest_pinned() {
 case_other() {
   new_install
   fake_flutter "$other" other 3.50.0
-  PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/flutter" --version
-  expect_ran "other flutter --version"
+  PATH="$sb/bin:$other/bin:$system_path" run_tty "$sb/bin/flutter" doctor
+  expect_ran "other flutter doctor"
+  [[ "$code" == 0 ]] || fail "exited $code"
   expect_no_cli
   expect_env "FLUTTER_ROOT=$other"
   expect_env "FLUTTER_STORAGE_BASE_URL="
   expect_env "GUARD="
-  expect_warning "$other/bin/flutter" 3.50.0 "$other/bin"
+  expect_warning "$other" 3.50.0 "$other/bin"
+  [[ -f "$sb/bin/cache/flutter_shim_warning.stamp" ]] || fail "wrote no stamp"
 }
 
-# With Shorebird's default Flutter installed, the warning names its version,
-# read from its version file.
-case_other_default_installed() {
+# On a terminal with NO_COLOR unset or empty: the first sentence bold yellow,
+# the rest yellow.
+case_other_color() {
   new_install
-  fake_flutter "$default_flutter" default 3.47.7
-  fake_flutter "$other" other 3.38.5
+  fake_flutter "$other" other 3.50.0
+  PATH="$sb/bin:$other/bin:$system_path" NO_COLOR='' run_tty "$sb/bin/flutter" doctor
+  expect_ran "other flutter doctor"
+  local bold=$'\033[1;33m' yellow=$'\033[0;33m' reset=$'\033[0m'
+  [[ "$err" == "${bold}Found Flutter at $other in addition to Shorebird.${yellow} Shorebird can install Flutter for you and keep each project on the version it pins. This run used $other (3.50.0). "*"${reset}"$'\n\n' ]] ||
+    fail "stderr isn't the colored warning: $(od -c <<< "$err" | head -n 3)"
+}
+
+# Not on a terminal (agents, scripts, CI, pipes): no warning, and the day's
+# warning is still to come.
+case_other_not_terminal() {
+  new_install
+  fake_flutter "$other" other 3.50.0
+  PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/flutter" doctor
+  expect_ran "other flutter doctor"
+  expect_quiet
+  [[ ! -e "$sb/bin/cache/flutter_shim_warning.stamp" ]] || fail "wrote the stamp"
+}
+
+# `flutter --version` on pass-through names the flutter every run, also off a
+# terminal and after the day's warning, in color on a terminal; not with
+# --machine, nor for dart.
+case_other_version_line() {
+  new_install
+  fake_flutter "$other" other 3.50.0
+  local line
+  line="$(version_line "$other/bin/flutter" 3.50.0)"
   PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/flutter" --version
   expect_ran "other flutter --version"
-  expect_no_cli
-  expect_warning "$other/bin/flutter" 3.38.5 "$other/bin" 3.47.7
+  [[ "$err" == "$line" ]] || fail "stderr: $err"
+  PATH="$sb/bin:$other/bin:$system_path" run_tty "$sb/bin/flutter" -v --version
+  [[ "$err" == "$line"$'\n'* ]] || fail "stderr: $err"
+  expect_warning "$other" 3.50.0 "$other/bin"
+  PATH="$sb/bin:$other/bin:$system_path" run_tty "$sb/bin/flutter" --version
+  [[ "$err" == "$line"$'\n' ]] || fail "stderr: $err"
+  local bold=$'\033[1;33m' yellow=$'\033[0;33m' reset=$'\033[0m'
+  PATH="$sb/bin:$other/bin:$system_path" NO_COLOR='' run_tty "$sb/bin/flutter" --version
+  [[ "$err" == "${bold}shorebird:${yellow} ${line#shorebird: }${reset}"$'\n' ]] ||
+    fail "stderr isn't the colored line: $(od -c <<< "$err" | head -n 3)"
+  PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/flutter" --version --machine
+  expect_ran "other flutter --version --machine"
+  expect_quiet
+  PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/dart" --version
+  expect_quiet
+  # Not a Flutter SDK: no version to name.
+  rm -r "$other/packages"
+  PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/flutter" --version
+  [[ "$err" == "$(version_line "$other/bin/flutter")" ]] || fail "stderr: $err"
 }
 
 # The version from bin/cache/flutter.version.json when there is no version
@@ -285,11 +374,11 @@ case_other_version_json() {
   printf '{\n  "frameworkVersion": "3.49.1",\n  "channel": "stable"\n}\n' \
     > "$other/bin/cache/flutter.version.json"
   ln -s "$other/bin" "$tmp_root/linked-bin-$$"
-  PATH="$sb/bin:$tmp_root/linked-bin-$$:$system_path" run "$sb/bin/dart" --version
+  PATH="$sb/bin:$tmp_root/linked-bin-$$:$system_path" run_tty "$sb/bin/dart" --version
   rm "$tmp_root/linked-bin-$$"
   expect_ran "other dart --version"
   expect_env "FLUTTER_ROOT=$other"
-  expect_warning "$tmp_root/linked-bin-$$/dart" 3.49.1 "$tmp_root/linked-bin-$$"
+  expect_warning "$other" 3.49.1 "$tmp_root/linked-bin-$$"
 }
 
 # flutter.version.json on one line, as any JSON encoder might write it.
@@ -299,22 +388,21 @@ case_other_version_json_one_line() {
   mkdir -p "$other/bin/cache"
   printf '{"channel":"stable","frameworkVersion":"3.49.1"}' \
     > "$other/bin/cache/flutter.version.json"
-  PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/flutter" --version
+  PATH="$sb/bin:$other/bin:$system_path" run_tty "$sb/bin/flutter" --version
   expect_ran "other flutter --version"
-  expect_warning "$other/bin/flutter" 3.49.1 "$other/bin"
+  expect_warning "$other" 3.49.1 "$other/bin"
 }
 
-# An untagged clone (0.0.0-unknown) or a pre-release names no major.minor
-# worth pinning, so the warning gives the key alone.
+# Any version as written, and none when the SDK has no version file.
 case_other_not_release() {
   local version
-  for version in 0.0.0-unknown 3.50.0-1.0.pre-289; do
+  for version in 0.0.0-unknown 3.50.0-1.0.pre-289 ""; do
     new_install
     fake_flutter "$other" other "$version"
-    PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/flutter" --version
-    echo "  $version:"
-    expect_ran "other flutter --version"
-    expect_warning "$other/bin/flutter" "$version" "$other/bin"
+    PATH="$sb/bin:$other/bin:$system_path" run_tty "$sb/bin/flutter" doctor
+    echo "  '$version':"
+    expect_ran "other flutter doctor"
+    expect_warning "$other" "$version" "$other/bin"
   done
 }
 
@@ -327,11 +415,11 @@ case_other_symlinked() {
   local shared="$tmp_root/shared-$$"
   mkdir -p "$shared"
   ln -s "$other/bin/flutter" "$shared/flutter"
-  PATH="$sb/bin:$shared:$system_path" run "$sb/bin/flutter" --version
+  PATH="$sb/bin:$shared:$system_path" run_tty "$sb/bin/flutter" doctor
   rm -rf "$shared"
-  expect_ran "other flutter --version"
+  expect_ran "other flutter doctor"
   expect_env "FLUTTER_ROOT=$other"
-  expect_warning_advice "$other" 3.50.0 "uninstall it"
+  expect_warning "$other" 3.50.0 ""
 }
 
 # An empty PATH entry, trailing, leading or in the middle, is the working
@@ -370,16 +458,16 @@ case_other_dart_sdk() {
 case_once_a_day() {
   new_install
   fake_flutter "$other" other 3.50.0
-  PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/flutter" --version
+  PATH="$sb/bin:$other/bin:$system_path" run_tty "$sb/bin/flutter" doctor
   [[ -n "$err" ]] || fail "didn't warn the first time"
   [[ -f "$sb/bin/cache/flutter_shim_warning.stamp" ]] || fail "wrote no stamp"
-  PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/dart" --version
+  PATH="$sb/bin:$other/bin:$system_path" run_tty "$sb/bin/dart" --version
   expect_ran "other dart --version"
   expect_quiet
   # A day later.
   age "$sb/bin/cache/flutter_shim_warning.stamp" 2d
-  PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/flutter" --version
-  expect_warning "$other/bin/flutter" 3.50.0 "$other/bin"
+  PATH="$sb/bin:$other/bin:$system_path" run_tty "$sb/bin/flutter" doctor
+  expect_warning "$other" 3.50.0 "$other/bin"
 }
 
 case_machine() {
@@ -388,7 +476,7 @@ case_machine() {
     new_install
     fake_flutter "$other" other 3.50.0
     # shellcheck disable=SC2086 # Split into arguments.
-    PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/flutter" $args
+    PATH="$sb/bin:$other/bin:$system_path" run_tty "$sb/bin/flutter" $args
     echo "  flutter $args:"
     expect_ran "other flutter $args"
     expect_quiet
@@ -651,6 +739,129 @@ case_cdpath() {
   expect_quiet
 }
 
+# `flutter upgrade` with no pin and no other Flutter, outside a project or in
+# an unpinned one: shorebird upgrade, whose exit code is the result.
+case_upgrade_unpinned() {
+  local where
+  for where in outside unpinned; do
+    new_install
+    install_default
+    [[ $where == unpinned ]] && echo "app_id: x" > "$project/shorebird.yaml"
+    PATH="$sb/bin:$system_path" run "$sb/bin/flutter" upgrade --force
+    echo "  $where:"
+    [[ "$code" == 3 ]] || fail "exited $code, not shorebird upgrade's 3"
+    [[ "$out" == upgraded ]] || fail "stdout: $out"
+    [[ "$err" == "shorebird: flutter upgrade runs shorebird upgrade, which also moves Shorebird's default Flutter." ]] ||
+      fail "stderr: $err"
+    [[ "$(cat "$sb/shorebird.log")" == "upgrade in $project guard=$sb/bin" ]] ||
+      fail "ran shorebird as: $(cat "$sb/shorebird.log")"
+  done
+}
+
+# `flutter upgrade` in a pinned project, even with a fresh pin cache entry:
+# says what the pin resolves to and what's newest, and runs no Flutter.
+case_upgrade_pinned() {
+  local state
+  for state in current behind; do
+    new_install
+    echo "flutter_version: 3.38" > "$project/shorebird.yaml"
+    cache_pin 3.38
+    if [[ $state == current ]]; then
+      printf '3.38.5\n3.38.5\n' > "$sb/upgrade_check"
+    else
+      printf '3.38.5\n3.41.2\n' > "$sb/upgrade_check"
+    fi
+    mkdir -p "$project/lib"
+    cd "$project/lib" || return
+    PATH="$sb/bin:$system_path" run "$sb/bin/flutter" upgrade
+    echo "  $state:"
+    [[ -z "$out" ]] || fail "ran something: $out"
+    [[ "$(cat "$sb/shorebird.log")" == "flutter path --upgrade-check in $project/lib guard=$sb/bin" ]] ||
+      fail "ran shorebird as: $(cat "$sb/shorebird.log")"
+    local newest=3.38.5 last="shorebird: Flutter is up to date. To pin another version, edit flutter_version in $project/shorebird.yaml." want=0
+    if [[ $state == behind ]]; then
+      newest=3.41.2
+      last="shorebird: nothing was upgraded. To upgrade, edit flutter_version in $project/shorebird.yaml."
+      want=1
+    fi
+    [[ "$code" == "$want" ]] || fail "exited $code, not $want"
+    [[ "$err" == "shorebird: this project pins Flutter 3.38 (flutter_version in $project/shorebird.yaml), which resolves to 3.38.5. The newest Flutter Shorebird serves is $newest."$'\n'"$last" ]] ||
+      fail "stderr: $err"
+  done
+}
+
+# The CLI can't check the pin: its exit code, and nothing else.
+case_upgrade_pinned_cli_fails() {
+  new_install
+  echo "flutter_version: 3.99" > "$project/shorebird.yaml"
+  printf '#!/bin/sh\necho "no such Flutter" >&2\nexit 70\n' > "$sb/bin/shorebird"
+  PATH="$sb/bin:$system_path" run "$sb/bin/flutter" upgrade
+  [[ "$code" == 70 ]] || fail "exited $code, not the CLI's 70"
+  [[ -z "$out" ]] || fail "ran something: $out"
+  [[ "$err" == "no such Flutter" ]] || fail "stderr: $err"
+}
+
+# `flutter channel`, with or without a channel, pinned (even with a fresh pin
+# cache entry) or on Shorebird's default Flutter: fails, pointing at pinning.
+case_channel() {
+  local where args
+  for where in pinned default; do
+    for args in "channel" "channel stable"; do
+      new_install
+      if [[ $where == pinned ]]; then
+        echo "flutter_version: 3.38" > "$project/shorebird.yaml"
+        cache_pin 3.38
+      else
+        install_default
+      fi
+      # shellcheck disable=SC2086 # Split into arguments.
+      PATH="$sb/bin:$system_path" run "$sb/bin/flutter" $args
+      echo "  $where, flutter $args:"
+      [[ "$code" == 1 ]] || fail "exited $code"
+      [[ -z "$out" ]] || fail "ran something: $out"
+      expect_no_cli
+      [[ "$err" == "shorebird: Shorebird's Flutter has no channels; pin a version with flutter_version in shorebird.yaml. https://docs.shorebird.dev/flutter-version" ]] ||
+        fail "stderr: $err"
+    done
+  done
+}
+
+# The subcommand is the first argument that isn't a flag: after global flags,
+# and not an argument of another command (`flutter pub upgrade`), nor dart's.
+case_subcommand() {
+  new_install
+  echo "flutter_version: 3.38" > "$project/shorebird.yaml"
+  cache_pin 3.38
+  printf '3.38.5\n3.41.2\n' > "$sb/upgrade_check"
+  PATH="$sb/bin:$system_path" run "$sb/bin/flutter" -v upgrade
+  [[ "$code" == 1 && -z "$out" ]] || fail "flutter -v upgrade exited $code: $out"
+  PATH="$sb/bin:$system_path" run "$sb/bin/flutter" --verbose channel
+  [[ "$code" == 1 && -z "$out" ]] || fail "flutter --verbose channel exited $code: $out"
+  rm "$sb/shorebird.log"
+  PATH="$sb/bin:$system_path" run "$sb/bin/flutter" pub upgrade
+  expect_ran "cached flutter pub upgrade"
+  PATH="$sb/bin:$system_path" run "$sb/bin/flutter" -- upgrade
+  expect_ran "cached flutter -- upgrade"
+  PATH="$sb/bin:$system_path" run "$sb/bin/dart" channel
+  expect_ran "cached dart channel"
+  expect_no_cli
+}
+
+# Another Flutter on PATH gets upgrade and channel, as any command.
+case_upgrade_channel_other() {
+  local args
+  for args in "upgrade" "channel beta"; do
+    new_install
+    fake_flutter "$other" other 3.50.0
+    # shellcheck disable=SC2086 # Split into arguments.
+    PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/flutter" $args
+    echo "  flutter $args:"
+    expect_ran "other flutter $args"
+    [[ "$code" == 0 ]] || fail "exited $code"
+    expect_no_cli
+  done
+}
+
 run_case() {
   local before=$failures
   echo "• $1"
@@ -667,10 +878,12 @@ run_case "ends a line at a carriage return alone" case_pin_cr_only
 run_case "takes no pin from a parent when the nearest shorebird.yaml has none" case_nearest_unpinned
 run_case "takes the nearest pin" case_nearest_pinned
 run_case "runs another Flutter on PATH, with the warning" case_other
-run_case "names Shorebird's default Flutter when it's installed" case_other_default_installed
+run_case "colors the warning on a terminal" case_other_color
+run_case "doesn't warn off a terminal, nor write the stamp" case_other_not_terminal
+run_case "names the passed-through flutter for --version" case_other_version_line
 run_case "reads its version from flutter.version.json" case_other_version_json
 run_case "reads one-line flutter.version.json" case_other_version_json_one_line
-run_case "gives no major.minor for an untagged clone or a pre-release" case_other_not_release
+run_case "names any version, or none" case_other_not_release
 run_case "names the SDK, not a shared PATH entry linking to it" case_other_symlinked
 run_case "searches empty PATH entries as the working directory" case_empty_path_entry
 run_case "runs a plain Dart SDK quietly" case_other_dart_sdk
@@ -691,6 +904,12 @@ run_case "reads only the pin's own entry" case_cache_other_entries
 run_case "asks the CLI when the entry is from another CLI Flutter" case_cache_other_cli_flutter
 run_case "with the guard, runs only the next Flutter on PATH" case_guard
 run_case "ignores an exported CDPATH" case_cdpath
+run_case "runs shorebird upgrade for an unpinned flutter upgrade" case_upgrade_unpinned
+run_case "reports the pin for flutter upgrade in a pinned project" case_upgrade_pinned
+run_case "exits with the CLI's code when it can't check the pin" case_upgrade_pinned_cli_fails
+run_case "refuses flutter channel on Shorebird's Flutter" case_channel
+run_case "finds the subcommand after global flags, for flutter only" case_subcommand
+run_case "passes upgrade and channel to another Flutter on PATH" case_upgrade_channel_other
 
 if [[ $failures != 0 ]]; then
   echo "❌ $failures check(s) failed."

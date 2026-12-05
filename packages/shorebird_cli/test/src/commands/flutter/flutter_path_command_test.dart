@@ -79,6 +79,7 @@ void main() {
 
       when(() => argResults['flutter-version']).thenReturn(null);
       when(() => argResults['install']).thenReturn(false);
+      when(() => argResults['upgrade-check']).thenReturn(false);
       when(() => argResults.rest).thenReturn([]);
       when(() => logger.level).thenReturn(Level.info);
       when(() => shorebirdEnv.flutterRevision).thenReturn(pinnedRevision);
@@ -114,6 +115,12 @@ void main() {
       // The shims run it before every flutter and dart call.
       test('is false with --install', () {
         when(() => argResults['install']).thenReturn(true);
+        expect(command.runsUpkeep, isFalse);
+      });
+
+      // The shim passes it for `flutter upgrade`.
+      test('is false with --upgrade-check', () {
+        when(() => argResults['upgrade-check']).thenReturn(true);
         expect(command.runsUpkeep, isFalse);
       });
     });
@@ -562,6 +569,98 @@ flutter_version: $value
         final result = await runCommand();
         expect(result.exitCode, equals(ExitCode.software.code));
         expect(result.stdout, isEmpty);
+      });
+    });
+
+    group('with --upgrade-check', () {
+      setUp(() {
+        when(() => argResults['upgrade-check']).thenReturn(true);
+        when(() => shorebirdFlutter.fetchRemoteRefs()).thenAnswer((_) async {});
+        when(
+          () => shorebirdFlutter.getVersions(),
+        ).thenAnswer((_) async => ['3.38.4', '3.38.5', '3.41.2']);
+        when(
+          () => shorebirdFlutter.resolveFlutterRevision(any()),
+        ).thenAnswer((_) async => requestedRevision);
+      });
+
+      group('when a shorebird.yaml pins a prefix', () {
+        setUp(() {
+          File('shorebird.yaml').writeAsStringSync('flutter_version: 3.38\n');
+        });
+
+        test('prints the version it resolves to and the newest, after '
+            'fetching', () async {
+          final result = await runCommand();
+          expect(result.exitCode, equals(ExitCode.success.code));
+          expect(result.stdout, equals(['3.38.5', '3.41.2']));
+          verify(() => shorebirdFlutter.fetchRemoteRefs()).called(1);
+          verify(
+            () => shorebirdFlutter.resolveFlutterRevision('3.38.5'),
+          ).called(1);
+          verifyNever(
+            () => shorebirdFlutter.installRevision(
+              revision: any(named: 'revision'),
+            ),
+          );
+          expect(pinsDirectory.existsSync(), isFalse);
+        });
+
+        test('emits both in JSON mode', () async {
+          final (:exitCode, :json) = await captureJson(
+            () => runWithOverrides(command.run, json: true),
+          );
+          expect(exitCode, equals(ExitCode.success.code));
+          expect(
+            json['data'],
+            equals({'version': '3.38.5', 'newest_version': '3.41.2'}),
+          );
+        });
+
+        test('fails when Shorebird has no such Flutter', () async {
+          when(
+            () => shorebirdFlutter.getVersions(),
+          ).thenAnswer((_) async => ['3.41.2']);
+          final (:exitCode, :error) = await runJsonError();
+          expect(exitCode, equals(ExitCode.software.code));
+          expect(error, {
+            'code': 'precondition_failed',
+            'message':
+                'Flutter 3.38 (from shorebird.yaml) is not available to '
+                'Shorebird.',
+            'hint': 'Run: shorebird flutter versions list',
+          });
+        });
+
+        test('fails when the versions cannot be listed', () async {
+          when(
+            () => shorebirdFlutter.getVersions(),
+          ).thenThrow(const ProcessException('git', [], 'no refs'));
+          final (:exitCode, :error) = await runJsonError();
+          expect(exitCode, equals(ExitCode.software.code));
+          expect(error['code'], equals('fetch_failed'));
+          expect(
+            error['message'],
+            startsWith('Failed to fetch Flutter versions: '),
+          );
+        });
+      });
+
+      test('prints a full version pin as it is', () async {
+        when(() => argResults['flutter-version']).thenReturn('3.38.4');
+        final result = await runCommand();
+        expect(result.stdout, equals(['3.38.4', '3.41.2']));
+      });
+
+      test('fails with no pin', () async {
+        final (:exitCode, :error) = await runJsonError();
+        expect(exitCode, equals(ExitCode.usage.code));
+        expect(error, {
+          'code': 'usage_error',
+          'message': 'No Flutter pin to check.',
+          'hint': 'Set flutter_version in shorebird.yaml.',
+        });
+        verifyNever(() => shorebirdFlutter.fetchRemoteRefs());
       });
     });
 

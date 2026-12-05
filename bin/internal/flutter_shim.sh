@@ -11,8 +11,8 @@
 #   starting the CLI, the one the pin cache says it printed last (see
 #   shim_exec_cached).
 # - No pin, and another flutter (or dart) later on PATH: that one, with a
-#   warning on stderr at most once a day. Pure sh: no shorebird CLI, no
-#   download.
+#   warning on stderr at most once a day when it's a terminal. Pure sh: no
+#   shorebird CLI, no download.
 # - No pin and no other: the Flutter this Shorebird uses
 #   (bin/internal/flutter.version), run directly when it is installed.
 #
@@ -27,6 +27,10 @@
 # the CLI it runs, so the CLI and the shim never run each other in a loop.
 # The other Flutter a shim runs doesn't get it: a `flutter` that one runs in
 # turn (melos running `flutter pub get`) follows the pin where it runs.
+#
+# `flutter upgrade` and `flutter channel` never reach a Shorebird Flutter,
+# which has no channel to upgrade on (see shim_intercept). Another Flutter
+# gets them as it gets any command.
 
 unset CDPATH
 
@@ -181,33 +185,60 @@ shim_sdk_root() {
   printf '%s\n' "$shim_sdk_dir"
 }
 
-# Says, at most once a day, that the Flutter at $1 (an SDK rooted at $3) ran
-# in place of Shorebird's, and how to stop that: $2.
+# Whether the shim's messages get color: stderr is a terminal and NO_COLOR
+# (https://no-color.org) is unset or empty.
+shim_color() {
+  [ -t 2 ] && [ -z "${NO_COLOR:-}" ]
+}
+
+# Prints $1 to stderr after a "shorebird:" prefix, in yellow (the prefix
+# bold) when shim_color says so.
+shim_say() {
+  if shim_color; then
+    printf '\033[1;33m%s\033[0;33m %s\033[0m\n' shorebird: "$1" >&2
+  else
+    printf 'shorebird: %s\n' "$1" >&2
+  fi
+}
+
+# Says that the Flutter SDK at $1 ran in place of Shorebird's, and how to stop
+# that: by taking $2, the PATH directory it was found in, off PATH, or, when
+# $2 is empty, by uninstalling it. Only on a terminal, so agents, scripts, CI
+# and pipes neither see it nor use up the day's warning, and there at most
+# once a day. A blank line parts it from Flutter's output.
 shim_warn() {
+  [ -t 2 ] || return 0
   shim_stamp=$shim_bin_dir/cache/flutter_shim_warning.stamp
   if [ -f "$shim_stamp" ] && [ -n "$(find "$shim_stamp" -mtime -1 2>/dev/null)" ]; then
     return 0
   fi
-  shim_version=$(shim_sdk_version "$3")
-  # Only a release (X.Y.Z) names a major.minor worth pinning, not an
-  # untagged clone's 0.0.0-unknown nor a pre-release.
-  shim_major_minor=$(printf '%s\n' "$shim_version" |
-    sed -n -E 's/^([0-9]+\.[0-9]+)\.[0-9]+$/\1/p')
-  # What shorebird release builds with unpinned: the CLI's default, named
-  # only when it's installed (reading it otherwise would start the CLI).
-  shim_default_revision=$(cat "$shim_bin_dir/internal/flutter.version" 2>/dev/null)
-  shim_default_version=
-  if [ -n "$shim_default_revision" ]; then
-    shim_default_version=$(shim_sdk_version \
-      "$shim_bin_dir/cache/flutter/$shim_default_revision")
+  shim_version=$(shim_sdk_version "$1")
+  shim_advice="uninstall it"
+  [ -n "$2" ] && shim_advice="remove $2 from your PATH (or uninstall it)"
+  shim_first="Found Flutter at $1 in addition to Shorebird."
+  shim_rest="Shorebird can install Flutter for you and keep each project on the version it pins. This run used $1${shim_version:+ ($shim_version)}. To use Shorebird's Flutter, $shim_advice, and optionally pin with flutter_version in shorebird.yaml. https://docs.shorebird.dev/flutter-version"
+  if shim_color; then
+    printf '\033[1;33m%s\033[0;33m %s\033[0m\n\n' "$shim_first" "$shim_rest" >&2
+  else
+    printf '%s %s\n\n' "$shim_first" "$shim_rest" >&2
   fi
-  echo "shorebird: you no longer need to install Flutter separately. Shorebird can install Flutter and keep each project on the version it pins. This run used the Flutter at $1 (${shim_version:-unknown version}) because it's also on your PATH, but shorebird release builds with Shorebird's Flutter${shim_default_version:+ $shim_default_version}, so the two can differ. To use one Flutter for both: add flutter_version${shim_major_minor:+: $shim_major_minor} to shorebird.yaml, or $2. https://docs.shorebird.dev/flutter-version" >&2
   # Best effort: a read-only install warns every run.
   { mkdir -p "$shim_bin_dir/cache" && touch "$shim_stamp"; } 2>/dev/null || :
 }
 
-# Runs $1, the other $2 on PATH, with the rest of the arguments. Warns unless
-# $3 is "quiet".
+# Whether these arguments ask flutter for its version: `flutter --version`,
+# with no subcommand (shim_command, which shim_main sets).
+shim_is_version() {
+  [ -z "$shim_command" ] || return 1
+  for shim_arg in "$@"; do
+    [ "$shim_arg" = --version ] && return 0
+  done
+  return 1
+}
+
+# Runs $1, the other $2 on PATH, with the rest of the arguments. Says which
+# Flutter it is unless $3 is "quiet" or a program reads the output: for
+# `flutter --version` every run, else in shim_warn's warning.
 shim_exec_other() {
   shim_other=$1
   shim_name=$2
@@ -215,20 +246,28 @@ shim_exec_other() {
   shift 3
   shim_other_dir=${shim_other%/*}
   shim_target=$(shim_resolve "$shim_other")
+  shim_root=
   if shim_root=$(shim_sdk_root "$shim_other"); then
     FLUTTER_ROOT=$shim_root
     export FLUTTER_ROOT
-    if [ "$shim_quiet" != quiet ] && ! shim_is_machine "$@"; then
-      # A link from a shared directory (Homebrew's /opt/homebrew/bin,
-      # /snap/bin) into the SDK: taking that directory off PATH would break
-      # everything else in it, so name the SDK.
-      if [ "$(shim_physical_dir "$shim_other_dir")" = \
-        "$(shim_physical_dir "${shim_target%/*}")" ]; then
-        shim_warn "$shim_other" \
-          "remove $shim_other_dir from your PATH (or uninstall it)" "$shim_root"
-      else
-        shim_warn "$shim_root" "uninstall it" "$shim_root"
-      fi
+  fi
+  if [ "$shim_quiet" = quiet ] || shim_is_machine "$@"; then
+    exec "$shim_other" "$@"
+  fi
+  if [ "$shim_name" = flutter ] && shim_is_version "$@"; then
+    shim_version=
+    [ -n "$shim_root" ] && shim_version=$(shim_sdk_version "$shim_root")
+    shim_say "flutter here is $shim_other${shim_version:+ ($shim_version)}, passed through because no flutter_version pin was found."
+  fi
+  if [ -n "$shim_root" ]; then
+    # A link from a shared directory (Homebrew's /opt/homebrew/bin,
+    # /snap/bin) into the SDK: taking that directory off PATH would break
+    # everything else in it, so the warning says to uninstall.
+    if [ "$(shim_physical_dir "$shim_other_dir")" = \
+      "$(shim_physical_dir "${shim_target%/*}")" ]; then
+      shim_warn "$shim_root" "$shim_other_dir"
+    else
+      shim_warn "$shim_root" ""
     fi
   fi
   exec "$shim_other" "$@"
@@ -323,10 +362,58 @@ shim_exec_resolved() {
   shim_flutter_dir=$(SHOREBIRD_FLUTTER_SHIM_GUARD=$shim_bin_dir \
     "$shim_bin_dir/shorebird" flutter path --install) || exit $?
   if [ -z "$shim_flutter_dir" ] || [ ! -x "$shim_flutter_dir/bin/$shim_name" ]; then
-    echo "shorebird: shorebird flutter path --install printed no Flutter ($shim_flutter_dir)." >&2
+    shim_say "shorebird flutter path --install printed no Flutter ($shim_flutter_dir)."
     exit 1
   fi
   shim_exec_shorebird "$shim_flutter_dir" "$shim_name" "$@"
+}
+
+# Sets shim_command to the subcommand of a flutter run with these
+# arguments, without a subshell: the first one that isn't a flag, as flutter
+# takes global flags (-v) before it.
+shim_subcommand() {
+  shim_command=
+  for shim_arg in "$@"; do
+    case $shim_arg in
+      --) return 0 ;;
+      -*) ;;
+      *)
+        shim_command=$shim_arg
+        return 0
+        ;;
+    esac
+  done
+}
+
+# Handles `flutter upgrade` and `flutter channel` (the subcommand $1) when
+# they would reach a Shorebird Flutter, and returns for any other. $2 is the
+# status of shim_find_pin: 0 or 2 for a pin, 1 for Shorebird's default
+# Flutter.
+shim_intercept() {
+  case $1 in
+    channel)
+      shim_say "Shorebird's Flutter has no channels; pin a version with flutter_version in shorebird.yaml. https://docs.shorebird.dev/flutter-version"
+      exit 1
+      ;;
+    upgrade) ;;
+    *) return 0 ;;
+  esac
+  if [ "$2" = 1 ]; then
+    shim_say "flutter upgrade runs shorebird upgrade, which also moves Shorebird's default Flutter."
+    SHOREBIRD_FLUTTER_SHIM_GUARD=$shim_bin_dir exec "$shim_bin_dir/shorebird" upgrade
+  fi
+  # The CLI reports a pin it can't read, and a failed fetch.
+  shim_versions=$(SHOREBIRD_FLUTTER_SHIM_GUARD=$shim_bin_dir \
+    "$shim_bin_dir/shorebird" flutter path --upgrade-check) || exit $?
+  shim_current=$(printf '%s\n' "$shim_versions" | sed -n 1p)
+  shim_newest=$(printf '%s\n' "$shim_versions" | sed -n 2p)
+  shim_say "this project pins Flutter $shim_pin_value (flutter_version in $shim_yaml), which resolves to $shim_current. The newest Flutter Shorebird serves is $shim_newest."
+  if [ "$shim_current" = "$shim_newest" ]; then
+    shim_say "Flutter is up to date. To pin another version, edit flutter_version in $shim_yaml."
+    exit 0
+  fi
+  shim_say "nothing was upgraded. To upgrade, edit flutter_version in $shim_yaml."
+  exit 1
 }
 
 # Runs $1 (flutter or dart) with the rest of the arguments.
@@ -338,12 +425,18 @@ shim_main() {
     if shim_other=$(shim_find_other "$shim_name"); then
       shim_exec_other "$shim_other" "$shim_name" quiet "$@"
     fi
-    echo "shorebird: no $shim_name on PATH other than Shorebird's." >&2
+    shim_say "no $shim_name on PATH other than Shorebird's."
     exit 127
   fi
 
   shim_find_pin > /dev/null
-  case $? in
+  shim_pin_status=$?
+  shim_command=
+  [ "$shim_name" = flutter ] && shim_subcommand "$@"
+  case $shim_pin_status in
+    0 | 2) shim_intercept "$shim_command" "$shim_pin_status" ;;
+  esac
+  case $shim_pin_status in
     0)
       shim_exec_cached "$shim_pin_value" "$shim_name" "$@"
       shim_exec_resolved "$shim_name" "$@"
@@ -355,6 +448,7 @@ shim_main() {
     shim_exec_other "$shim_other" "$shim_name" warn "$@"
   fi
 
+  shim_intercept "$shim_command" 1
   shim_revision=$(cat "$shim_bin_dir/internal/flutter.version")
   shim_default=$shim_bin_dir/cache/flutter/$shim_revision
   if [ -f "$shim_default/bin/flutter" ]; then

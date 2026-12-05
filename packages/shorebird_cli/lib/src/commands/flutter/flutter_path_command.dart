@@ -37,6 +37,11 @@ import 'package:shorebird_cli/src/shorebird_flutter.dart';
 /// With `--install`, it also records the revision the pin resolved to in the
 /// pin cache ([writeFlutterPinCacheEntry]), from which the shims run that
 /// Flutter directly, without this command, until the entry expires.
+///
+/// The hidden `--upgrade-check` flag, which the `flutter` shim passes for
+/// `flutter upgrade` in a pinned project, prints two lines in place of a
+/// directory: the version the pin resolves to after fetching Flutter's refs,
+/// and the newest version Shorebird serves.
 /// {@endtemplate}
 class FlutterPathCommand extends ShorebirdCommand {
   /// {@macro flutter_path_command}
@@ -57,6 +62,15 @@ shorebird.yaml, then the version this Shorebird uses when building with
         hide: true,
         negatable: false,
         help: 'Resolve and install the Flutter before printing its directory.',
+      )
+      // For `flutter upgrade` through the flutter shim in a pinned project.
+      ..addFlag(
+        'upgrade-check',
+        hide: true,
+        negatable: false,
+        help:
+            'Print the version the pin resolves to and the newest version '
+            'Shorebird serves, one per line, instead of a directory.',
       );
   }
 
@@ -78,9 +92,11 @@ shorebird.yaml, then the version this Shorebird uses when building with
 
   // The shims pass --install before every flutter and dart call, which
   // can't wait on the update check's git fetch nor print its notice.
-  // Pruning waits for the next other command.
+  // Pruning waits for the next other command. `flutter upgrade` passes
+  // --upgrade-check, for which the same holds.
   @override
-  bool get runsUpkeep => results['install'] != true;
+  bool get runsUpkeep =>
+      results['install'] != true && results['upgrade-check'] != true;
 
   @override
   Future<int> run() {
@@ -149,6 +165,9 @@ shorebird.yaml, then the version this Shorebird uses when building with
           exitCode: ExitCode.config.code,
         );
       }
+    }
+    if (results['upgrade-check'] == true) {
+      return _upgradeCheck(pin, output);
     }
     final install = results['install'] as bool;
 
@@ -221,6 +240,51 @@ shorebird.yaml, then the version this Shorebird uses when building with
       emitJsonSuccess({'path': path, 'revision': revision});
     } else {
       output.writeln(path);
+    }
+    return ExitCode.success.code;
+  }
+
+  /// Prints the version [pin] resolves to and the newest version Shorebird
+  /// serves, one per line, after fetching Flutter's refs.
+  Future<int> _upgradeCheck(FlutterPin? pin, IOSink output) async {
+    if (pin == null || pin.value == 'latest') {
+      return reportError(
+        message: 'No Flutter pin to check.',
+        hint: 'Set flutter_version in shorebird.yaml.',
+      );
+    }
+    await shorebirdFlutter.fetchRemoteRefs();
+    final ({String version, String revision})? resolved;
+    final List<String> versions;
+    try {
+      resolved = await _resolveWith(pin, fetched: true);
+      versions = await shorebirdFlutter.getVersions();
+    } on Exception catch (error) {
+      return reportError(
+        message: 'Failed to fetch Flutter versions: $error',
+        code: JsonErrorCode.fetchFailed,
+        exitCode: ExitCode.software.code,
+      );
+    }
+    if (resolved == null || versions.isEmpty) {
+      final fromYaml = pin.source == FlutterPinSource.flag
+          ? ''
+          : ' (${pin.sourceDescription})';
+      return reportError(
+        message: 'Flutter ${pin.value}$fromYaml is not available to Shorebird.',
+        hint: 'Run: shorebird flutter versions list',
+        code: JsonErrorCode.preconditionFailed,
+        exitCode: ExitCode.software.code,
+      );
+    }
+    // getVersions lists oldest first.
+    final newest = versions.last;
+    if (isJsonMode) {
+      emitJsonSuccess({'version': resolved.version, 'newest_version': newest});
+    } else {
+      output
+        ..writeln(resolved.version)
+        ..writeln(newest);
     }
     return ExitCode.success.code;
   }
