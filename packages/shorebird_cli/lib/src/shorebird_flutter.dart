@@ -11,6 +11,7 @@ import 'package:shorebird_cli/src/artifact_builder/shorebird_tracer.dart';
 import 'package:shorebird_cli/src/cache_pruning.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/extensions/version.dart';
+import 'package:shorebird_cli/src/flutter_pin_cache.dart';
 import 'package:shorebird_cli/src/flutter_version_constraints.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform.dart';
@@ -64,6 +65,8 @@ class ShorebirdFlutter {
     if (!await _hasCommit(directory: refsDirectory, revision: revision)) {
       try {
         await git.fetch(directory: refsDirectory);
+        // A version pin may resolve to a newer revision now.
+        clearFlutterPinCache();
       } on Exception catch (error) {
         logger.detail('Failed to fetch Flutter versions: $error');
       }
@@ -118,6 +121,8 @@ class ShorebirdFlutter {
       // clone's own fetch, which would leave refs/remotes/origin empty.
       await git.fetch(directory: stagingDirectory.path);
       stagingDirectory.renameSync(refsDirectory.path);
+      // Its refs may be newer than those that answered the cached pins.
+      clearFlutterPinCache();
       progress.complete();
     } catch (error) {
       deleteIgnoringErrors(stagingDirectory);
@@ -596,13 +601,35 @@ class ShorebirdFlutter {
     return removed;
   }
 
+  /// The variable that has the `flutter` and `dart` shims in Shorebird's
+  /// `bin` (bin/internal/flutter_shim.sh) skip their pin and run the next
+  /// `flutter` or `dart` on PATH, skipping their own directory and each
+  /// directory it lists (colon-separated).
+  static const flutterShimGuardVariable = 'SHOREBIRD_FLUTTER_SHIM_GUARD';
+
+  /// [flutterShimGuardVariable] for a process this CLI starts: what it was
+  /// already, and this CLI's `bin`.
+  String _flutterShimGuard() {
+    final bin = p.join(shorebirdEnv.shorebirdRoot.path, 'bin');
+    final inherited = platform.environment[flutterShimGuardVariable];
+    return inherited == null || inherited.isEmpty ? bin : '$inherited:$bin';
+  }
+
   /// Returns the current system Flutter version.
   /// Throws a [ProcessException] if the version check fails.
   /// Returns `null` if the version check succeeds but the version cannot be
   /// parsed.
   Future<String?> getSystemVersion() async {
     const args = ['--version'];
-    final result = await process.run(executable, args, useVendedFlutter: false);
+    final result = await process.run(
+      executable,
+      args,
+      useVendedFlutter: false,
+      // The `flutter` on PATH may be the shim beside this CLI, which would
+      // otherwise run the project's pinned Flutter: the guard has it run the
+      // next one on PATH instead.
+      environment: {flutterShimGuardVariable: _flutterShimGuard()},
+    );
 
     if (result.exitCode != 0) {
       throw ProcessException(
@@ -854,16 +881,30 @@ class ShorebirdFlutter {
   /// `shorebird flutter precache` leaves the refs it resolved in one of them,
   /// so a version it installed resolves here.
   Future<String?> resolveInstalledFlutterRevision(String versionOrHash) async {
-    final String directory;
+    final directory = _gitDirectoryOnDisk();
+    if (directory == null) return null;
+    return _resolveFlutterRevision(versionOrHash, () async => directory);
+  }
+
+  /// Like [getVersions], but reads only a git directory already on disk, as
+  /// [resolveInstalledFlutterRevision] does. Returns null when there is none.
+  Future<List<String>?> getInstalledVersions() async {
+    final directory = _gitDirectoryOnDisk();
+    if (directory == null) return null;
+    return _getVersions(directory);
+  }
+
+  /// The pinned checkout, else the refs repository, whichever is on disk
+  /// first; null when neither is.
+  String? _gitDirectoryOnDisk() {
     final pinned = shorebirdEnv.flutterRevision;
     if (isInstalled(revision: pinned)) {
-      directory = _workingDirectory(revision: pinned);
-    } else if (shorebirdEnv.flutterRefsDirectory.existsSync()) {
-      directory = shorebirdEnv.flutterRefsDirectory.path;
-    } else {
-      return null;
+      return _workingDirectory(revision: pinned);
     }
-    return _resolveFlutterRevision(versionOrHash, () async => directory);
+    if (shorebirdEnv.flutterRefsDirectory.existsSync()) {
+      return shorebirdEnv.flutterRefsDirectory.path;
+    }
+    return null;
   }
 
   Future<String?> _resolveFlutterRevision(
@@ -942,10 +983,17 @@ class ShorebirdFlutter {
 
   /// Fetches the latest remote refs for the Flutter clone so that
   /// release branch pointers (e.g. `flutter_release/3.38.5`) are up to date.
-  Future<void> fetchRemoteRefs() async {
+  ///
+  /// A failed fetch logs a warning and leaves the refs on disk in use, unless
+  /// [allowStale] is false, in which case it throws.
+  Future<void> fetchRemoteRefs({bool allowStale = true}) async {
     try {
       await git.fetch(directory: await _gitDirectory());
+      // A version pin may resolve to a newer revision now, and the shims
+      // must follow it on their next run, as `shorebird release` does.
+      clearFlutterPinCache();
     } on Exception {
+      if (!allowStale) rethrow;
       logger.warn(
         'Failed to fetch latest Flutter versions. '
         'Resolving with potentially stale data.',
@@ -981,11 +1029,14 @@ class ShorebirdFlutter {
   /// upstream pre-releases, stay usable by name with `--flutter-version` but
   /// aren't offered here. Versions are sorted by version number, not by name,
   /// so `3.47.10` comes after `3.47.9`.
-  Future<List<String>> getVersions({String? revision}) async {
+  Future<List<String>> getVersions({String? revision}) async =>
+      _getVersions(await _gitDirectory(revision: revision));
+
+  Future<List<String>> _getVersions(String directory) async {
     final result = await git.forEachRef(
       format: '%(refname:short)',
       pattern: 'refs/remotes/origin/flutter_release/*',
-      directory: await _gitDirectory(revision: revision),
+      directory: directory,
     );
     final versions = <Version>[];
     for (final line in LineSplitter.split(result)) {

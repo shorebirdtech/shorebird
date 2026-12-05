@@ -81,6 +81,15 @@ abstract class ShorebirdCommand extends Command<int> {
   /// doesn't build with.
   bool get usesPinnedFlutter => true;
 
+  /// Whether the command runner, after this command, prunes unused caches
+  /// and checks for a newer Shorebird, printing a notice when there is one.
+  ///
+  /// False for a run that has to stay fast and quiet: the `flutter` and
+  /// `dart` shims in `bin/` run a command before every Flutter call, and the
+  /// update check fetches from git. Read after the command ran, so it may
+  /// depend on the command's arguments.
+  bool get runsUpkeep => true;
+
   /// The subcommand that runs when this command is given none, such as
   /// `whoami` for a bare `shorebird account`, or null to print usage as
   /// usual.

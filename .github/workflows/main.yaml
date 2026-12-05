@@ -67,6 +67,7 @@ jobs:
     outputs:
       agent_scripts: ${{ steps.agent_scripts.outputs.tool }}
       prebuilt_cli: ${{ steps.prebuilt_cli.outputs.install }}
+      flutter_shim: ${{ steps.flutter_shim.outputs.shim }}
       needs_verify: ${{ steps.needs_verify.outputs.changes }}
       android_build_e2e: ${{ steps.android_build_e2e.outputs.android }}
       protocol_codegen: ${{ steps.protocol_codegen.outputs.protocol }}
@@ -101,6 +102,18 @@ jobs:
               - ./tool/prebuilt_cli.Tests.ps1
 
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        name: Flutter Shim Detection
+        id: flutter_shim
+        with:
+          filters: |
+            shim:
+              - ./.github/workflows/main.yaml
+              - ./bin/dart
+              - ./bin/flutter
+              - ./bin/internal/flutter_shim.sh
+              - ./tool/flutter_shim_test.sh
+
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         name: Verify Detection
         id: needs_verify
         with:
@@ -108,6 +121,7 @@ jobs:
             shorebird_cli:
               - ./.github/workflows/main.yaml
               - ./.github/actions/verify_version/action.yaml
+              - bin/internal/flutter_shim.sh
               - packages/dex/**
               - packages/elf/**
               - packages/macho/**
@@ -328,6 +342,28 @@ jobs:
       - name: 🧪 Run tool/prebuilt_cli_test.sh
         run: ./tool/prebuilt_cli_test.sh
 
+  # Which Flutter bin/flutter and bin/dart run, against fake Flutters and a
+  # fake CLI. Seconds.
+  flutter_shim:
+    name: 🧪 Flutter Shims (${{ matrix.os }})
+    needs: changes
+    if: ${{ needs.changes.outputs.flutter_shim == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # dash as /bin/sh and GNU tools, and BSD tools.
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 5
+    steps:
+      - name: 📚 Git Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 🧪 Run tool/flutter_shim_test.sh
+        run: ./tool/flutter_shim_test.sh
+
   prebuilt_cli_ps1:
     name: 🧪 Prebuilt CLI Install (Windows)
     needs: changes
@@ -370,7 +406,7 @@ jobs:
           Invoke-Pester -Configuration $config
 
   ci:
-    needs: [actionlint, agent_scripts_test, android_build_e2e, changes, license_check, prebuilt_cli_ps1, prebuilt_cli_sh, protocol_codegen, verify_packages]
+    needs: [actionlint, agent_scripts_test, android_build_e2e, changes, flutter_shim, license_check, prebuilt_cli_ps1, prebuilt_cli_sh, protocol_codegen, verify_packages]
     # Not always(): that keeps this job alive through a run cancellation,
     # so a superseded push would report ci red on the stale commit. A
     # skipped required check reports success, which is the right answer

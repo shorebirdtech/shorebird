@@ -236,6 +236,15 @@ void main() {
       );
     });
 
+    group('flutterPinsDirectory', () {
+      test('returns correct path', () {
+        expect(
+          runWithOverrides(() => shorebirdEnv.flutterPinsDirectory.path),
+          equals(p.join(shorebirdRoot.path, 'bin', 'cache', 'flutter_pins')),
+        );
+      });
+    });
+
     group('dartBinaryFile', () {
       test('returns correct path', () {
         platform = platform.copyWith(operatingSystem: NativePlatform.linux);

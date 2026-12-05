@@ -32,6 +32,7 @@ void main() {
     late Directory shorebirdRoot;
     late Directory flutterDirectory;
     late Directory refsDirectory;
+    late Directory pinsDirectory;
     late Git git;
     late ShorebirdLogger logger;
     late TestNativePlatform platform;
@@ -112,6 +113,8 @@ void main() {
       refsDirectory = Directory(p.join(shorebirdRoot.path, 'flutter-refs'))
         ..createSync();
       when(() => shorebirdEnv.flutterRefsDirectory).thenReturn(refsDirectory);
+      pinsDirectory = Directory(p.join(shorebirdRoot.path, 'flutter_pins'));
+      when(() => shorebirdEnv.flutterPinsDirectory).thenReturn(pinsDirectory);
       when(() => shorebirdEnv.flutterGitUrl).thenReturn(flutterGitUrl);
       when(() => shorebirdEnv.flutterRevision).thenReturn(flutterRevision);
       when(
@@ -245,6 +248,38 @@ All Settings:
     });
 
     group('getSystemVersion', () {
+      late String guard;
+
+      setUp(() {
+        when(() => shorebirdEnv.shorebirdRoot).thenReturn(shorebirdRoot);
+        guard = p.join(shorebirdRoot.path, 'bin');
+        platform = platform.copyWith(environment: {});
+        when(
+          () => process.run(
+            'flutter',
+            ['--version'],
+            useVendedFlutter: false,
+            environment: any(named: 'environment'),
+          ),
+        ).thenAnswer((_) async => versionProcessResult);
+      });
+
+      void verifyRan(String guard) => verify(
+        () => process.run(
+          'flutter',
+          ['--version'],
+          useVendedFlutter: false,
+          environment: {'SHOREBIRD_FLUTTER_SHIM_GUARD': guard},
+        ),
+      ).called(1);
+
+      test('adds the shims it inherited a guard from', () async {
+        platform = platform.copyWith(
+          environment: {'SHOREBIRD_FLUTTER_SHIM_GUARD': '/other/bin'},
+        );
+        await runWithOverrides(shorebirdFlutter.getSystemVersion);
+        verifyRan('/other/bin:$guard');
+      });
       test(
         'throws ProcessException when process exits with non-zero code',
         () async {
@@ -257,10 +292,7 @@ All Settings:
             runWithOverrides(shorebirdFlutter.getSystemVersion),
             throwsA(isA<ProcessException>()),
           );
-          verify(
-            () =>
-                process.run('flutter', ['--version'], useVendedFlutter: false),
-          ).called(1);
+          verifyRan(guard);
         },
       );
 
@@ -270,9 +302,7 @@ All Settings:
           runWithOverrides(shorebirdFlutter.getSystemVersion),
           completion(isNull),
         );
-        verify(
-          () => process.run('flutter', ['--version'], useVendedFlutter: false),
-        ).called(1);
+        verifyRan(guard);
       });
 
       test('returns version when able to parse the string', () async {
@@ -285,9 +315,7 @@ Tools • Dart 3.0.6 • DevTools 2.23.1''');
           runWithOverrides(shorebirdFlutter.getSystemVersion),
           completion(equals('3.10.6')),
         );
-        verify(
-          () => process.run('flutter', ['--version'], useVendedFlutter: false),
-        ).called(1);
+        verifyRan(guard);
       });
     });
 
@@ -807,11 +835,31 @@ Tools • Dart 3.0.6 • DevTools 2.23.1''';
         ).called(1);
       });
 
+      // A version pin may resolve to a newer revision now.
+      test('clears the pin cache', () async {
+        File(p.join(pinsDirectory.path, '3.38')).createSync(recursive: true);
+        await runWithOverrides(() => shorebirdFlutter.fetchRemoteRefs());
+        expect(pinsDirectory.existsSync(), isFalse);
+      });
+
+      test('succeeds with no pin cache', () async {
+        await runWithOverrides(() => shorebirdFlutter.fetchRemoteRefs());
+        expect(pinsDirectory.existsSync(), isFalse);
+        verifyNever(() => logger.detail(any()));
+      });
+
       group('when fetch fails', () {
         setUp(() {
           when(
             () => git.fetch(directory: any(named: 'directory')),
           ).thenThrow(Exception('no network'));
+        });
+
+        test('keeps the pin cache', () async {
+          final entry = File(p.join(pinsDirectory.path, '3.38'))
+            ..createSync(recursive: true);
+          await runWithOverrides(() => shorebirdFlutter.fetchRemoteRefs());
+          expect(entry.existsSync(), isTrue);
         });
 
         test('logs a warning', () async {
@@ -822,6 +870,21 @@ Tools • Dart 3.0.6 • DevTools 2.23.1''';
           verify(
             () => logger.warn(any(that: contains('stale'))),
           ).called(1);
+        });
+
+        group('when stale refs are not allowed', () {
+          test('throws, keeping the pin cache', () async {
+            final entry = File(p.join(pinsDirectory.path, '3.38'))
+              ..createSync(recursive: true);
+            await expectLater(
+              runWithOverrides(
+                () => shorebirdFlutter.fetchRemoteRefs(allowStale: false),
+              ),
+              throwsA(isA<Exception>()),
+            );
+            expect(entry.existsSync(), isTrue);
+            verifyNever(() => logger.warn(any()));
+          });
         });
       });
     });
@@ -877,6 +940,15 @@ Tools • Dart 3.0.6 • DevTools 2.23.1''';
             expect(lookupDirectory(), equals(refsDirectory.path));
           });
 
+          // A version pin may resolve to a newer revision now.
+          test('clears the pin cache', () async {
+            File(
+              p.join(pinsDirectory.path, '3.38'),
+            ).createSync(recursive: true);
+            await lookUp();
+            expect(pinsDirectory.existsSync(), isFalse);
+          });
+
           test('still looks up when the fetch fails', () async {
             when(
               () => git.fetch(directory: refsDirectory.path),
@@ -884,11 +956,24 @@ Tools • Dart 3.0.6 • DevTools 2.23.1''';
             await lookUp();
             expect(lookupDirectory(), equals(refsDirectory.path));
           });
+
+          test('keeps the pin cache when the fetch fails', () async {
+            when(
+              () => git.fetch(directory: refsDirectory.path),
+            ).thenThrow(Exception('offline'));
+            final entry = File(p.join(pinsDirectory.path, '3.38'))
+              ..createSync(recursive: true);
+            await lookUp();
+            expect(entry.existsSync(), isTrue);
+          });
         });
 
         test('does not fetch when the refs repository has it', () async {
+          final entry = File(p.join(pinsDirectory.path, '3.38'))
+            ..createSync(recursive: true);
           await lookUp();
           verifyNever(() => git.fetch(directory: any(named: 'directory')));
+          expect(entry.existsSync(), isTrue);
         });
 
         test('runs in the refs repository', () async {
@@ -932,6 +1017,15 @@ Tools • Dart 3.0.6 • DevTools 2.23.1''';
             expect(refsDirectory.existsSync(), isTrue);
             expect(lookupDirectory(), equals(refsDirectory.path));
             verify(() => progress.complete()).called(1);
+          });
+
+          // Its refs may be newer than those that answered the cached pins.
+          test('clears the pin cache', () async {
+            File(
+              p.join(pinsDirectory.path, '3.38'),
+            ).createSync(recursive: true);
+            await lookUp();
+            expect(pinsDirectory.existsSync(), isFalse);
           });
 
           group('and the clone fails', () {
@@ -1047,6 +1141,50 @@ Tools • Dart 3.0.6 • DevTools 2.23.1''';
           );
           verifyNoDownload();
         });
+      });
+    });
+
+    group('getInstalledVersions', () {
+      Future<List<String>?> versions() =>
+          runWithOverrides(shorebirdFlutter.getInstalledVersions);
+
+      setUp(() {
+        when(
+          () => git.forEachRef(
+            directory: any(named: 'directory'),
+            format: any(named: 'format'),
+            pattern: any(named: 'pattern'),
+          ),
+        ).thenAnswer(
+          (_) async => '''
+origin/flutter_release/3.10.6
+origin/flutter_release/3.10.10''',
+        );
+      });
+
+      test('lists the versions the refs repository knows, without '
+          'fetching', () async {
+        expect(await versions(), equals(['3.10.6', '3.10.10']));
+        verify(
+          () => git.forEachRef(
+            directory: refsDirectory.path,
+            format: any(named: 'format'),
+            pattern: any(named: 'pattern'),
+          ),
+        ).called(1);
+        verifyNever(() => git.fetch(directory: any(named: 'directory')));
+      });
+
+      test('returns null without cloning when nothing is on disk', () async {
+        refsDirectory.deleteSync();
+        expect(await versions(), isNull);
+        verifyNever(
+          () => git.clone(
+            url: any(named: 'url'),
+            outputDirectory: any(named: 'outputDirectory'),
+            args: any(named: 'args'),
+          ),
+        );
       });
     });
 
