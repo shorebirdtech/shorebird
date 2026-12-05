@@ -206,6 +206,15 @@ class ShorebirdEnv {
     );
   }
 
+  /// The pin cache the `flutter` and `dart` shims in bin/ read: one file per
+  /// `flutter_version` pin, named for it and holding the revision it
+  /// resolved to. See bin/internal/flutter_shim.sh.
+  Directory get flutterPinsDirectory {
+    return Directory(
+      p.join(shorebirdRoot.path, 'bin', 'cache', 'flutter_pins'),
+    );
+  }
+
   /// The Shorebird-vended Flutter binary.
   File get flutterBinaryFile {
     final flutter = platform.isWindows ? 'flutter.bat' : 'flutter';

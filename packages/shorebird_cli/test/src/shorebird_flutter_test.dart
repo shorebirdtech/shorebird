@@ -32,6 +32,7 @@ void main() {
     late Directory shorebirdRoot;
     late Directory flutterDirectory;
     late Directory refsDirectory;
+    late Directory pinsDirectory;
     late Git git;
     late ShorebirdLogger logger;
     late TestNativePlatform platform;
@@ -112,6 +113,8 @@ void main() {
       refsDirectory = Directory(p.join(shorebirdRoot.path, 'flutter-refs'))
         ..createSync();
       when(() => shorebirdEnv.flutterRefsDirectory).thenReturn(refsDirectory);
+      pinsDirectory = Directory(p.join(shorebirdRoot.path, 'flutter_pins'));
+      when(() => shorebirdEnv.flutterPinsDirectory).thenReturn(pinsDirectory);
       when(() => shorebirdEnv.flutterGitUrl).thenReturn(flutterGitUrl);
       when(() => shorebirdEnv.flutterRevision).thenReturn(flutterRevision);
       when(
@@ -832,11 +835,31 @@ Tools • Dart 3.0.6 • DevTools 2.23.1''';
         ).called(1);
       });
 
+      // A version pin may resolve to a newer revision now.
+      test('clears the pin cache', () async {
+        File(p.join(pinsDirectory.path, '3.38')).createSync(recursive: true);
+        await runWithOverrides(() => shorebirdFlutter.fetchRemoteRefs());
+        expect(pinsDirectory.existsSync(), isFalse);
+      });
+
+      test('succeeds with no pin cache', () async {
+        await runWithOverrides(() => shorebirdFlutter.fetchRemoteRefs());
+        expect(pinsDirectory.existsSync(), isFalse);
+        verifyNever(() => logger.detail(any()));
+      });
+
       group('when fetch fails', () {
         setUp(() {
           when(
             () => git.fetch(directory: any(named: 'directory')),
           ).thenThrow(Exception('no network'));
+        });
+
+        test('keeps the pin cache', () async {
+          final entry = File(p.join(pinsDirectory.path, '3.38'))
+            ..createSync(recursive: true);
+          await runWithOverrides(() => shorebirdFlutter.fetchRemoteRefs());
+          expect(entry.existsSync(), isTrue);
         });
 
         test('logs a warning', () async {

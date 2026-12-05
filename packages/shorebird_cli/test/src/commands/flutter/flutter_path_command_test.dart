@@ -24,6 +24,7 @@ void main() {
     late Directory tempDirectory;
     late String pinnedPath;
     late String requestedPath;
+    late Directory pinsDirectory;
 
     late ArgResults argResults;
     late ShorebirdLogger logger;
@@ -64,6 +65,7 @@ void main() {
       addTearDown(() => tempDirectory.deleteSync(recursive: true));
       pinnedPath = p.join(tempDirectory.path, pinnedRevision);
       requestedPath = p.join(tempDirectory.path, requestedRevision);
+      pinsDirectory = Directory(p.join(tempDirectory.path, 'flutter_pins'));
       argResults = MockArgResults();
       logger = MockShorebirdLogger();
       shorebirdEnv = MockShorebirdEnv();
@@ -80,6 +82,7 @@ void main() {
       when(() => argResults.rest).thenReturn([]);
       when(() => logger.level).thenReturn(Level.info);
       when(() => shorebirdEnv.flutterRevision).thenReturn(pinnedRevision);
+      when(() => shorebirdEnv.flutterPinsDirectory).thenReturn(pinsDirectory);
       when(
         () => shorebirdEnv.logsDirectory,
       ).thenReturn(Directory(p.join(tempDirectory.path, 'logs')));
@@ -301,6 +304,12 @@ flutter_version: $value
         });
       });
 
+      test('writes no pin cache entry without --install', () async {
+        pin('3.38.5');
+        await runCommand();
+        expect(pinsDirectory.existsSync(), isFalse);
+      });
+
       test('refuses a flutter_version it cannot read', () async {
         File('shorebird.yaml').writeAsStringSync('flutter_version:\n  3.38\n');
         final (:exitCode, :error) = await runJsonError();
@@ -408,6 +417,76 @@ flutter_version: $value
           ).called(1);
         });
 
+        group('the pin cache', () {
+          File entry() => File(p.join(pinsDirectory.path, '3.38'));
+
+          setUp(() {
+            when(
+              () => shorebirdFlutter.getInstalledVersions(),
+            ).thenAnswer((_) async => ['3.38.4']);
+          });
+
+          // The command logs a failed write through a ShorebirdLogger of its
+          // own at this level. At verbose that prints it, rather than
+          // appending to a log file in an earlier test's deleted directory.
+          Future<({int exitCode, List<String> stdout})> runVerbose() {
+            when(() => logger.level).thenReturn(Level.verbose);
+            return runCommand();
+          }
+
+          test('records the revision the pin resolved to', () async {
+            final result = await runCommand();
+            expect(result.exitCode, equals(ExitCode.success.code));
+            expect(entry().readAsStringSync(), equals('$requestedRevision\n'));
+            // Only the entry: no temporary file left behind.
+            expect(
+              pinsDirectory.listSync().map((e) => p.basename(e.path)),
+              equals(['3.38']),
+            );
+          });
+
+          test('replaces an older entry', () async {
+            entry()
+              ..createSync(recursive: true)
+              ..writeAsStringSync('old\n');
+            await runCommand();
+            expect(entry().readAsStringSync(), equals('$requestedRevision\n'));
+          });
+
+          test('writes nothing when the install fails', () async {
+            when(
+              () => shorebirdFlutter.installRevision(
+                revision: any(named: 'revision'),
+              ),
+            ).thenThrow(Exception('clone failed'));
+            await runCommand();
+            expect(pinsDirectory.existsSync(), isFalse);
+          });
+
+          test('still prints the path when the cache is not '
+              'writable', () async {
+            // A file where the directory goes: creating it fails.
+            pinsDirectory.parent.createSync(recursive: true);
+            File(pinsDirectory.path).writeAsStringSync('');
+            final result = await runVerbose();
+            expect(result.exitCode, equals(ExitCode.success.code));
+            expect(result.stdout, equals([requestedPath]));
+          });
+
+          test('leaves no temporary file when the rename fails', () async {
+            // A directory, with a file in it, where the entry goes.
+            File(
+              p.join(entry().path, 'occupied'),
+            ).createSync(recursive: true);
+            final result = await runVerbose();
+            expect(result.exitCode, equals(ExitCode.success.code));
+            expect(
+              pinsDirectory.listSync().map((e) => p.basename(e.path)),
+              equals(['3.38']),
+            );
+          });
+        });
+
         test('fails when Shorebird has no such Flutter', () async {
           when(
             () => shorebirdFlutter.getInstalledVersions(),
@@ -430,6 +509,28 @@ flutter_version: $value
             ),
           );
         });
+      });
+
+      test("writes no pin cache entry for the CLI's own Flutter", () async {
+        await runCommand();
+        expect(pinsDirectory.existsSync(), isFalse);
+      });
+
+      test('writes no pin cache entry for a --flutter-version Shorebird '
+          "wouldn't pin", () async {
+        when(() => argResults['flutter-version']).thenReturn('3.38.x');
+        final result = await runCommand();
+        expect(result.stdout, equals([requestedPath]));
+        expect(pinsDirectory.existsSync(), isFalse);
+      });
+
+      test('records a --flutter-version in the pin cache', () async {
+        when(() => argResults['flutter-version']).thenReturn('3.38.5');
+        await runCommand();
+        expect(
+          File(p.join(pinsDirectory.path, '3.38.5')).readAsStringSync(),
+          equals('$requestedRevision\n'),
+        );
       });
 
       test('fetches for a version the refs on disk lack', () async {

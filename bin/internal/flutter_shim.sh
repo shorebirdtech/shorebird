@@ -1,12 +1,15 @@
 # shellcheck shell=sh
 # shellcheck disable=SC2154 # shim_bin_dir is set by bin/flutter and bin/dart.
+# cspell:words mmin precached subshell
 #
 # What bin/flutter and bin/dart run: they set shim_bin_dir (their own
 # directory, symlinks resolved) and call shim_main with their name.
 #
 # Which Flutter runs:
 # - A pin (flutter_version in the nearest checked-in shorebird.yaml): the
-#   Flutter `shorebird flutter path --install` prints for it.
+#   Flutter `shorebird flutter path --install` prints for it, or, without
+#   starting the CLI, the one the pin cache says it printed last (see
+#   shim_exec_cached).
 # - No pin, and another flutter (or dart) later on PATH: that one, with a
 #   warning on stderr at most once a day. Pure sh: no shorebird CLI, no
 #   download.
@@ -34,12 +37,16 @@ unset CDPATH
 # further up. The value is read as text from the top-level line, quotes and a
 # trailing comment stripped, by the same pattern as the CLI's.
 #
+# Also sets shim_pin_value to the pin, so shim_main reads it without a
+# subshell.
+#
 # Returns 0 with a pin, 1 with none, and 2 when the CLI has to say: the
 # nearest shorebird.yaml can't be read, or sets flutter_version to a value in
 # a form the line doesn't match (which the CLI reports). A key with no value
 # (`flutter_version:`, or only a comment after it) is no pin, as YAML's null
 # is to the CLI, unless the value continues on the next line.
 shim_find_pin() {
+  shim_pin_value=
   shim_dir=$(pwd -P) || return 1
   while [ ! -f "$shim_dir/shorebird.yaml" ]; do
     [ "$shim_dir" = / ] && return 1
@@ -58,7 +65,8 @@ shim_find_pin() {
     LC_ALL=C sed -n -E "s/^flutter_version:[[:blank:]]*(\"([^\"]*)\"|'([^']*)'|([^[:space:]#'\"]+))[[:blank:]]*(#.*)?\$/=\\2\\3\\4/p" |
     head -n 1)
   if [ -n "$shim_pin" ]; then
-    printf '%s\n' "${shim_pin#=}"
+    shim_pin_value=${shim_pin#=}
+    printf '%s\n' "$shim_pin_value"
     return 0
   fi
   # A top-level flutter_version key in another form (a space before the
@@ -241,6 +249,55 @@ shim_exec_shorebird() {
   exec "$shim_flutter_dir/bin/$shim_name" "$@"
 }
 
+# Runs $2 (flutter or dart) with the rest of the arguments from the Flutter
+# the pin cache holds for the pin $1, when the entry is fresh and that
+# Flutter is installed: no CLI start. Returns otherwise, for the CLI to
+# resolve the pin.
+#
+# The CLI writes the pin cache: each time `shorebird flutter path --install`
+# resolves a pin, bin/cache/flutter_pins/<pin> gets the 40-character
+# revision it resolved to, by a rename, so a read sees one whole revision.
+# It empties the cache when it fetches Flutter's refs, after which a version
+# may resolve to a newer revision. A commit pin always resolves to the same
+# revision, so its entry never expires. A version's (X.Y, the newest X.Y.Z
+# Shorebird serves; or X.Y.Z, whose revision moves when Shorebird ships a
+# fix to it) is trusted for an hour after the CLI wrote it.
+shim_exec_cached() {
+  shim_cache_pin=$1
+  shim_name=$2
+  shift 2
+  # Only what a pin the CLI accepts is made of, so the pin names a file in
+  # the cache and nothing else (a temporary file starts with a dot).
+  case $shim_cache_pin in
+    '' | [!0-9A-Za-z]* | *[!0-9A-Za-z.+-]*) return 0 ;;
+  esac
+  shim_cache_entry=$shim_bin_dir/cache/flutter_pins/$shim_cache_pin
+  [ -f "$shim_cache_entry" ] || return 0
+  case $shim_cache_pin in
+    *[!0-9a-fA-F]*)
+      [ -n "$(find "$shim_cache_entry" -mmin -60 2>/dev/null)" ] || return 0
+      ;;
+  esac
+  shim_cache_revision=
+  # No trailing newline still reads the line, with status 1.
+  { IFS= read -r shim_cache_revision < "$shim_cache_entry"; } 2>/dev/null
+  case $shim_cache_revision in
+    *[!0-9a-f]*) return 0 ;;
+  esac
+  [ ${#shim_cache_revision} -eq 40 ] || return 0
+  shim_cache_flutter=$shim_bin_dir/cache/flutter/$shim_cache_revision
+  # Installed as `shorebird flutter path --install` leaves it: checked out
+  # and precached.
+  [ -x "$shim_cache_flutter/bin/$shim_name" ] &&
+    [ -f "$shim_cache_flutter/.shorebird_precache" ] || return 0
+  # Records the use, as the CLI does, so pruning keeps this Flutter. The
+  # stamp is empty, so truncating it (no process, unlike touch) only sets
+  # its time. Best effort, as the warning's stamp. `true`, not `:`: a
+  # failed redirection on a special builtin would end the shell.
+  { true > "$shim_cache_flutter/.shorebird_last_used"; } 2>/dev/null
+  shim_exec_shorebird "$shim_cache_flutter" "$shim_name" "$@"
+}
+
 # Runs `shorebird flutter path --install` from the working directory and runs
 # $1 from the Flutter it prints.
 shim_exec_resolved() {
@@ -270,7 +327,11 @@ shim_main() {
 
   shim_find_pin > /dev/null
   case $? in
-    0 | 2) shim_exec_resolved "$shim_name" "$@" ;;
+    0)
+      shim_exec_cached "$shim_pin_value" "$shim_name" "$@"
+      shim_exec_resolved "$shim_name" "$@"
+      ;;
+    2) shim_exec_resolved "$shim_name" "$@" ;;
   esac
 
   if shim_other=$(shim_find_other "$shim_name"); then

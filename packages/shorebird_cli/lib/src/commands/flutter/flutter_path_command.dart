@@ -4,6 +4,7 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/cache_pruning.dart';
 import 'package:shorebird_cli/src/flutter_pin.dart';
+import 'package:shorebird_cli/src/flutter_pin_cache.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
@@ -32,6 +33,10 @@ import 'package:shorebird_cli/src/shorebird_flutter.dart';
 /// to build with it, and an install that goes unused for long enough is
 /// pruned after the next command, this one included unless it ran with
 /// `--install`, which skips pruning and the update check to stay fast.
+///
+/// With `--install`, it also records the revision the pin resolved to in the
+/// pin cache ([writeFlutterPinCacheEntry]), from which the shims run that
+/// Flutter directly, without this command, until the entry expires.
 /// {@endtemplate}
 class FlutterPathCommand extends ShorebirdCommand {
   /// {@macro flutter_path_command}
@@ -198,6 +203,8 @@ shorebird.yaml, then the version this Shorebird uses when building with
         // installRevision has already said what failed.
         return ExitCode.software.code;
       }
+      // So the shims run this Flutter for the pin without starting the CLI.
+      if (pin != null) writeFlutterPinCacheEntry(pin: pin, revision: revision);
     } else if (!shorebirdFlutter.isInstalled(revision: revision)) {
       return reportError(
         message: '$label is not installed.',

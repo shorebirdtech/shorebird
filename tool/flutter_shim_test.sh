@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# cspell:words mmin precached
 #
 # Tests bin/flutter and bin/dart (bin/internal/flutter_shim.sh): which Flutter
 # they run. Each case copies the shims into a throwaway Shorebird install,
@@ -78,6 +79,31 @@ EOF
 
 install_default() {
   fake_flutter "$default_flutter" default
+}
+
+# A revision as the CLI writes one to the pin cache.
+cached_revision=0123456789abcdef0123456789abcdef01234567
+
+# Records in the pin cache that the pin $1 resolved to $cached_revision, as
+# the CLI does, and installs that Flutter as `flutter path --install` leaves
+# it (checked out and precached) at $cached_flutter.
+cache_pin() {
+  mkdir -p "$sb/bin/cache/flutter_pins"
+  echo "$cached_revision" > "$sb/bin/cache/flutter_pins/$1"
+  cached_flutter="$sb/bin/cache/flutter/$cached_revision"
+  fake_flutter "$cached_flutter" cached
+  touch "$cached_flutter/.shorebird_precache"
+}
+
+# Sets the time of the file $1 to [$2] ago (a `date -v` offset, such as 2d),
+# or to two hours ago.
+age() {
+  local offset="${2:-2H}" gnu
+  case $offset in
+    *d) gnu="${offset%d} days ago" ;;
+    *H) gnu="${offset%H} hours ago" ;;
+  esac
+  touch -t "$(date -v-"$offset" +%Y%m%d%H%M 2>/dev/null || date -d "$gnu" +%Y%m%d%H%M)" "$1"
 }
 
 # Runs `$1 [args]` (a path), keeping stdout, stderr and the exit code.
@@ -347,8 +373,7 @@ case_once_a_day() {
   expect_ran "other dart --version"
   expect_quiet
   # A day later.
-  touch -t "$(date -v-2d +%Y%m%d%H%M 2>/dev/null || date -d '2 days ago' +%Y%m%d%H%M)" \
-    "$sb/bin/cache/flutter_shim_warning.stamp"
+  age "$sb/bin/cache/flutter_shim_warning.stamp" 2d
   PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/flutter" --version
   expect_warning "$other/bin/flutter" 3.50.0 "$other/bin"
 }
@@ -413,11 +438,149 @@ case_other_shorebird_skipped() {
   expect_quiet
 }
 
+# A fresh pin cache entry for an installed Flutter: that Flutter runs, set
+# up as the CLI runs it, with no CLI, and its use is recorded.
+case_cache_hit() {
+  new_install
+  echo "flutter_version: 3.38" > "$project/shorebird.yaml"
+  cache_pin 3.38
+  fake_flutter "$other" other 3.50.0
+  touch "$cached_flutter/.shorebird_last_used"
+  age "$cached_flutter/.shorebird_last_used" 2d
+  mkdir -p "$project/lib"
+  cd "$project/lib" || return
+  PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/flutter" --version
+  expect_ran "cached flutter --version"
+  [[ "$code" == 0 ]] || fail "exited $code"
+  expect_no_cli
+  expect_env "FLUTTER_ROOT=$cached_flutter"
+  expect_env "FLUTTER_STORAGE_BASE_URL=https://download.shorebird.dev"
+  expect_env "GUARD="
+  expect_quiet
+  [[ -n "$(find "$cached_flutter/.shorebird_last_used" -mmin -5)" ]] ||
+    fail "didn't record the use"
+
+  PATH="$sb/bin:$system_path" SHOREBIRD_DOWNLOAD_URL="http://mirror.example/" \
+    run "$sb/bin/dart" run x
+  expect_ran "cached dart run x"
+  expect_env "FLUTTER_STORAGE_BASE_URL=http://mirror.example"
+  expect_no_cli
+}
+
+# A full version, quoted, and an entry with no trailing newline.
+case_cache_hit_version() {
+  new_install
+  echo "flutter_version: '3.47.9-sb.1'" > "$project/shorebird.yaml"
+  cache_pin 3.47.9-sb.1
+  printf '%s' "$cached_revision" > "$sb/bin/cache/flutter_pins/3.47.9-sb.1"
+  PATH="$sb/bin:$system_path" run "$sb/bin/flutter" --version
+  expect_ran "cached flutter --version"
+  expect_no_cli
+}
+
+# A Flutter (or Shorebird install) that can't be written to still runs from
+# the cache, quietly: recording the use is best effort.
+case_cache_hit_read_only() {
+  new_install
+  echo "flutter_version: 3.38" > "$project/shorebird.yaml"
+  cache_pin 3.38
+  chmod a-w "$cached_flutter"
+  PATH="$sb/bin:$system_path" run "$sb/bin/flutter" --version
+  chmod u+w "$cached_flutter"
+  expect_ran "cached flutter --version"
+  [[ "$code" == 0 ]] || fail "exited $code"
+  expect_no_cli
+  expect_quiet
+}
+
+# A version's entry over an hour old: the CLI resolves the pin again.
+case_cache_stale() {
+  new_install
+  echo "flutter_version: 3.38" > "$project/shorebird.yaml"
+  cache_pin 3.38
+  age "$sb/bin/cache/flutter_pins/3.38"
+  PATH="$sb/bin:$system_path" run "$sb/bin/flutter" --version
+  expect_ran "pinned flutter --version"
+  [[ -e "$sb/shorebird.log" ]] || fail "didn't run shorebird"
+}
+
+# A commit always resolves to the same revision: its entry never expires.
+case_cache_commit_never_stale() {
+  local pin
+  for pin in abcdef0 0123456789ABCDEF0123456789abcdef01234567; do
+    new_install
+    echo "flutter_version: $pin" > "$project/shorebird.yaml"
+    cache_pin "$pin"
+    age "$sb/bin/cache/flutter_pins/$pin" 400d
+    PATH="$sb/bin:$system_path" run "$sb/bin/flutter" --version
+    echo "  $pin:"
+    expect_ran "cached flutter --version"
+    expect_no_cli
+  done
+}
+
+# The cached revision isn't installed, or isn't precached: the CLI installs
+# it.
+case_cache_not_installed() {
+  local missing
+  for missing in checkout flutter precache; do
+    new_install
+    echo "flutter_version: 3.38" > "$project/shorebird.yaml"
+    cache_pin 3.38
+    case $missing in
+      checkout) rm -rf "$cached_flutter" ;;
+      flutter) rm "$cached_flutter/bin/flutter" ;;
+      precache) rm "$cached_flutter/.shorebird_precache" ;;
+    esac
+    PATH="$sb/bin:$system_path" run "$sb/bin/flutter" --version
+    echo "  no $missing:"
+    expect_ran "pinned flutter --version"
+    [[ -e "$sb/shorebird.log" ]] || fail "didn't run shorebird"
+  done
+}
+
+# An entry that isn't one 40-character revision: the CLI resolves the pin.
+case_cache_corrupt() {
+  local text
+  for text in '' 'garbage\n' '0123456789abcdef\n' \
+    '0123456789ABCDEF0123456789ABCDEF01234567\n' \
+    '0123456789abcdef0123456789abcdef012345678\n' \
+    '../0123456789abcdef0123456789abcdef01234\n'; do
+    new_install
+    echo "flutter_version: 3.38" > "$project/shorebird.yaml"
+    cache_pin 3.38
+    # shellcheck disable=SC2059 # The text's escapes are the point.
+    printf "$text" > "$sb/bin/cache/flutter_pins/3.38"
+    PATH="$sb/bin:$system_path" run "$sb/bin/flutter" --version
+    echo "  '$text':"
+    expect_ran "pinned flutter --version"
+    [[ -e "$sb/shorebird.log" ]] || fail "didn't run shorebird"
+  done
+}
+
+# Only another pin's entry, or a pin that would name a file outside the
+# cache: the CLI resolves the pin (and rejects that one).
+case_cache_other_entries() {
+  local pin
+  for pin in 3.38 ../x .x; do
+    new_install
+    echo "flutter_version: '$pin'" > "$project/shorebird.yaml"
+    cache_pin 3.41
+    echo "$cached_revision" > "$sb/bin/cache/x"
+    echo "$cached_revision" > "$sb/bin/cache/flutter_pins/.x"
+    PATH="$sb/bin:$system_path" run "$sb/bin/flutter" --version
+    echo "  $pin:"
+    expect_ran "pinned flutter --version"
+    [[ -e "$sb/shorebird.log" ]] || fail "didn't run shorebird"
+  done
+}
+
 # The CLI asking for the flutter on PATH (--flutter-version=system): the next
-# one, never the pin, the CLI or the default.
+# one, never the pin, the pin cache, the CLI or the default.
 case_guard() {
   new_install
   echo "flutter_version: 3.38" > "$project/shorebird.yaml"
+  cache_pin 3.38
   install_default
   fake_flutter "$other" other 3.50.0
   local skipped="$tmp_root/skipped-$$"
@@ -481,6 +644,14 @@ run_case "runs the installed default directly" case_default_installed
 run_case "installs the default through the CLI" case_default_not_installed
 run_case "skips its own directory through symlinks and duplicates" case_own_dir_skipped
 run_case "skips another Shorebird's shims" case_other_shorebird_skipped
+run_case "runs a pin's cached Flutter without the CLI" case_cache_hit
+run_case "runs a full version's cached Flutter" case_cache_hit_version
+run_case "runs a cached Flutter it can't record the use of" case_cache_hit_read_only
+run_case "asks the CLI when a version's entry is over an hour old" case_cache_stale
+run_case "never expires a commit's entry" case_cache_commit_never_stale
+run_case "asks the CLI when the cached Flutter isn't installed" case_cache_not_installed
+run_case "asks the CLI when the entry isn't a revision" case_cache_corrupt
+run_case "reads only the pin's own entry" case_cache_other_entries
 run_case "with the guard, runs only the next Flutter on PATH" case_guard
 run_case "ignores an exported CDPATH" case_cdpath
 

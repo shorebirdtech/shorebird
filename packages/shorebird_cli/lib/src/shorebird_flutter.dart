@@ -11,6 +11,7 @@ import 'package:shorebird_cli/src/artifact_builder/shorebird_tracer.dart';
 import 'package:shorebird_cli/src/cache_pruning.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/extensions/version.dart';
+import 'package:shorebird_cli/src/flutter_pin_cache.dart';
 import 'package:shorebird_cli/src/flutter_version_constraints.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform.dart';
@@ -981,6 +982,9 @@ class ShorebirdFlutter {
   Future<void> fetchRemoteRefs() async {
     try {
       await git.fetch(directory: await _gitDirectory());
+      // A version pin may resolve to a newer revision now, and the shims
+      // must follow it on their next run, as `shorebird release` does.
+      clearFlutterPinCache();
     } on Exception {
       logger.warn(
         'Failed to fetch latest Flutter versions. '
