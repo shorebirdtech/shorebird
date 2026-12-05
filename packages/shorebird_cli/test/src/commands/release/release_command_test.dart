@@ -89,6 +89,7 @@ void main() {
     late ShorebirdEnv shorebirdEnv;
     late ShorebirdFlutter shorebirdFlutter;
     late ShorebirdValidator shorebirdValidator;
+    late NativePlatform testPlatform;
 
     late ReleaseCommand command;
 
@@ -104,6 +105,7 @@ void main() {
           buildHistoryRef.overrideWith(() => buildHistory),
           codePushClientWrapperRef.overrideWith(() => codePushClientWrapper),
           loggerRef.overrideWith(() => logger),
+          platformRef.overrideWith(() => testPlatform),
           releaseBuildCheckRef.overrideWith(() => releaseBuildCheck),
           shorebirdEnvRef.overrideWith(() => shorebirdEnv),
           shorebirdTracerRef.overrideWith(ShorebirdTracer.new),
@@ -130,7 +132,17 @@ void main() {
       );
     });
 
+    /// The host's operating system, with [environment] (no PATH, so no
+    /// `flutter` on it, by default).
+    NativePlatform hostPlatform({Map<String, String> environment = const {}}) =>
+        TestNativePlatform(
+          operatingSystem: platform.operatingSystem,
+          operatingSystemVersion: 'test',
+          environment: environment,
+        );
+
     setUp(() {
+      testPlatform = hostPlatform();
       argResults = MockArgResults();
       artifactBuilder = MockArtifactBuilder();
       when(
@@ -1554,15 +1566,12 @@ void main() {
         late String path;
 
         Future<void> runOn(String operatingSystem) {
-          final platform = TestNativePlatform(
+          testPlatform = TestNativePlatform(
             operatingSystem: operatingSystem,
             operatingSystemVersion: 'test',
             environment: {},
           );
-          return runScoped(
-            () => runWithOverrides(command.run),
-            values: {platformRef.overrideWith(() => platform)},
-          );
+          return runWithOverrides(command.run);
         }
 
         setUp(() {
@@ -2987,6 +2996,139 @@ void main() {
             'Using Flutter $flutterVersionString (default, no project pin)',
           ),
         ).called(1);
+      });
+
+      group('and a flutter is on PATH', testOn: 'linux || mac-os', () {
+        late String pathFlutterBin;
+
+        /// Puts a Flutter SDK at [version] on PATH, after [before].
+        void flutterOnPath(String? version, {List<String> before = const []}) {
+          final sdk = Directory.systemTemp.createTempSync();
+          addTearDown(() => sdk.deleteSync(recursive: true));
+          Directory(
+            p.join(sdk.path, 'packages', 'flutter_tools'),
+          ).createSync(recursive: true);
+          if (version != null) {
+            File(p.join(sdk.path, 'version')).writeAsStringSync('$version\n');
+          }
+          pathFlutterBin = p.join(sdk.path, 'bin');
+          final flutter = File(p.join(pathFlutterBin, 'flutter'))
+            ..createSync(recursive: true);
+          Process.runSync('chmod', ['+x', flutter.path]);
+          testPlatform = hostPlatform(
+            environment: {
+              'PATH': [...before, pathFlutterBin].join(':'),
+            },
+          );
+        }
+
+        test('warns when it is a different version', () async {
+          flutterOnPath('3.38.5');
+          await runWithOverrides(command.run);
+
+          verify(
+            () => logger.warn(
+              'flutter on your PATH is 3.38.5 ($pathFlutterBin/flutter); '
+              'this release builds with $flutterVersionString (default, no '
+              'project pin). Pin with flutter_version: 3.38 in shorebird.yaml '
+              'to use one Flutter for both.',
+            ),
+          ).called(1);
+        });
+
+        test("skips Shorebird's own bin", () async {
+          final ownBin = p.join(shorebirdRoot.path, 'bin');
+          final ownFlutter = File(p.join(ownBin, 'flutter'))
+            ..createSync(recursive: true);
+          Process.runSync('chmod', ['+x', ownFlutter.path]);
+          flutterOnPath('3.38.5', before: [ownBin]);
+          await runWithOverrides(command.run);
+
+          verify(
+            () => logger.warn(
+              any(that: startsWith('flutter on your PATH is 3.38.5 (')),
+            ),
+          ).called(1);
+        });
+
+        test('says nothing when it is the same version', () async {
+          flutterOnPath(flutterVersionString);
+          await runWithOverrides(command.run);
+
+          verifyNever(() => logger.warn(any(that: contains('PATH'))));
+        });
+
+        test("says nothing when its version can't be read", () async {
+          flutterOnPath(null);
+          await runWithOverrides(command.run);
+
+          verifyNever(() => logger.warn(any(that: contains('PATH'))));
+        });
+
+        test('says nothing when shorebird.yaml pins Flutter', () async {
+          flutterOnPath('3.38.5');
+          File(
+            p.join(projectRoot.path, 'shorebird.yaml'),
+          ).writeAsStringSync('app_id: $appId\nflutter_version: 3.22.0\n');
+          when(
+            () => shorebirdFlutter.resolveFlutterRevision(any()),
+          ).thenAnswer((_) async => flutterRevision);
+          await runWithOverrides(command.run);
+
+          verifyNever(() => logger.warn(any(that: contains('PATH'))));
+        });
+
+        test('says nothing with --flutter-version', () async {
+          flutterOnPath('3.38.5');
+          when(() => argResults['flutter-version']).thenReturn('3.22.0');
+          when(
+            () => shorebirdFlutter.resolveFlutterRevision(any()),
+          ).thenAnswer((_) async => flutterRevision);
+          await runWithOverrides(command.run);
+
+          verifyNever(() => logger.warn(any(that: contains('PATH'))));
+        });
+
+        test(
+          "says nothing when the release's version can't be named",
+          () async {
+            flutterOnPath('3.38.5');
+            // Only the first lookup, which names the Flutter it builds with.
+            var calls = 0;
+            when(
+              () => shorebirdFlutter.getVersionForRevision(
+                flutterRevision: any(named: 'flutterRevision'),
+              ),
+            ).thenAnswer((_) async {
+              if (calls++ == 0) throw Exception('oops');
+              return flutterVersionString;
+            });
+            when(
+              () => shorebirdFlutter.shortRevisionString(any()),
+            ).thenReturn('83305b5');
+            await runWithOverrides(command.run);
+
+            verify(
+              () => logger.info(
+                'Using Flutter 83305b5 (default, no project pin)',
+              ),
+            ).called(1);
+            verifyNever(() => logger.warn(any(that: contains('PATH'))));
+          },
+        );
+      });
+
+      test('says nothing with no other flutter on PATH', () async {
+        final ownBin = p.join(shorebirdRoot.path, 'bin');
+        final ownFlutter = File(p.join(ownBin, 'flutter'))
+          ..createSync(recursive: true);
+        if (!platform.isWindows) {
+          Process.runSync('chmod', ['+x', ownFlutter.path]);
+        }
+        testPlatform = hostPlatform(environment: {'PATH': ownBin});
+        await runWithOverrides(command.run);
+
+        verifyNever(() => logger.warn(any(that: contains('PATH'))));
       });
     });
 

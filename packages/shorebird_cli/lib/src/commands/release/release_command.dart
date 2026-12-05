@@ -22,6 +22,7 @@ import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/patch_verification.dart';
+import 'package:shorebird_cli/src/path_flutter.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/release_build_check.dart';
@@ -1709,6 +1710,29 @@ Flutter, it must equal the version of the app that embeds the module.''',
       _ => pin.sourceDescription,
     };
     logger.info('Using Flutter $label ($source)');
+    if (pin == null && version != null) _warnAboutPathFlutter(version);
+  }
+
+  /// Warns when the `flutter` on PATH, which the project's own `flutter`
+  /// commands run, is a different version than [version], the one this
+  /// unpinned release builds with. Silent when that version can't be read.
+  void _warnAboutPathFlutter(String version) {
+    // The search follows the POSIX shims; Windows has none yet.
+    if (platform.isWindows) return;
+    final pathFlutter = findPathFlutter(
+      path: platform.environment['PATH'] ?? '',
+      shorebirdBin: p.join(shorebirdEnv.shorebirdRoot.path, 'bin'),
+      cwd: Directory.current.path,
+    );
+    if (pathFlutter == null || pathFlutter.version == version) return;
+    final majorMinor = pathFlutter.majorMinor;
+    if (majorMinor == null) return;
+    logger.warn(
+      'flutter on your PATH is ${pathFlutter.version} '
+      '(${pathFlutter.executable}); this release builds with $version '
+      '(default, no project pin). Pin with $flutterVersionKey: $majorMinor '
+      'in shorebird.yaml to use one Flutter for both.',
+    );
   }
 
   /// Asserts that a release with version [version] can be released using
