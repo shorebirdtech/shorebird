@@ -341,15 +341,17 @@ jobs:
             !~/.gradle/wrapper/dists/*/*/*.zip
           key: ${{ steps.gradle-cache.outputs.cache-primary-key }}
 
-  # The patch job's release, patch and boot, run with a released CLI
-  # (cli_version) on another Flutter (flutter_version) in place of the patch
-  # matrix. cli_ref's scripts drive it, as they do the other jobs, so its
-  # checks are today's against today's dev API, while the CLI under test is
-  # the old one. Set up as the patch job's "default" leg.
+  # The patch job's release, patch and boot on another Flutter
+  # (flutter_version), with a released CLI (cli_version) or cli_ref's, when
+  # the patch matrix doesn't run: always with cli_version, and on a cli_ref
+  # dispatch without patch_matrix (an engine from an unreleased branch).
+  # cli_ref's scripts drive it, as they do the other jobs, so with
+  # cli_version its checks are today's against today's dev API while the CLI
+  # under test is the old one. Set up as the patch job's "default" leg.
   cli_version:
-    name: patch (CLI ${{ inputs.cli_version }}, Flutter ${{ inputs.flutter_version || 'pinned' }})
+    name: patch (CLI ${{ inputs.cli_version || 'cli_ref' }}, Flutter ${{ inputs.flutter_version || 'pinned' }})
     needs: check_cli_ref
-    if: ${{ inputs.cli_version }}
+    if: ${{ inputs.cli_version || (inputs.flutter_version && inputs.cli_ref && !inputs.patch_matrix) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -443,7 +445,7 @@ jobs:
           arch: x86_64
           target: default
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -feature -Vulkan
-          script: ./scripts/no_android_sdk_downloads.sh dart scripts/patch_e2e.dart --cli "$CLI_VERSION" ${FLUTTER_VERSION:+"$FLUTTER_VERSION"}
+          script: ./scripts/no_android_sdk_downloads.sh dart scripts/patch_e2e.dart ${CLI_VERSION:+--cli "$CLI_VERSION"} ${FLUTTER_VERSION:+"$FLUTTER_VERSION"}
 
   # Patch signing end to end on Linux, macOS, Windows and Android: release and
   # patch with the real CLI against dev, then run the app and check which code
