@@ -39,10 +39,12 @@
 // launch of A builds a FlutterEngine and never runs it (add-to-app hosts may
 // keep one warm), then the process is killed. That launch loaded the patch,
 // so the updater armed its boot breadcrumb, and building the Shell must clear
-// it: the next launch boots the patch rather than marking it bad. Today the
-// engine starts no update check in that launch, because only a run reports
-// the launch outcome that starts the update thread; an engine that starts one
-// for built, never run engines changes that row.
+// it: the next launch boots the patch rather than marking it bad. With module
+// versions (the current Flutter) the engine also starts no update check in
+// that launch, because only a run reports the launch outcome that starts the
+// update thread; an engine that starts one for built, never run engines
+// changes that row. The older Flutter of the host versions leg starts one when
+// the engine is built, so that leg doesn't check it.
 //
 // Host versions (--host-versions): the module is released as host A's
 // version. A boots the patch; B, a version with no release, keeps running
@@ -211,7 +213,9 @@ Future<void> run(
       'host ${host.name}',
       launcher(host),
       // Between downloading the patch and booting it.
-      beforeBoot: host == hostA ? () => checkBuiltNeverRun(host) : null,
+      beforeBoot: host == hostA
+          ? () => checkBuiltNeverRun(host, checkNoPatchCheck: !hostVersions)
+          : null,
     );
     // With host versions only A's version has the release.
     final gets = !hostVersions || host == hostA;
@@ -252,10 +256,13 @@ Future<void> run(
 
 /// Launches [host]'s [neverRunActivity], which builds a FlutterEngine and
 /// never runs it, and kills the process once the engine is built and a few
-/// seconds have passed. Records that the engine was built and that the
-/// launch sent no patch check. Whether its patch survived shows in the next
-/// launch's label.
-Future<void> checkBuiltNeverRun(Host host) async {
+/// seconds have passed. Records that the engine was built and, with
+/// [checkNoPatchCheck], that the launch sent no patch check. Whether its patch
+/// survived shows in the next launch's label.
+Future<void> checkBuiltNeverRun(
+  Host host, {
+  required bool checkNoPatchCheck,
+}) async {
   final pid = await startAndroidApp(host.id, activity: neverRunActivity);
   var log = 'host ${host.name} exited at launch';
   var built = false;
@@ -286,6 +293,7 @@ Future<void> checkBuiltNeverRun(Host host) async {
   final name = 'host ${host.name} engine built, never run';
   check(name, 'built', built ? 'built' : 'not built');
   if (!built) print('$name: its output:\n$log');
+  if (!checkNoPatchCheck) return;
   check(
     '$name: patch check',
     'none',
