@@ -114,7 +114,7 @@ const _ciWorkflow = '.github/workflows/shorebird_ci.yaml';
 /// second.
 Future<bool?> _verifyCiCoverage() async {
   final pin = RegExp(
-    r'dart pub global activate shorebird_ci (\S+)',
+    r'dart pub global activate shorebird_ci ([\w.+-]+)',
   ).firstMatch(File(_ciWorkflow).readAsStringSync())?.group(1);
   if (pin == null) {
     stderr.writeln(
@@ -125,8 +125,21 @@ Future<bool?> _verifyCiCoverage() async {
     );
     return null;
   }
-  final home = Platform.environment['HOME'] ?? '';
-  final cacheHome = Platform.environment['XDG_CACHE_HOME'] ?? '$home/.cache';
+  // As tool/find_dart.sh: an empty variable counts as unset.
+  String? env(String name) => switch (Platform.environment[name]) {
+    final value? when value.isNotEmpty => value,
+    _ => null,
+  };
+  final home = env('HOME');
+  final cacheHome =
+      env('XDG_CACHE_HOME') ?? (home == null ? null : '$home/.cache');
+  if (cacheHome == null) {
+    stderr.writeln(
+      'error: neither XDG_CACHE_HOME nor HOME is set, so there is nowhere '
+      'to activate shorebird_ci $pin',
+    );
+    return null;
+  }
   final pubCache = '$cacheHome/shorebird-ci/$pin';
   final environment = {'PUB_CACHE': pubCache};
   Directory(pubCache).createSync(recursive: true);
@@ -134,9 +147,19 @@ Future<bool?> _verifyCiCoverage() async {
   // the Dart changed, and two worktrees must not write it at once.
   final lock = File('$pubCache.lock').openSync(mode: FileMode.write);
   try {
-    lock.lockSync(FileLock.blockingExclusive);
+    try {
+      lock.lockSync(FileLock.exclusive);
+    } on FileSystemException {
+      stdout.writeln(
+        'agent-verify: waiting for another worktree using $pubCache',
+      );
+      lock.lockSync(FileLock.blockingExclusive);
+    }
+    // The marker is written only once activation finished; the package
+    // directory is checked too, in case it was deleted since.
     final activated = File('$pubCache/.activated');
-    if (!activated.existsSync()) {
+    if (!activated.existsSync() ||
+        !Directory('$pubCache/global_packages/shorebird_ci').existsSync()) {
       stdout.writeln('agent-verify: activating shorebird_ci $pin');
       final activate = await Process.run('dart', [
         'pub',
@@ -164,7 +187,21 @@ Future<bool?> _verifyCiCoverage() async {
       environment: environment,
       mode: ProcessStartMode.inheritStdio,
     );
-    return await verify.exitCode == 0;
+    // shorebird_ci verify exits 1 when coverage is wrong. Anything else
+    // nonzero is pub or shorebird_ci failing to run (65 no active package,
+    // 69 a package it could not fetch, 64 usage), which is not a verdict.
+    switch (await verify.exitCode) {
+      case 0:
+        return true;
+      case 1:
+        return false;
+      case final code:
+        stderr.writeln(
+          'error: shorebird_ci $pin verify could not run (exit $code); '
+          'deleting $pubCache makes the next run activate it again',
+        );
+        return null;
+    }
   } finally {
     lock.closeSync();
   }

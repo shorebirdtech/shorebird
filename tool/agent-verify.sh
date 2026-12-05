@@ -13,7 +13,8 @@
 # chosen here, since another formats differently.
 #
 # Exit codes: 0 every package passed, 1 a check failed, 2 usage error,
-# 3 the workspace could not be resolved, so nothing was checked.
+# 3 nothing was checked: no Dart of CI's version, the workspace could not
+# be resolved, or the shorebird_ci CI pins could not be activated or run.
 set -euo pipefail
 
 # An inherited GIT_DIR or GIT_WORK_TREE (a hook, `git rebase --exec`) makes
