@@ -276,7 +276,8 @@ typedef Launch =
 /// output: a failed update otherwise shows up only as the wrong label. Pass
 /// [updateMayFail] when a failed update is an outcome the caller checks, such
 /// as a refused signature. Pass [beforeBoot] to run something between the
-/// two launches, once the update is installed. Returns both launches' output
+/// two launches (after the update launch, whether or not its update
+/// succeeded when [updateMayFail]). Returns both launches' output
 /// and the label the app printed when it booted.
 Future<({String updateLog, String bootLog, String label})> updateAndBoot(
   String name,

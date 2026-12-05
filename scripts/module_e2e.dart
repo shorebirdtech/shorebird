@@ -39,12 +39,14 @@
 // launch of A builds a FlutterEngine and never runs it (add-to-app hosts may
 // keep one warm), then the process is killed. That launch loaded the patch,
 // so the updater armed its boot breadcrumb, and building the Shell must clear
-// it: the next launch boots the patch rather than marking it bad. With module
-// versions (the current Flutter) the engine also starts no update check in
-// that launch, because only a run reports the launch outcome that starts the
-// update thread; an engine that starts one for built, never run engines
-// changes that row. The older Flutter of the host versions leg starts one when
-// the engine is built, so that leg doesn't check it.
+// it: the next launch boots the patch rather than marking it bad. The
+// never-run launch's log must show the updater armed the breadcrumb (launch
+// start) and cleared it (launch paused), and reported no launch success, which
+// would clear it too and hide a missing pause. It also starts no update check,
+// because only a run reports the launch outcome that starts the update thread;
+// an engine that starts one for built, never run engines changes that row.
+// The host versions leg skips this: its older Flutter reports success when
+// the engine is built, so it has no pause to check.
 //
 // Host versions (--host-versions): the module is released as host A's
 // version. A boots the patch; B, a version with no release, keeps running
@@ -213,8 +215,8 @@ Future<void> run(
       'host ${host.name}',
       launcher(host),
       // Between downloading the patch and booting it.
-      beforeBoot: host == hostA
-          ? () => checkBuiltNeverRun(host, checkNoPatchCheck: !hostVersions)
+      beforeBoot: host == hostA && !hostVersions
+          ? () => checkBuiltNeverRun(host)
           : null,
     );
     // With host versions only A's version has the release.
@@ -256,13 +258,12 @@ Future<void> run(
 
 /// Launches [host]'s [neverRunActivity], which builds a FlutterEngine and
 /// never runs it, and kills the process once the engine is built and a few
-/// seconds have passed. Records that the engine was built and, with
-/// [checkNoPatchCheck], that the launch sent no patch check. Whether its patch
+/// seconds have passed. Records, from the launch's log, that the engine was
+/// built, that the updater armed and then cleared the boot breadcrumb
+/// (updater.rs `report_launch_start`, `report_launch_paused`), and that it
+/// reported no launch success and sent no patch check. Whether the patch
 /// survived shows in the next launch's label.
-Future<void> checkBuiltNeverRun(
-  Host host, {
-  required bool checkNoPatchCheck,
-}) async {
+Future<void> checkBuiltNeverRun(Host host) async {
   final pid = await startAndroidApp(host.id, activity: neverRunActivity);
   var log = 'host ${host.name} exited at launch';
   var built = false;
@@ -275,30 +276,35 @@ Future<void> checkBuiltNeverRun(
         timeout: bootTimeout,
       );
       if (built) {
-        // Long enough for anything the built engine starts on its own (an
-        // update check) to begin.
+        // The rows below check for lines that must not appear: give anything
+        // the built engine starts on its own (an update check) time to log.
         await Future<void>.delayed(const Duration(seconds: 5));
-        log =
-            (await Process.run('adb', [
-                  'logcat',
-                  '-d',
-                  '--pid=$pid',
-                ])).stdout
-                as String;
+        final dump = await Process.run('adb', ['logcat', '-d', '--pid=$pid']);
+        if (dump.exitCode != 0) {
+          throw Exception('adb logcat -d: ${dump.stderr}');
+        }
+        log = dump.stdout as String;
       }
     } finally {
       await stopAndroidApp(host.id);
     }
   }
   final name = 'host ${host.name} engine built, never run';
+  String seen(String line) => log.contains(line) ? 'logged' : 'not logged';
   check(name, 'built', built ? 'built' : 'not built');
-  if (!built) print('$name: its output:\n$log');
-  if (!checkNoPatchCheck) return;
+  check('$name: launch start', 'logged', seen('Reporting launch start'));
+  check('$name: launch paused', 'logged', seen('Reporting launch paused.'));
+  check(
+    '$name: launch success',
+    'not logged',
+    seen('Reporting successful launch'),
+  );
   check(
     '$name: patch check',
-    'none',
-    log.contains('Sending patch check request') ? 'sent' : 'none',
+    'not logged',
+    seen('Sending patch check request'),
   );
+  if (failed) print('$name: its output:\n$log');
 }
 
 /// Records whether the update check in [log] finished, rather than failing
