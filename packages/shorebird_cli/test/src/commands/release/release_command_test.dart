@@ -1507,11 +1507,17 @@ void main() {
           await expectLater(
             runWithOverrides(command.run),
             throwsA(
-              isA<CommandError>().having(
-                (e) => e.message,
-                'message',
-                startsWith('Could not export the build to ${export.path}'),
-              ),
+              isA<CommandError>()
+                  .having(
+                    (e) => e.message,
+                    'message',
+                    startsWith('Could not export the build to ${export.path}'),
+                  )
+                  .having(
+                    (e) => e.hint,
+                    'hint',
+                    contains('every build artifact must exist'),
+                  ),
             ),
           );
           expect(export.listSync(), isEmpty);
@@ -1891,6 +1897,7 @@ void main() {
           runWithOverrides(command.run),
           exitsWithError(
             message: startsWith('Could not write the release manifest'),
+            hint: contains('writable file location'),
             exitCode: ExitCode.software,
           ),
         );
