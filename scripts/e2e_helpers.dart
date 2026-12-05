@@ -275,12 +275,14 @@ typedef Launch =
 /// or server error, or a patch the updater refused), printing that launch's
 /// output: a failed update otherwise shows up only as the wrong label. Pass
 /// [updateMayFail] when a failed update is an outcome the caller checks, such
-/// as a refused signature. Returns both launches' output and the label the
-/// app printed when it booted.
+/// as a refused signature. Pass [beforeBoot] to run something between the
+/// two launches, once the update is installed. Returns both launches' output
+/// and the label the app printed when it booted.
 Future<({String updateLog, String bootLog, String label})> updateAndBoot(
   String name,
   Launch launch, {
   bool updateMayFail = false,
+  Future<void> Function()? beforeBoot,
 }) async {
   final (updated, updateLog) = await launch(
     until: RegExp('Update thread finished|Update failed'),
@@ -297,6 +299,7 @@ Future<({String updateLog, String bootLog, String label})> updateAndBoot(
     final reason = RegExp('Update failed.*').firstMatch(updateLog)!.group(0);
     throw Exception('$name: $reason. Its output:\n$updateLog');
   }
+  await beforeBoot?.call();
   final (booted, bootLog) = await launch(
     until: RegExp('e2e-label: '),
     timeout: bootTimeout,
