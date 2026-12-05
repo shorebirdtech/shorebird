@@ -575,6 +575,10 @@ Flutter, it must equal the version of the app that embeds the module.''',
     } on Exception catch (error) {
       throw CommandError(
         message: 'Could not write the release manifest: $error',
+        hint:
+            'Check that the manifest path is a writable file location, not a '
+            'directory, and that the filesystem has enough free space; then '
+            'retry.',
         exitCode: ExitCode.software,
       );
     }
@@ -596,6 +600,9 @@ Flutter, it must equal the version of the app that embeds the module.''',
       }
       throw CommandError(
         message: 'Could not export the build to $dir: $error',
+        hint:
+            'Check the path in the error: every build artifact must exist and '
+            'the export directory must be writable. Then retry the export.',
         exitCode: ExitCode.ioError,
       );
     }
