@@ -596,13 +596,35 @@ class ShorebirdFlutter {
     return removed;
   }
 
+  /// The variable that has the `flutter` and `dart` shims in Shorebird's
+  /// `bin` (bin/internal/flutter_shim.sh) skip their pin and run the next
+  /// `flutter` or `dart` on PATH, skipping their own directory and each
+  /// directory it lists (colon-separated).
+  static const flutterShimGuardVariable = 'SHOREBIRD_FLUTTER_SHIM_GUARD';
+
+  /// [flutterShimGuardVariable] for a process this CLI starts: what it was
+  /// already, and this CLI's `bin`.
+  String _flutterShimGuard() {
+    final bin = p.join(shorebirdEnv.shorebirdRoot.path, 'bin');
+    final inherited = platform.environment[flutterShimGuardVariable];
+    return inherited == null || inherited.isEmpty ? bin : '$inherited:$bin';
+  }
+
   /// Returns the current system Flutter version.
   /// Throws a [ProcessException] if the version check fails.
   /// Returns `null` if the version check succeeds but the version cannot be
   /// parsed.
   Future<String?> getSystemVersion() async {
     const args = ['--version'];
-    final result = await process.run(executable, args, useVendedFlutter: false);
+    final result = await process.run(
+      executable,
+      args,
+      useVendedFlutter: false,
+      // The `flutter` on PATH may be the shim beside this CLI, which would
+      // otherwise run the project's pinned Flutter: the guard has it run the
+      // next one on PATH instead.
+      environment: {flutterShimGuardVariable: _flutterShimGuard()},
+    );
 
     if (result.exitCode != 0) {
       throw ProcessException(
@@ -854,16 +876,30 @@ class ShorebirdFlutter {
   /// `shorebird flutter precache` leaves the refs it resolved in one of them,
   /// so a version it installed resolves here.
   Future<String?> resolveInstalledFlutterRevision(String versionOrHash) async {
-    final String directory;
+    final directory = _gitDirectoryOnDisk();
+    if (directory == null) return null;
+    return _resolveFlutterRevision(versionOrHash, () async => directory);
+  }
+
+  /// Like [getVersions], but reads only a git directory already on disk, as
+  /// [resolveInstalledFlutterRevision] does. Returns null when there is none.
+  Future<List<String>?> getInstalledVersions() async {
+    final directory = _gitDirectoryOnDisk();
+    if (directory == null) return null;
+    return _getVersions(directory);
+  }
+
+  /// The pinned checkout, else the refs repository, whichever is on disk
+  /// first; null when neither is.
+  String? _gitDirectoryOnDisk() {
     final pinned = shorebirdEnv.flutterRevision;
     if (isInstalled(revision: pinned)) {
-      directory = _workingDirectory(revision: pinned);
-    } else if (shorebirdEnv.flutterRefsDirectory.existsSync()) {
-      directory = shorebirdEnv.flutterRefsDirectory.path;
-    } else {
-      return null;
+      return _workingDirectory(revision: pinned);
     }
-    return _resolveFlutterRevision(versionOrHash, () async => directory);
+    if (shorebirdEnv.flutterRefsDirectory.existsSync()) {
+      return shorebirdEnv.flutterRefsDirectory.path;
+    }
+    return null;
   }
 
   Future<String?> _resolveFlutterRevision(
@@ -981,11 +1017,14 @@ class ShorebirdFlutter {
   /// upstream pre-releases, stay usable by name with `--flutter-version` but
   /// aren't offered here. Versions are sorted by version number, not by name,
   /// so `3.47.10` comes after `3.47.9`.
-  Future<List<String>> getVersions({String? revision}) async {
+  Future<List<String>> getVersions({String? revision}) async =>
+      _getVersions(await _gitDirectory(revision: revision));
+
+  Future<List<String>> _getVersions(String directory) async {
     final result = await git.forEachRef(
       format: '%(refname:short)',
       pattern: 'refs/remotes/origin/flutter_release/*',
-      directory: await _gitDirectory(revision: revision),
+      directory: directory,
     );
     final versions = <Version>[];
     for (final line in LineSplitter.split(result)) {

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/cache_pruning.dart';
+import 'package:shorebird_cli/src/flutter_pin.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
@@ -18,11 +19,15 @@ import 'package:shorebird_cli/src/shorebird_flutter.dart';
 /// to change. Only the path goes to stdout, so `$(shorebird flutter path)`
 /// captures nothing else.
 ///
-/// It installs nothing, not even the pinned Flutter other commands install
-/// first (see [ShorebirdCommand.usesPinnedFlutter]): a Flutter that is not
-/// installed, pinned or `--flutter-version`, is an error naming the
-/// `shorebird flutter precache` command that installs it, so a script never
-/// waits on a download it didn't ask for.
+/// The Flutter is `--flutter-version`, else the project's pin
+/// (`flutter_version` in the nearest checked-in shorebird.yaml, as
+/// `shorebird release` reads it), else the CLI's own.
+///
+/// It installs nothing unless asked: a Flutter that is not installed is an
+/// error naming the `shorebird flutter precache` command that installs it, so
+/// a script never waits on a download it didn't ask for. The hidden
+/// `--install` flag, which the `flutter` and `dart` shims in `bin/` pass,
+/// resolves and installs it first, as `shorebird release` does.
 /// It does record the install as used, as a build would: the caller is about
 /// to build with it, and an install that goes unused for long enough is
 /// pruned after the next command, this one included.
@@ -30,13 +35,23 @@ import 'package:shorebird_cli/src/shorebird_flutter.dart';
 class FlutterPathCommand extends ShorebirdCommand {
   /// {@macro flutter_path_command}
   FlutterPathCommand() {
-    argParser.addOption(
-      'flutter-version',
-      help: '''
-The Flutter version (e.g: 3.16.3) or commit hash whose directory to print.
-Defaults to the version this Shorebird uses when building with
+    argParser
+      ..addOption(
+        'flutter-version',
+        help: '''
+The Flutter version (e.g: 3.16.3), major.minor prefix (e.g. 3.38) or commit
+hash whose directory to print. Defaults to flutter_version in the nearest
+shorebird.yaml, then the version this Shorebird uses when building with
 --flutter-version=latest.''',
-    );
+      )
+      // For the flutter and dart shims in bin/, which run whatever Flutter
+      // this prints.
+      ..addFlag(
+        'install',
+        hide: true,
+        negatable: false,
+        help: 'Resolve and install the Flutter before printing its directory.',
+      );
   }
 
   @override
@@ -50,7 +65,8 @@ Defaults to the version this Shorebird uses when building with
   @override
   bool get reservesStdout => true;
 
-  // It reports a missing Flutter instead of installing it.
+  // It reports a missing Flutter instead of installing it, or with
+  // --install installs the one it prints.
   @override
   bool get usesPinnedFlutter => false;
 
@@ -79,55 +95,90 @@ Defaults to the version this Shorebird uses when building with
       );
     }
 
-    final versionOrHash = results['flutter-version'] as String?;
-    final isPinned = versionOrHash == null || versionOrHash == 'latest';
+    final flag = results['flutter-version'] as String?;
     // These ask a project's Flutter for its version, and the system or fvm
     // Flutter is not Shorebird's to report.
-    if (versionOrHash == 'system' || versionOrHash == 'fvm') {
+    if (flag == 'system' || flag == 'fvm') {
       return reportError(
         message:
-            '--flutter-version=$versionOrHash is not supported by '
+            '--flutter-version=$flag is not supported by '
             'shorebird flutter path.',
         hint: 'Pass the Flutter version itself, e.g. --flutter-version=3.38.5',
       );
     }
 
-    final precacheCommand = isPinned
-        ? 'shorebird flutter precache'
-        : 'shorebird flutter precache --flutter-version $versionOrHash';
-    final label = isPinned ? "Shorebird's Flutter" : 'Flutter $versionOrHash';
-    int notInstalled({bool isResolved = true}) => reportError(
-      message: '$label is not installed.',
-      hint: isResolved
-          ? 'Run: $precacheCommand'
-          : 'Run: $precacheCommand\n'
-                'shorebird flutter versions list shows the versions '
-                'Shorebird has.',
-      code: JsonErrorCode.preconditionFailed,
-      exitCode: ExitCode.unavailable.code,
-    );
+    // From the working directory, as the shims look for it.
+    final pin = findFlutterPin(cwd: Directory.current, flag: flag);
+    if (pin != null && pin.source != FlutterPinSource.flag) {
+      if (pin.formatError case final error?) {
+        return reportError(
+          message: '$error (${pin.sourceDescription})',
+          hint: 'Run: shorebird flutter versions list',
+          code: JsonErrorCode.preconditionFailed,
+          exitCode: ExitCode.config.code,
+        );
+      }
+    }
+    final install = results['install'] as bool;
+
+    final fromYaml = pin != null && pin.source != FlutterPinSource.flag
+        ? ' (${pin.sourceDescription})'
+        : '';
 
     final String revision;
-    if (isPinned) {
+    // What `shorebird flutter precache --flutter-version` takes, or null for
+    // the CLI's own Flutter.
+    String? version;
+    var label = "Shorebird's Flutter";
+    if (pin == null || pin.value == 'latest') {
       revision = shorebirdEnv.flutterRevision;
     } else {
-      // Resolved from the refs already on disk, without cloning or fetching:
-      // precache left them there when it installed this version, so a
-      // version missing from them is not installed.
-      String? resolved;
+      label = 'Flutter ${pin.value}$fromYaml';
+      ({String version, String revision})? resolved;
       try {
-        resolved = await shorebirdFlutter.resolveInstalledFlutterRevision(
-          versionOrHash,
-        );
+        resolved = await _resolve(pin, install: install);
       } on Exception catch (error) {
-        logger.detail('Unable to resolve Flutter $versionOrHash: $error');
+        logger.detail('Unable to resolve Flutter ${pin.value}: $error');
       }
-      if (resolved == null) return notInstalled(isResolved: false);
-      revision = resolved;
+      if (resolved == null) {
+        if (install) {
+          return reportError(
+            message: '$label is not available to Shorebird.',
+            hint: 'Run: shorebird flutter versions list',
+            code: JsonErrorCode.preconditionFailed,
+            exitCode: ExitCode.software.code,
+          );
+        }
+        return reportError(
+          message: '$label is not installed.',
+          // precache takes a full version, not a prefix.
+          hint: pin.isPrefix
+              ? 'Run: shorebird flutter versions list'
+              : 'Run: ${_precacheCommand(pin.value)}\n'
+                    'shorebird flutter versions list shows the versions '
+                    'Shorebird has.',
+          code: JsonErrorCode.preconditionFailed,
+          exitCode: ExitCode.unavailable.code,
+        );
+      }
+      version = resolved.version;
+      revision = resolved.revision;
     }
 
-    if (!shorebirdFlutter.isInstalled(revision: revision)) {
-      return notInstalled();
+    if (install) {
+      try {
+        await shorebirdFlutter.installRevision(revision: revision);
+      } on Exception {
+        // installRevision has already said what failed.
+        return ExitCode.software.code;
+      }
+    } else if (!shorebirdFlutter.isInstalled(revision: revision)) {
+      return reportError(
+        message: '$label is not installed.',
+        hint: 'Run: ${_precacheCommand(version)}',
+        code: JsonErrorCode.preconditionFailed,
+        exitCode: ExitCode.unavailable.code,
+      );
     }
 
     final directory = shorebirdFlutter.installDirectory(revision: revision);
@@ -139,5 +190,49 @@ Defaults to the version this Shorebird uses when building with
       output.writeln(path);
     }
     return ExitCode.success.code;
+  }
+
+  static String _precacheCommand(String? version) => version == null
+      ? 'shorebird flutter precache'
+      : 'shorebird flutter precache --flutter-version $version';
+
+  /// [pin]'s version (the newest one a `major.minor` prefix covers) and
+  /// revision, from the Flutter refs already on disk. With [install], the
+  /// refs are fetched when those don't have it.
+  ///
+  /// A prefix resolves to the newest version on disk, without fetching on
+  /// every run: `shorebird release` fetches, so the next run after it
+  /// follows the version it built with.
+  Future<({String version, String revision})?> _resolve(
+    FlutterPin pin, {
+    required bool install,
+  }) async {
+    final onDisk = await _resolveWith(pin, fetched: false);
+    if (onDisk != null || !install) return onDisk;
+    await shorebirdFlutter.fetchRemoteRefs();
+    return _resolveWith(pin, fetched: true);
+  }
+
+  Future<({String version, String revision})?> _resolveWith(
+    FlutterPin pin, {
+    required bool fetched,
+  }) async {
+    var version = pin.value;
+    if (pin.isPrefix) {
+      final versions = fetched
+          ? await shorebirdFlutter.getVersions()
+          : await shorebirdFlutter.getInstalledVersions();
+      // Both list oldest first.
+      final matching = (versions ?? const <String>[]).where(
+        (v) => v.startsWith('$version.'),
+      );
+      if (matching.isEmpty) return null;
+      version = matching.last;
+    }
+    final revision = fetched
+        ? await shorebirdFlutter.resolveFlutterRevision(version)
+        : await shorebirdFlutter.resolveInstalledFlutterRevision(version);
+    if (revision == null) return null;
+    return (version: version, revision: revision);
   }
 }

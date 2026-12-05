@@ -245,6 +245,38 @@ All Settings:
     });
 
     group('getSystemVersion', () {
+      late String guard;
+
+      setUp(() {
+        when(() => shorebirdEnv.shorebirdRoot).thenReturn(shorebirdRoot);
+        guard = p.join(shorebirdRoot.path, 'bin');
+        platform = platform.copyWith(environment: {});
+        when(
+          () => process.run(
+            'flutter',
+            ['--version'],
+            useVendedFlutter: false,
+            environment: any(named: 'environment'),
+          ),
+        ).thenAnswer((_) async => versionProcessResult);
+      });
+
+      void verifyRan(String guard) => verify(
+        () => process.run(
+          'flutter',
+          ['--version'],
+          useVendedFlutter: false,
+          environment: {'SHOREBIRD_FLUTTER_SHIM_GUARD': guard},
+        ),
+      ).called(1);
+
+      test('adds the shims it inherited a guard from', () async {
+        platform = platform.copyWith(
+          environment: {'SHOREBIRD_FLUTTER_SHIM_GUARD': '/other/bin'},
+        );
+        await runWithOverrides(shorebirdFlutter.getSystemVersion);
+        verifyRan('/other/bin:$guard');
+      });
       test(
         'throws ProcessException when process exits with non-zero code',
         () async {
@@ -257,10 +289,7 @@ All Settings:
             runWithOverrides(shorebirdFlutter.getSystemVersion),
             throwsA(isA<ProcessException>()),
           );
-          verify(
-            () =>
-                process.run('flutter', ['--version'], useVendedFlutter: false),
-          ).called(1);
+          verifyRan(guard);
         },
       );
 
@@ -270,9 +299,7 @@ All Settings:
           runWithOverrides(shorebirdFlutter.getSystemVersion),
           completion(isNull),
         );
-        verify(
-          () => process.run('flutter', ['--version'], useVendedFlutter: false),
-        ).called(1);
+        verifyRan(guard);
       });
 
       test('returns version when able to parse the string', () async {
@@ -285,9 +312,7 @@ Tools • Dart 3.0.6 • DevTools 2.23.1''');
           runWithOverrides(shorebirdFlutter.getSystemVersion),
           completion(equals('3.10.6')),
         );
-        verify(
-          () => process.run('flutter', ['--version'], useVendedFlutter: false),
-        ).called(1);
+        verifyRan(guard);
       });
     });
 
@@ -1047,6 +1072,50 @@ Tools • Dart 3.0.6 • DevTools 2.23.1''';
           );
           verifyNoDownload();
         });
+      });
+    });
+
+    group('getInstalledVersions', () {
+      Future<List<String>?> versions() =>
+          runWithOverrides(shorebirdFlutter.getInstalledVersions);
+
+      setUp(() {
+        when(
+          () => git.forEachRef(
+            directory: any(named: 'directory'),
+            format: any(named: 'format'),
+            pattern: any(named: 'pattern'),
+          ),
+        ).thenAnswer(
+          (_) async => '''
+origin/flutter_release/3.10.6
+origin/flutter_release/3.10.10''',
+        );
+      });
+
+      test('lists the versions the refs repository knows, without '
+          'fetching', () async {
+        expect(await versions(), equals(['3.10.6', '3.10.10']));
+        verify(
+          () => git.forEachRef(
+            directory: refsDirectory.path,
+            format: any(named: 'format'),
+            pattern: any(named: 'pattern'),
+          ),
+        ).called(1);
+        verifyNever(() => git.fetch(directory: any(named: 'directory')));
+      });
+
+      test('returns null without cloning when nothing is on disk', () async {
+        refsDirectory.deleteSync();
+        expect(await versions(), isNull);
+        verifyNever(
+          () => git.clone(
+            url: any(named: 'url'),
+            outputDirectory: any(named: 'outputDirectory'),
+            args: any(named: 'args'),
+          ),
+        );
       });
     });
 
