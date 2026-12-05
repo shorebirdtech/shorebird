@@ -34,19 +34,18 @@ It runs a Dart of the version CI runs (current stable, which `setup-dart` instal
 - `ArgResults.name` is the name as typed, an alias if one was used. The runner prints the alias notice for every command; commands don't print their own.
 - Test the `bin/` bootstrap (prebuilt CLI install and its fallbacks in `shared.sh` and `shorebird.ps1`) at the script level (`tool/prebuilt_cli_test.sh`, `tool/prebuilt_cli.Tests.ps1`), not with an e2e leg.
 
-## E2E scripts (`scripts/`, `.github/workflows/e2e.yaml`)
+## E2E
 
-- Write e2e tests as Dart scripts, not shell. A script that listens to `ProcessSignal` must cancel its subscriptions or the process never exits. On Windows, Dart can't watch SIGTERM, and `Process.start` needs `runInShell` to find `shorebird.bat` or `flutter.bat`.
+- Write new e2e tests as Dart scripts in `scripts/`, not shell. A script that listens to `ProcessSignal` must cancel its subscriptions or the process never exits. On Windows, Dart can't watch SIGTERM, and `Process.start` needs `runInShell` to find `shorebird.bat` or `flutter.bat`.
 - Add an Android or iOS leg only for code that behaves differently on that platform. Shared updater logic (a patch over a patch, rollback, the patch size check) runs on Linux only.
 - To run one `e2e.yaml` job from a branch, push a throwaway branch with `e2e.yaml` trimmed to `check_cli_ref` plus that job, then dispatch it with `cli_ref` set to that branch.
-- `main.yaml`'s Android Build E2E job signs in to the dev API through a trust rule for `.github/workflows/main.yaml` on `refs/pull/*`. Renaming `main.yaml` needs a new rule.
+- Renaming `main.yaml` needs a new dev trust rule for its Android Build E2E job (see the comment above that job).
 - macOS updater logs go only to `os_log`; `OS_ACTIVITY_DT_MODE=1` mirrors them to stderr. A sandboxed macOS app keeps its updater state under `~/Library/Containers/<bundle id>`.
-- Don't use the API 29 x86_64 `default` Android emulator image: it corrupts the jemalloc heap of any Flutter release app (stock Flutter included) in 3-6% of launches. API 30 `default` and API 34 `google_apis` don't.
 
 Known flakes; rerun the job:
 
 - `dart test --coverage` fails with `getSourceReport: (112) Service has disappeared` (about 1 in 200 runs): DDS lost its connection to the VM.
-- An e2e `shorebird release ios` on a macOS arm64 runner crashes in `flutter precache` with `BUS_ADRALN` (the fork's host Dart).
+- An e2e `shorebird release ios` on a macOS arm64 runner crashes in `flutter precache` with `BUS_ADRALN` (the host Dart in Shorebird's Flutter fork).
 
 ## Landing a PR
 
