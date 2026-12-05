@@ -983,13 +983,17 @@ class ShorebirdFlutter {
 
   /// Fetches the latest remote refs for the Flutter clone so that
   /// release branch pointers (e.g. `flutter_release/3.38.5`) are up to date.
-  Future<void> fetchRemoteRefs() async {
+  ///
+  /// A failed fetch logs a warning and leaves the refs on disk in use, unless
+  /// [allowStale] is false, in which case it throws.
+  Future<void> fetchRemoteRefs({bool allowStale = true}) async {
     try {
       await git.fetch(directory: await _gitDirectory());
       // A version pin may resolve to a newer revision now, and the shims
       // must follow it on their next run, as `shorebird release` does.
       clearFlutterPinCache();
     } on Exception {
+      if (!allowStale) rethrow;
       logger.warn(
         'Failed to fetch latest Flutter versions. '
         'Resolving with potentially stale data.',

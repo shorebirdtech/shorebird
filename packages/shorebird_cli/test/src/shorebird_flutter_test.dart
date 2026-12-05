@@ -871,6 +871,21 @@ Tools • Dart 3.0.6 • DevTools 2.23.1''';
             () => logger.warn(any(that: contains('stale'))),
           ).called(1);
         });
+
+        group('when stale refs are not allowed', () {
+          test('throws, keeping the pin cache', () async {
+            final entry = File(p.join(pinsDirectory.path, '3.38'))
+              ..createSync(recursive: true);
+            await expectLater(
+              runWithOverrides(
+                () => shorebirdFlutter.fetchRemoteRefs(allowStale: false),
+              ),
+              throwsA(isA<Exception>()),
+            );
+            expect(entry.existsSync(), isTrue);
+            verifyNever(() => logger.warn(any()));
+          });
+        });
       });
     });
 

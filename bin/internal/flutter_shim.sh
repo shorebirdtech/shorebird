@@ -185,10 +185,11 @@ shim_sdk_root() {
   printf '%s\n' "$shim_sdk_dir"
 }
 
-# Whether the shim's messages get color: stderr is a terminal and NO_COLOR
-# (https://no-color.org) is unset or empty.
+# Whether the shim's messages get color: stderr is a terminal that isn't
+# TERM=dumb (Emacs' shell), and NO_COLOR (https://no-color.org) is unset or
+# empty.
 shim_color() {
-  [ -t 2 ] && [ -z "${NO_COLOR:-}" ]
+  [ -t 2 ] && [ "${TERM:-}" != dumb ] && [ -z "${NO_COLOR:-}" ]
 }
 
 # Prints $1 to stderr after a "shorebird:" prefix, in yellow (the prefix
@@ -238,7 +239,9 @@ shim_is_version() {
 
 # Runs $1, the other $2 on PATH, with the rest of the arguments. Says which
 # Flutter it is unless $3 is "quiet" or a program reads the output: for
-# `flutter --version` every run, else in shim_warn's warning.
+# `flutter --version` every run on a terminal, else in shim_warn's warning.
+# Off a terminal, as with the warning, nothing: a script reading
+# `flutter --version 2>&1` gets Flutter's first line.
 shim_exec_other() {
   shim_other=$1
   shim_name=$2
@@ -254,7 +257,7 @@ shim_exec_other() {
   if [ "$shim_quiet" = quiet ] || shim_is_machine "$@"; then
     exec "$shim_other" "$@"
   fi
-  if [ "$shim_name" = flutter ] && shim_is_version "$@"; then
+  if [ "$shim_name" = flutter ] && [ -t 2 ] && shim_is_version "$@"; then
     shim_version=
     [ -n "$shim_root" ] && shim_version=$(shim_sdk_version "$shim_root")
     shim_say "flutter here is $shim_other${shim_version:+ ($shim_version)}, passed through because no flutter_version pin was found."
@@ -369,13 +372,29 @@ shim_exec_resolved() {
 }
 
 # Sets shim_command to the subcommand of a flutter run with these
-# arguments, without a subshell: the first one that isn't a flag, as flutter
-# takes global flags (-v) before it.
+# arguments, and shim_command_index to its position (from 1), without a
+# subshell: the first argument that isn't a flag nor a global option's value,
+# as flutter takes global options (-v, -d <device>) before it. The options
+# that take a separate value are flutter_tools' global ones
+# (FlutterGlobalOptions in flutter_command_runner.dart); `--option=value`
+# is one argument.
 shim_subcommand() {
   shim_command=
+  shim_command_index=0
+  shim_value_next=
   for shim_arg in "$@"; do
+    shim_command_index=$((shim_command_index + 1))
+    if [ -n "$shim_value_next" ]; then
+      shim_value_next=
+      continue
+    fi
     case $shim_arg in
       --) return 0 ;;
+      -d | --device-id | --wrap-column | --packages | --local-engine | \
+        --local-engine-src-path | --local-engine-host | --local-web-sdk | \
+        --debug-logs-dir)
+        shim_value_next=1
+        ;;
       -*) ;;
       *)
         shim_command=$shim_arg
@@ -385,12 +404,51 @@ shim_subcommand() {
   done
 }
 
-# Handles `flutter upgrade` and `flutter channel` (the subcommand $1) when
-# they would reach a Shorebird Flutter, and returns for any other. $2 is the
-# status of shim_find_pin: 0 or 2 for a pin, 1 for Shorebird's default
-# Flutter.
+# Sets shim_upgrade_mode from the arguments of `flutter upgrade` (after the
+# subcommand): "help" for -h or --help, else "verify" for --verify-only, else
+# "upgrade". Flutter's --force (-f), and -v, mean nothing here and are
+# ignored. Anything else fails with a usage error (64), so no argument this
+# doesn't know runs an upgrade.
+shim_upgrade_args() {
+  shim_upgrade_mode=upgrade
+  shim_upgrade_help=
+  for shim_arg in "$@"; do
+    case $shim_arg in
+      -h | --help) shim_upgrade_help=1 ;;
+      --verify-only) shim_upgrade_mode=verify ;;
+      -f | --force | -v | --verbose | --) ;;
+      *)
+        shim_say "flutter upgrade doesn't take $shim_arg with Shorebird; nothing was upgraded. See flutter upgrade --help."
+        exit 64
+        ;;
+    esac
+  done
+  [ -z "$shim_upgrade_help" ] || shim_upgrade_mode=help
+}
+
+# Prints, for `flutter upgrade --help`, what flutter upgrade does here: with
+# $1 = 1 (no pin), runs shorebird upgrade; else reports the pin.
+shim_upgrade_help() {
+  echo "Usage: flutter upgrade [--verify-only]"
+  echo
+  if [ "$1" = 1 ]; then
+    echo "With Shorebird, flutter upgrade runs shorebird upgrade, which upgrades Shorebird and its default Flutter. In a project that pins flutter_version in shorebird.yaml, it reports the pinned version and the newest Flutter Shorebird serves instead, and upgrades nothing."
+  else
+    echo "This project pins Flutter${shim_pin_value:+ $shim_pin_value} (flutter_version in $shim_yaml). flutter upgrade reports the version the pin resolves to and the newest Flutter Shorebird serves, and upgrades nothing; it exits 1 when a newer Flutter exists. To move the pin, edit flutter_version in $shim_yaml. https://docs.shorebird.dev/flutter-version"
+  fi
+  echo
+  printf '%-21s%s\n' "    --verify-only" "Upgrade nothing; only report (exits 0)." \
+    "-f, --force" "Accepted and ignored." \
+    "-h, --help" "Print this usage information."
+}
+
+# Handles `flutter upgrade` and `flutter channel` (shim_command, which
+# shim_main sets with shim_command_index) when they would reach a Shorebird
+# Flutter, and returns for any other. $1 is the status of shim_find_pin: 0 or
+# 2 for a pin, 1 for Shorebird's default Flutter. The rest are the flutter
+# arguments.
 shim_intercept() {
-  case $1 in
+  case $shim_command in
     channel)
       shim_say "Shorebird's Flutter has no channels; pin a version with flutter_version in shorebird.yaml. https://docs.shorebird.dev/flutter-version"
       exit 1
@@ -398,11 +456,24 @@ shim_intercept() {
     upgrade) ;;
     *) return 0 ;;
   esac
-  if [ "$2" = 1 ]; then
+  shim_status=$1
+  shift
+  shift "$shim_command_index"
+  shim_upgrade_args "$@"
+  if [ "$shim_upgrade_mode" = help ]; then
+    shim_upgrade_help "$shim_status"
+    exit 0
+  fi
+  if [ "$shim_status" = 1 ]; then
+    if [ "$shim_upgrade_mode" = verify ]; then
+      shim_say "nothing was upgraded. With Shorebird, flutter upgrade runs shorebird upgrade, which upgrades Shorebird and its default Flutter; run shorebird upgrade to check for a newer version and install it."
+      exit 0
+    fi
     shim_say "flutter upgrade runs shorebird upgrade, which also moves Shorebird's default Flutter."
     SHOREBIRD_FLUTTER_SHIM_GUARD=$shim_bin_dir exec "$shim_bin_dir/shorebird" upgrade
   fi
-  # The CLI reports a pin it can't read, and a failed fetch.
+  # The CLI reports a pin it can't read, and a failed fetch of the version
+  # list (rather than answer from the refs on disk); its exit code is ours.
   shim_versions=$(SHOREBIRD_FLUTTER_SHIM_GUARD=$shim_bin_dir \
     "$shim_bin_dir/shorebird" flutter path --upgrade-check) || exit $?
   shim_current=$(printf '%s\n' "$shim_versions" | sed -n 1p)
@@ -410,6 +481,10 @@ shim_intercept() {
   shim_say "this project pins Flutter $shim_pin_value (flutter_version in $shim_yaml), which resolves to $shim_current. The newest Flutter Shorebird serves is $shim_newest."
   if [ "$shim_current" = "$shim_newest" ]; then
     shim_say "Flutter is up to date. To pin another version, edit flutter_version in $shim_yaml."
+    exit 0
+  fi
+  if [ "$shim_upgrade_mode" = verify ]; then
+    shim_say "To upgrade, edit flutter_version in $shim_yaml."
     exit 0
   fi
   shim_say "nothing was upgraded. To upgrade, edit flutter_version in $shim_yaml."
@@ -432,9 +507,10 @@ shim_main() {
   shim_find_pin > /dev/null
   shim_pin_status=$?
   shim_command=
+  shim_command_index=0
   [ "$shim_name" = flutter ] && shim_subcommand "$@"
   case $shim_pin_status in
-    0 | 2) shim_intercept "$shim_command" "$shim_pin_status" ;;
+    0 | 2) shim_intercept "$shim_pin_status" "$@" ;;
   esac
   case $shim_pin_status in
     0)
@@ -448,7 +524,7 @@ shim_main() {
     shim_exec_other "$shim_other" "$shim_name" warn "$@"
   fi
 
-  shim_intercept "$shim_command" 1
+  shim_intercept 1 "$@"
   shim_revision=$(cat "$shim_bin_dir/internal/flutter.version")
   shim_default=$shim_bin_dir/cache/flutter/$shim_revision
   if [ -f "$shim_default/bin/flutter" ]; then

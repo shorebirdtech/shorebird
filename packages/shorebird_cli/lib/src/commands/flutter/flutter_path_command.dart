@@ -253,10 +253,11 @@ shorebird.yaml, then the version this Shorebird uses when building with
         hint: 'Set flutter_version in shorebird.yaml.',
       );
     }
-    await shorebirdFlutter.fetchRemoteRefs();
     final ({String version, String revision})? resolved;
     final List<String> versions;
     try {
+      // Offline, the refs on disk can't say whether a newer Flutter exists.
+      await shorebirdFlutter.fetchRemoteRefs(allowStale: false);
       resolved = await _resolveWith(pin, fetched: true);
       versions = await shorebirdFlutter.getVersions();
     } on Exception catch (error) {

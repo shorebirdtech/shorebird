@@ -575,7 +575,9 @@ flutter_version: $value
     group('with --upgrade-check', () {
       setUp(() {
         when(() => argResults['upgrade-check']).thenReturn(true);
-        when(() => shorebirdFlutter.fetchRemoteRefs()).thenAnswer((_) async {});
+        when(
+          () => shorebirdFlutter.fetchRemoteRefs(allowStale: false),
+        ).thenAnswer((_) async {});
         when(
           () => shorebirdFlutter.getVersions(),
         ).thenAnswer((_) async => ['3.38.4', '3.38.5', '3.41.2']);
@@ -594,7 +596,9 @@ flutter_version: $value
           final result = await runCommand();
           expect(result.exitCode, equals(ExitCode.success.code));
           expect(result.stdout, equals(['3.38.5', '3.41.2']));
-          verify(() => shorebirdFlutter.fetchRemoteRefs()).called(1);
+          verify(
+            () => shorebirdFlutter.fetchRemoteRefs(allowStale: false),
+          ).called(1);
           verify(
             () => shorebirdFlutter.resolveFlutterRevision('3.38.5'),
           ).called(1);
@@ -632,6 +636,22 @@ flutter_version: $value
           });
         });
 
+        // Not from the refs on disk, which can't tell whether a newer
+        // Flutter exists.
+        test('fails when the fetch fails', () async {
+          when(
+            () => shorebirdFlutter.fetchRemoteRefs(allowStale: false),
+          ).thenThrow(Exception('no network'));
+          final (:exitCode, :error) = await runJsonError();
+          expect(exitCode, equals(ExitCode.software.code));
+          expect(error['code'], equals('fetch_failed'));
+          expect(
+            error['message'],
+            equals('Failed to fetch Flutter versions: Exception: no network'),
+          );
+          verifyNever(() => shorebirdFlutter.getVersions());
+        });
+
         test('fails when the versions cannot be listed', () async {
           when(
             () => shorebirdFlutter.getVersions(),
@@ -660,7 +680,11 @@ flutter_version: $value
           'message': 'No Flutter pin to check.',
           'hint': 'Set flutter_version in shorebird.yaml.',
         });
-        verifyNever(() => shorebirdFlutter.fetchRemoteRefs());
+        verifyNever(
+          () => shorebirdFlutter.fetchRemoteRefs(
+            allowStale: any(named: 'allowStale'),
+          ),
+        );
       });
     });
 
