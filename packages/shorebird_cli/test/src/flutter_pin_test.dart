@@ -4,7 +4,11 @@ import 'package:path/path.dart' as p;
 import 'package:shorebird_cli/src/flutter_pin.dart';
 import 'package:test/test.dart';
 
+import 'helpers.dart';
+
 void main() {
+  useTempWorkingDirectory();
+
   group('readFlutterVersionFromShorebirdYaml', () {
     test('reads the text written, not a YAML number', () {
       expect(
