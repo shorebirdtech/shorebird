@@ -104,16 +104,20 @@ expect_no_cli() {
   [[ ! -e "$sb/shorebird.log" ]] || fail "ran shorebird: $(cat "$sb/shorebird.log")"
 }
 
-# The warning for the Flutter at $1 ($2), saying to do $3.
+# The warning for the Flutter at $1 ($2), saying to do $3, with Shorebird's
+# default Flutter at [$4] (unnamed when not given).
 expect_warning_advice() {
-  local path="$1" version="$2" advice="$3"
-  local expected="shorebird: you no longer need to install Flutter separately. Shorebird can install Flutter and keep each project on the version it pins, the same Flutter shorebird release and patch build with. This run used the Flutter at $path ($version) because it's also on your PATH. To use Shorebird's Flutter: $advice, and optionally add flutter_version: <major.minor> to shorebird.yaml to pin. https://docs.shorebird.dev/flutter-version"
+  local path="$1" version="$2" advice="$3" default="${4:-}"
+  local major_minor
+  [[ "$version" =~ ^([0-9]+\.[0-9]+) ]] && major_minor="${BASH_REMATCH[1]}"
+  local expected="shorebird: you no longer need to install Flutter separately. Shorebird can install Flutter and keep each project on the version it pins. This run used the Flutter at $path ($version) because it's also on your PATH, but shorebird release builds with Shorebird's Flutter${default:+ $default}, so the two can differ. To use one Flutter for both: add flutter_version: $major_minor to shorebird.yaml, or $advice. https://docs.shorebird.dev/flutter-version"
   [[ "$err" == "$expected" ]] || fail "stderr isn't the warning: $err"
 }
 
-# The warning for the Flutter at $1 ($2) on PATH in $3.
+# The warning for the Flutter at $1 ($2) on PATH in $3, with Shorebird's
+# default Flutter at [$4].
 expect_warning() {
-  expect_warning_advice "$1" "$2" "remove $3 from your PATH (or uninstall it)"
+  expect_warning_advice "$1" "$2" "remove $3 from your PATH (or uninstall it)" "${4:-}"
 }
 
 expect_quiet() {
@@ -227,6 +231,18 @@ case_other() {
   expect_env "FLUTTER_STORAGE_BASE_URL="
   expect_env "GUARD="
   expect_warning "$other/bin/flutter" 3.50.0 "$other/bin"
+}
+
+# With Shorebird's default Flutter installed, the warning names its version,
+# read from its version file.
+case_other_default_installed() {
+  new_install
+  fake_flutter "$default_flutter" default 3.47.7
+  fake_flutter "$other" other 3.38.5
+  PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/flutter" --version
+  expect_ran "other flutter --version"
+  expect_no_cli
+  expect_warning "$other/bin/flutter" 3.38.5 "$other/bin" 3.47.7
 }
 
 # The version from bin/cache/flutter.version.json when there is no version
@@ -425,6 +441,7 @@ run_case "ends a line at a carriage return alone" case_pin_cr_only
 run_case "takes no pin from a parent when the nearest shorebird.yaml has none" case_nearest_unpinned
 run_case "takes the nearest pin" case_nearest_pinned
 run_case "runs another Flutter on PATH, with the warning" case_other
+run_case "names Shorebird's default Flutter when it's installed" case_other_default_installed
 run_case "reads its version from flutter.version.json" case_other_version_json
 run_case "names the SDK, not a shared PATH entry linking to it" case_other_symlinked
 run_case "searches empty PATH entries as the working directory" case_empty_path_entry

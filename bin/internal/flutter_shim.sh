@@ -167,7 +167,17 @@ shim_warn() {
     return 0
   fi
   shim_version=$(shim_sdk_version "$3")
-  echo "shorebird: you no longer need to install Flutter separately. Shorebird can install Flutter and keep each project on the version it pins, the same Flutter shorebird release and patch build with. This run used the Flutter at $1 (${shim_version:-unknown version}) because it's also on your PATH. To use Shorebird's Flutter: $2, and optionally add flutter_version: <major.minor> to shorebird.yaml to pin. https://docs.shorebird.dev/flutter-version" >&2
+  shim_major_minor=$(printf '%s\n' "$shim_version" |
+    sed -n -E 's/^([0-9]+\.[0-9]+).*/\1/p')
+  # What shorebird release builds with unpinned: the CLI's default, named
+  # only when it's installed (reading it otherwise would start the CLI).
+  shim_default_revision=$(cat "$shim_bin_dir/internal/flutter.version" 2>/dev/null)
+  shim_default_version=
+  if [ -n "$shim_default_revision" ]; then
+    shim_default_version=$(shim_sdk_version \
+      "$shim_bin_dir/cache/flutter/$shim_default_revision")
+  fi
+  echo "shorebird: you no longer need to install Flutter separately. Shorebird can install Flutter and keep each project on the version it pins. This run used the Flutter at $1 (${shim_version:-unknown version}) because it's also on your PATH, but shorebird release builds with Shorebird's Flutter${shim_default_version:+ $shim_default_version}, so the two can differ. To use one Flutter for both: add flutter_version: ${shim_major_minor:-<major.minor>} to shorebird.yaml, or $2. https://docs.shorebird.dev/flutter-version" >&2
   # Best effort: a read-only install warns every run.
   { mkdir -p "$shim_bin_dir/cache" && touch "$shim_stamp"; } 2>/dev/null || :
 }
