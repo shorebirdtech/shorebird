@@ -42,7 +42,7 @@ archive into `~/.cache/shorebird-dart-sdks`.
 
 ### Running tests
 
-`./tool/agent-verify.sh` runs the same format, analyze and test steps CI runs,
+`./tool/agent-verify.sh` runs `shorebird_ci verify` and the same format, analyze and test steps CI runs,
 over every workspace package, and skips each package whose inputs already
 passed. A single package is `dart test` in that package's directory.
 
