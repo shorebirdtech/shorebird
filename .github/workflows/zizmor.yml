@@ -34,7 +34,7 @@ jobs:
           online-audits: true
 
       # Tests run on an event (main, the merge queue, a release), never only
-      # by hand or on a timer; automations say why with a
+      # by hand or on a timer; a bot or release says why with a
       # `# trigger-lint: allow <why>` marker. Source: shorebirdtech/_shorebird
       # tool/check_workflow_triggers.py.
       - name: Check workflow triggers

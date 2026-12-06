@@ -11,14 +11,14 @@ workflow fails this check when:
 
 workflow_call, workflow_run, repository_dispatch and every other event count as
 event triggers; a reusable workflow is judged by its callers. A workflow whose
-every job is gated to another owner's repository (upstream's own automations
-in a fork, `if: github.repository == 'flutter/flutter'`) never runs here and is
+every job is gated to another owner's repository (upstream's own bots in a
+fork, `if: github.repository == 'flutter/flutter'`) never runs here and is
 skipped.
 
-Automations that are meant to run that way (a roll, a tag sync, a dependency
+Workflows meant to run that way (a roll, a tag sync, a dependency
 bump, a drift monitor such as tf-plan, a person-run deploy) and timers that
 exit when a fresh run already covers the current inputs say so with a marker
-comment anywhere in the file, giving the reason:
+comment at column 0 (above `on:`), giving the reason:
 
     # trigger-lint: allow <why it runs by hand or on a timer>
 
@@ -37,41 +37,96 @@ import os
 import re
 import sys
 
-try:
-    import yaml
-except ImportError:
-    sys.exit("check_workflow_triggers.py needs PyYAML (python3 -m pip install pyyaml)")
+# Standard library only, so it runs on any python3 (macOS's included) with no
+# setup. It reads just two top-level blocks, `on:` and `jobs:`, by their
+# indentation, which is all of YAML this check needs.
 
 MANUAL = {"workflow_dispatch"}
 TIMER = {"schedule"}
-MARKER = re.compile(r"^\s*#\s*trigger-lint:\s*allow\b(.*)$", re.MULTILINE)
+# Column 0 only, like `on:` itself, so a shell comment inside a step's
+# `run: |` script is never a marker.
+MARKER = re.compile(r"^#\s*trigger-lint:\s*allow\b(.*)$", re.MULTILINE)
 MIN_WHY = 10
-
-
-def triggers(doc):
-    # PyYAML reads YAML 1.1, where a bare `on` key is the boolean true.
-    on = doc.get("on", doc.get(True)) if isinstance(doc, dict) else None
-    if isinstance(on, str):
-        return {on}
-    if isinstance(on, list):
-        return set(on)
-    if isinstance(on, dict):
-        return set(on)
-    return set()
-
-
+KEY = re.compile(r"^(\s*)(?:-\s+)?[\"']?([\w-]+)[\"']?\s*:(?:\s+(.*))?$")
+ITEM = re.compile(r"^\s*-\s+[\"']?([\w-]+)[\"']?\s*(?:#.*)?$")
 OTHER_REPO = re.compile(r"github\.repository(?:_owner)?\s*==\s*'([^']+)'")
 
 
-def gated_elsewhere(doc):
+def content(line):
+    return line.strip() and not line.lstrip().startswith("#")
+
+
+def indent(line):
+    return len(line) - len(line.lstrip())
+
+
+def strip_comment(value):
+    return re.sub(r"\s+#.*$", "", value or "").strip()
+
+
+def top_level(lines, names):
+    """The inline value and indented body of the first column-0 key in names."""
+    for i, line in enumerate(lines):
+        m = KEY.match(line)
+        if m and not m.group(1) and m.group(2) in names and not line.startswith("-"):
+            body = []
+            for rest in lines[i + 1:]:
+                # A block list may sit at column 0 under its key.
+                if content(rest) and indent(rest) == 0 and not rest.startswith("-"):
+                    break
+                body.append(rest)
+            return strip_comment(m.group(3)), body
+    return None, []
+
+
+def children(body):
+    """(key, inline value, lines under it) for each entry at the body's
+    outermost indent."""
+    entries = []
+    lines = [l for l in body if content(l)]
+    if not lines:
+        return entries
+    base = min(indent(l) for l in lines)
+    for line in body:
+        if content(line) and indent(line) == base:
+            item, kv = ITEM.match(line), KEY.match(line)
+            if item:
+                entries.append((item.group(1), "", []))
+            elif kv:
+                entries.append((kv.group(2), kv.group(3) or "", []))
+            else:
+                entries.append((line.strip(), "", []))
+        elif entries:
+            entries[-1][2].append(line)
+    return entries
+
+
+def triggers(lines):
+    inline, body = top_level(lines, {"on", "true"})
+    if inline:
+        if inline.startswith("["):
+            return {t.strip().strip("\"'") for t in inline.strip("[]").split(",") if t.strip()}
+        if inline.startswith("{"):
+            return set(re.findall(r"([\w-]+)\s*:", inline))
+        return {inline.strip("\"'")}
+    return {key for key, _, _ in children(body)}
+
+
+def gated_elsewhere(lines):
     """Whether every job runs only in a repository not under shorebirdtech."""
-    jobs = doc.get("jobs")
-    if not isinstance(jobs, dict) or not jobs:
+    jobs = children(top_level(lines, {"jobs"})[1])
+    if not jobs:
         return False
-    for job in jobs.values():
-        cond = str(job.get("if", "")) if isinstance(job, dict) else ""
+    for _, _, job in jobs:
+        cond = " ".join(
+            " ".join([value] + [l.strip() for l in under])
+            for key, value, under in children(job)
+            if key == "if"
+        )
         repos = OTHER_REPO.findall(cond)
-        if not repos or any(r.split("/")[0] == "shorebirdtech" for r in repos):
+        # An `||` may let the job run here too (`... || github.event_name ==
+        # 'workflow_dispatch'`), so only a plain gate counts.
+        if not repos or "||" in cond or any(r.split("/")[0] == "shorebirdtech" for r in repos):
             return False
     return True
 
@@ -79,18 +134,15 @@ def gated_elsewhere(doc):
 def check(path):
     with open(path, encoding="utf-8") as f:
         text = f.read()
-    try:
-        doc = yaml.safe_load(text)
-    except yaml.YAMLError as e:
-        return [f"{path}: not valid YAML: {e}"]
+    lines = text.splitlines()
 
-    on = triggers(doc)
+    on = triggers(lines)
     if not on:
         return [f"{path}: no `on:` triggers found"]
 
     problems = []
     events = on - MANUAL - TIMER
-    if gated_elsewhere(doc):
+    if gated_elsewhere(lines):
         pass
     elif not events:
         problems.append("runs only by hand or on a schedule; run it on the event that changes its inputs (push, merge_group, a release)")
@@ -107,7 +159,7 @@ def check(path):
         return []
 
     return [
-        f"{path}: {p}, or mark it `# trigger-lint: allow <why>` if it is an automation"
+        f"{path}: {p}, or mark it `# trigger-lint: allow <why>` if it is a bot, a release"
         " or a timer that does nothing when a fresh run covers the current inputs"
         for p in problems
     ]
