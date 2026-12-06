@@ -1,3 +1,5 @@
+<!-- cspell:words sandboxed -->
+
 # CLAUDE.md
 
 When you work around something (a silent command, a surprising default, an unhelpful error, an unrelated failing test, a toolchain mismatch with CI, a command or flag you guessed that didn't exist), fix the tool: open a small PR unprompted and link it in your report; for a bigger fix, describe it and ask first.
@@ -22,6 +24,27 @@ It runs a Dart of the version CI runs (current stable, which `setup-dart` instal
 - Keep PRs reviewable. A small PR can carry a little cleanup next to its change; once a PR gets large, split it along its seams: a refactor with no behavior change, general improvements (fixes, cleanups, tests of existing code, simplifications), and each separate behavior change. Improvements land first: we always want them, and may not want the feature. A change keeps its own tests and fixture updates in its PR; a feature that needs an improvement builds on that PR's branch.
 - Prefer new commits over amending.
 - Dart style: `style_guides/dart.md`.
+- This repo is public: issues, PRs and comments describe internal docs and private-repo changes in words instead of linking them.
+- CI has no PR-title checks, on purpose; don't add one.
+- Before documenting a CLI change, check that a release tag carries it, not just that it merged before the release date: `git merge-base --is-ancestor <merge sha> v<version>`.
+
+## Testing
+
+- A command that runs under `runWithStdoutOnStderr` (`reservesStdout`, such as `auth token` or `flutter path`) gets a fresh, real `ShorebirdLogger`, so `verify(() => logger.err(...))` on the mock never matches. Assert the error through the `--json` envelope (`captureJson`), and stub `logger.level` and `shorebirdEnv.logsDirectory` (`logger.detail` writes the run log).
+- `ArgResults.name` is the name as typed, an alias if one was used. The runner prints the alias notice for every command; commands don't print their own.
+- Test the `bin/` bootstrap (prebuilt CLI install and its fallbacks in `shared.sh` and `shorebird.ps1`) at the script level (`tool/prebuilt_cli_test.sh`, `tool/prebuilt_cli.Tests.ps1`), not with an e2e leg.
+
+## E2E
+
+- Write new e2e tests as Dart scripts in `scripts/`, not shell. A script that listens to `ProcessSignal` must cancel its subscriptions or the process never exits. On Windows, Dart can't watch SIGTERM, and `Process.start` needs `runInShell` to find `shorebird.bat` or `flutter.bat`.
+- Add an Android or iOS leg only for code that behaves differently on that platform. Shared updater logic (a patch over a patch, rollback, the patch size check) runs on Linux only.
+- To run one `e2e.yaml` job from a branch, push a throwaway branch with `e2e.yaml` trimmed to `check_cli_ref` plus that job, then dispatch it with `cli_ref` set to that branch.
+- Renaming `main.yaml` needs a new dev trust rule for its Android Build E2E job (see the comment above that job).
+- macOS updater logs go only to `os_log`; `OS_ACTIVITY_DT_MODE=1` mirrors them to stderr. A sandboxed macOS app keeps its updater state under `~/Library/Containers/<bundle id>`.
+
+Known flake; rerun the job:
+
+- `dart test --coverage` fails with `getSourceReport: (112) Service has disappeared` when DDS loses its connection to the VM.
 
 ## Landing a PR
 
