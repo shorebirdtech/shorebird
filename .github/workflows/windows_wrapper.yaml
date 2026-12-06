@@ -57,7 +57,7 @@ jobs:
           # Only --version's lines: setup's own "Flutter X • channel" and
           # "Engine • hash ... (revision" lines don't match these. --version
           # prints "Flutter • revision <sha>", with no version, for a Flutter
-          # revision no release tag names yet (a release PR, before promote).
+          # revision no flutter_release branch holds yet (a release PR, before promote).
           lines='^(Shorebird [0-9]|Flutter .* revision [0-9a-f]|Engine .* revision [0-9a-f])'
           grep -Eq '^Shorebird [0-9]' out.txt || { echo "No version on stdout."; exit 1; }
           if grep -Ev "$lines" out.txt; then
@@ -86,7 +86,7 @@ jobs:
           REM Only --version's lines: setup's own "Flutter X . channel" and
           REM "Engine . hash ... (revision" lines don't match these. --version
           REM prints "Flutter . revision <sha>", with no version, for a Flutter
-          REM revision no release tag names yet (a release PR, before promote).
+          REM revision no flutter_release branch holds yet (a release PR, before promote).
           findstr /R /C:"^Shorebird [0-9]" out.txt > NUL || (
             echo No version on stdout.
             exit /b 1
