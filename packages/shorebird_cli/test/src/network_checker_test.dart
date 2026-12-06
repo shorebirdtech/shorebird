@@ -58,8 +58,8 @@ void main() {
       when(() => logger.progress(any())).thenReturn(progress);
       when(() => shorebirdEnv.hostedUri).thenReturn(null);
       when(
-        () => shorebirdEnv.authServiceUri,
-      ).thenReturn(Uri.parse(defaultAuthServiceUrl));
+        () => shorebirdEnv.authServiceUrl,
+      ).thenReturn(defaultAuthServiceUrl);
       when(() => shorebirdEnv.downloadUrl).thenReturn(defaultDownloadUrl);
 
       networkChecker = NetworkChecker();
@@ -73,7 +73,7 @@ void main() {
       'https://download.shorebird.dev',
       'https://storage.googleapis.com',
       'https://cdn.shorebird.cloud',
-    ].map(Uri.parse).toList();
+    ];
 
     group('urlsToCheck', () {
       test('probes the default hosts', () {
@@ -88,8 +88,8 @@ void main() {
           () => shorebirdEnv.hostedUri,
         ).thenReturn(Uri.parse('https://api.example.com'));
         when(
-          () => shorebirdEnv.authServiceUri,
-        ).thenReturn(Uri.parse('https://auth.example.com'));
+          () => shorebirdEnv.authServiceUrl,
+        ).thenReturn('https://auth.example.com');
         when(
           () => shorebirdEnv.downloadUrl,
         ).thenReturn('https://mirror.example.com/shorebird');
@@ -104,7 +104,7 @@ void main() {
               'https://mirror.example.com/shorebird',
               'https://storage.googleapis.com',
               'https://cdn.shorebird.cloud',
-            ].map(Uri.parse),
+            ],
           ),
         );
       });
@@ -150,7 +150,7 @@ void main() {
           // network lets us reach them.
           when(() => httpClient.get(any())).thenAnswer((invocation) async {
             final url = invocation.positionalArguments.first as Uri;
-            if (url == defaultUrls[1]) throw Exception('oops');
+            if ('$url' == defaultUrls[1]) throw Exception('oops');
             return http.Response('', HttpStatus.notFound);
           });
 
@@ -170,7 +170,7 @@ void main() {
           expect(
             results[1].toJson(),
             equals({
-              'url': '${defaultUrls[1]}',
+              'url': defaultUrls[1],
               'reachable': false,
             }),
           );
@@ -187,8 +187,30 @@ void main() {
         final results = await runWithOverrides(networkChecker.reachability);
 
         expect(results.map((r) => r.reachable), everyElement(isFalse));
-        expect(results[3].url, equals(Uri.parse('mirror.example.com')));
+        expect(results[3].url, equals('mirror.example.com'));
         expect(results[3].error, isA<ArgumentError>());
+      });
+
+      test('reports an override that does not parse as unreachable', () async {
+        when(
+          () => shorebirdEnv.authServiceUrl,
+        ).thenReturn('://missing-scheme');
+        when(
+          () => httpClient.get(any()),
+        ).thenAnswer((_) async => http.Response('', HttpStatus.ok));
+
+        final results = await runWithOverrides(networkChecker.reachability);
+
+        expect(results, hasLength(defaultUrls.length));
+        expect(results[1].url, equals('://missing-scheme'));
+        expect(results[1].error, isA<FormatException>());
+        expect(
+          results.map((r) => r.reachable),
+          equals([for (var i = 0; i < defaultUrls.length; i++) i != 1]),
+        );
+
+        await runWithOverrides(networkChecker.checkReachability);
+        verify(() => progress.fail('://missing-scheme unreachable')).called(1);
       });
     });
 
