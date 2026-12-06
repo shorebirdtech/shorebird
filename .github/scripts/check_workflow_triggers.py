@@ -75,7 +75,7 @@ def indent(line):
 
 
 def strip_comment(value):
-    return re.sub(r"\s+#.*$", "", value or "").strip()
+    return re.sub(r"(?:^|\s+)#.*$", "", value or "").strip()
 
 
 def top_level(lines, names):
@@ -94,8 +94,8 @@ def top_level(lines, names):
 
 
 def children(body):
-    """(key, inline value, lines under it) for each entry at the body's
-    outermost indent."""
+    """(key, inline value, lines under it, is a list item) for each entry at
+    the body's outermost indent."""
     entries = []
     lines = [l for l in body if content(l)]
     if not lines:
@@ -139,8 +139,10 @@ def gated_elsewhere(lines):
     for _, _, job, _ in jobs:
         cond = " ".join(
             " ".join([value] + [strip_comment(l) for l in under])
-            for key, value, under, _ in children(job)
-            if key == "if"
+            for key, value, under, is_item in children(job)
+            # A step list may sit at `steps:`'s own indent; a step's `- if:`
+            # is not the job's.
+            if key == "if" and not is_item
         )
         repos = OTHER_REPO.findall(cond)
         # An `||` may let the job run here too (`... || github.event_name ==
