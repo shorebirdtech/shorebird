@@ -6,43 +6,18 @@ cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkisha
 
 ## 1.6.155 (December 6, 2026)
 
-- ❓ Feat(shorebird_code_push_client): updateBuildRun links a recorded build run
-  to the release it made
-- ❓ Ci(e2e): name a dispatch's cache_key in its run name
-- ❓ Feat(shorebird_cli): shorebird release --no-upload writes a release
-  manifest; --upload-from publishes it; --export-dir moves it
-- ❓ Chore: prepare for release 1.6.154
-- ❓ Fix(e2e): boot recovery fails on a failed patch 2 update and prints its log
-- ❓ Fix(e2e): updateAndBoot fails on a failed update and prints its log
-- ❓ Ci(e2e): run every job on a released CLI or a given Flutter; drop the
-  nightly
-- ❓ Ci(e2e): add a stable_only dispatch for the post-deploy prod check
-- ❓ Feat(shorebird_cli): shorebird release builds with flutter_version from
-  shorebird.yaml
-- ❓ Fix(tool): agent-verify runs shorebird_ci verify as CI does
-- ❓ Feat: bin/flutter and bin/dart run the project's pinned Flutter
-- ❓ Docs: CLAUDE.md gains testing and e2e notes
-- ❓ Docs(shorebird): rolls, CI and local-testing notes in AGENTS.md
-- ❓ Fix(shorebird): map engine 7178a9d to its upstream engine and check the
-  mapping in CI
-- ❓ Docs(shorebird): correct two AGENTS.md lines (releases info, full engine
-  build)
-- ❓ Test(shorebird): crash reports from a JIT run carry no frames
-- ❓ Fix(shorebird): cap Dart crash frames after dropping frames in no image
-- ❓ Fix(shorebird): license header and no exec bit for linux_desktop_debs.sh
-- ❓ Chore: release Flutter 3.50.1-rc10
-- ❓ Shorebird_release_tests: restore Linux desktop .debs from a shorebird/dev
-  cache
-- ❓ Fix(shorebird): take the SBOM's upstream engine from finalize
-- ❓ Fix(shorebird): keep separately built libraries out of engine SBOMs
-- ❓ Ci(shorebird): package our Mac Dart SDK with upstream's dart_sdk_archive
-  rule, for its signing lists
-- ❓ Feat(shorebird): sign and notarize analyze_snapshot on Mac
-- ❓ Ci(shorebird): run clang-tidy on the engine sources a PR changes
-- ❓ Chore: bump Dart to 573777b (3.50.2-rc0)
-- ❓ Fix(shorebird): take crash frames' images from Dart_GetStackTracePcOffsets
-- ❓ Chore: bump engine to 7178a9d
-- ❓ Feat(vm): say which image each stack trace PC offset is in
+- ✨ `shorebird release --no-upload` saves a release manifest, `--export-dir`
+  copies the build and its manifest into a folder you can move, and `shorebird
+  release --upload-from` publishes it later from any machine, even after
+  re-signing
+- ✨ `shorebird release` builds with the `flutter_version` pinned in
+  `shorebird.yaml`, says which Flutter it uses, and warns when the `flutter` on
+  your PATH is a different version
+- ✨ Shorebird's `bin` now includes `flutter` and `dart` that run your project's
+  pinned Flutter, or fall back to another Flutter on your PATH when there's no
+  pin
+- 🐛 Dart crash reports name the right release or patch for each frame, and stub
+  frames near the top no longer push out deeper Dart frames
 
 Flutter 3.50.2 and Dart 3.14.2.
 
