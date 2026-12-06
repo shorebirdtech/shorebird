@@ -4,6 +4,23 @@
 cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkishan appbundle proto tlsv kingdomseed Peetee Aditya serde bipatch GLES lipo impellerc cmdline symbolicate VoiceOver OverlayPortal Reorderable XCUITest rustls webpki xcconfig boringssl NSURLSession HttpURLConnection DWARF dSYM notarization ContextMenuButtonKind monorepos symlinked GHSA
  -->
 
+## 1.6.155 (December 6, 2026)
+
+- ✨ `shorebird release --no-upload` saves a release manifest, `--export-dir`
+  copies the build and its manifest into a folder you can move, and `shorebird
+  release --upload-from` publishes it later from any machine, even after
+  re-signing
+- ✨ `shorebird release` builds with the `flutter_version` pinned in
+  `shorebird.yaml`, says which Flutter it uses, and warns when the `flutter` on
+  your PATH is a different version
+- ✨ Shorebird's `bin` now includes `flutter` and `dart` that run your project's
+  pinned Flutter, or fall back to another Flutter on your PATH when there's no
+  pin
+- 🐛 Dart crash reports name the right release or patch for each frame, and stub
+  frames near the top no longer push out deeper Dart frames
+
+Flutter 3.50.2 and Dart 3.14.2.
+
 ## 1.6.154 (December 4, 2026)
 
 - ✨ Apple Silicon-only macOS apps can be released and patched without the
