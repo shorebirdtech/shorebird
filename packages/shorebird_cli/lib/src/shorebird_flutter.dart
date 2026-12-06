@@ -710,18 +710,43 @@ class ShorebirdFlutter {
   /// Returns `null` if fvm can't answer — older fvm versions have no `api`
   /// command, and the project may not be set up for fvm at all — so that
   /// callers can fall back to asking Flutter itself.
+  String? _readFvmConfigVersion(String? projectRoot) {
+    if (projectRoot == null) return null;
+    for (final relativePath in ['.fvmrc', p.join('.fvm', 'fvm_config.json')]) {
+      final file = File(p.join(projectRoot, relativePath));
+      if (!file.existsSync()) continue;
+      try {
+        final decoded = jsonDecode(file.readAsStringSync());
+        if (decoded is Map<String, dynamic>) {
+          final version = decoded['flutter'] ?? decoded['flutterSdkVersion'];
+          if (version is String && version.isNotEmpty) {
+            return version;
+          }
+        }
+      } on Object {
+        continue;
+      }
+    }
+    return null;
+  }
+
   Future<String?> _getFvmPinnedVersion(String? projectRoot) async {
-    final result = await process.run(
-      fvmExecutable,
-      [
-        'api',
-        'project',
-        if (projectRoot != null) ...['--path', projectRoot],
-      ],
-      useVendedFlutter: false,
-      workingDirectory: projectRoot,
-    );
-    if (result.exitCode != 0) return null;
+    final ShorebirdProcessResult result;
+    try {
+      result = await process.run(
+        fvmExecutable,
+        [
+          'api',
+          'project',
+          if (projectRoot != null) ...['--path', projectRoot],
+        ],
+        useVendedFlutter: false,
+        workingDirectory: projectRoot,
+      );
+    } on ProcessException {
+      return _readFvmConfigVersion(projectRoot);
+    }
+    if (result.exitCode != 0) return _readFvmConfigVersion(projectRoot);
 
     final Object? decoded;
     try {
