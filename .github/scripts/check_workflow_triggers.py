@@ -18,7 +18,7 @@ skipped.
 Workflows meant to run that way (a roll, a tag sync, a dependency
 bump, a drift monitor such as tf-plan, a person-run deploy) and timers that
 exit when a fresh run already covers the current inputs say so with a marker
-comment at column 0 (above `on:`), giving the reason:
+comment at column 0 (put it above `on:`), giving the reason:
 
     # trigger-lint: allow <why it runs by hand or on a timer>
 
@@ -91,11 +91,12 @@ def children(body):
         if content(line) and indent(line) == base:
             item, kv = ITEM.match(line), KEY.match(line)
             if item:
-                entries.append((item.group(1), "", []))
+                entries.append((item.group(1), "", [], True))
             elif kv:
-                entries.append((kv.group(2), kv.group(3) or "", []))
+                is_item = line.lstrip().startswith("-")
+                entries.append((kv.group(2), strip_comment(kv.group(3)), [], is_item))
             else:
-                entries.append((line.strip(), "", []))
+                entries.append((line.strip(), "", [], False))
         elif entries:
             entries[-1][2].append(line)
     return entries
@@ -109,7 +110,11 @@ def triggers(lines):
         if inline.startswith("{"):
             return set(re.findall(r"([\w-]+)\s*:", inline))
         return {inline.strip("\"'")}
-    return {key for key, _, _ in children(body)}
+    entries = children(body)
+    # `schedule:` may hold its `- cron:` list at its own indent; when the
+    # triggers are keys, list items among them belong to the key above.
+    keys = [e for e in entries if not e[3]]
+    return {e[0] for e in (keys or entries)}
 
 
 def gated_elsewhere(lines):
@@ -117,16 +122,23 @@ def gated_elsewhere(lines):
     jobs = children(top_level(lines, {"jobs"})[1])
     if not jobs:
         return False
-    for _, _, job in jobs:
+    for _, _, job, _ in jobs:
         cond = " ".join(
-            " ".join([value] + [l.strip() for l in under])
-            for key, value, under in children(job)
+            " ".join([value] + [strip_comment(l) for l in under])
+            for key, value, under, _ in children(job)
             if key == "if"
         )
         repos = OTHER_REPO.findall(cond)
         # An `||` may let the job run here too (`... || github.event_name ==
         # 'workflow_dispatch'`), so only a plain gate counts.
-        if not repos or "||" in cond or any(r.split("/")[0] == "shorebirdtech" for r in repos):
+        # A negation (`!(...)`, `!=`) may mean the reverse. GitHub compares
+        # strings case-insensitively.
+        if (
+            not repos
+            or "||" in cond
+            or "!" in cond
+            or any(r.split("/")[0].lower() == "shorebirdtech" for r in repos)
+        ):
             return False
     return True
 
