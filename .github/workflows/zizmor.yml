@@ -32,3 +32,11 @@ jobs:
           advanced-security: false
           min-severity: medium
           online-audits: true
+
+      # Tests run on an event (main, the merge queue, a release), never only
+      # by hand or on a timer; automations say why with a
+      # `# trigger-lint: allow <why>` marker. Source: shorebirdtech/_shorebird
+      # tool/check_workflow_triggers.py.
+      - name: Check workflow triggers
+        if: ${{ !cancelled() }}
+        run: python3 .github/scripts/check_workflow_triggers.py

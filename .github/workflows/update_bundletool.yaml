@@ -6,6 +6,7 @@ name: update_bundletool
 # linking to it. A maintainer opens the PR from that link, so CI runs on it
 # (PRs opened with GITHUB_TOKEN don't trigger workflows).
 
+# trigger-lint: allow dependency bump: Dependabot can't track the bundletool jar pinned in Dart source.
 on:
   schedule:
     - cron: "0 15 * * 1"

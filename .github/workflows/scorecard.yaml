@@ -3,6 +3,7 @@
 # https://github.com/ossf/scorecard-action
 name: Scorecard
 
+# trigger-lint: allow drift monitor: Scorecard scores repo settings, which change without a commit.
 on:
   branch_protection_rule:
   schedule:

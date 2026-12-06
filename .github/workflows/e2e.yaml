@@ -28,6 +28,7 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-e2e-${{ inputs.cli_ref }}-${{ inputs.cli_ref && inputs.patch_matrix && 'matrix' || '' }}-${{ inputs.cli_version }}-${{ inputs.flutter_version }}-${{ inputs.stable_only && 'stable' || '' }}
   cancel-in-progress: true
 
+# trigger-lint: allow dispatched on events: by the prod e2e check after each prod deploy, and by the release gates for each candidate.
 on:
   workflow_dispatch:
     inputs:
