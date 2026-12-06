@@ -55,8 +55,10 @@ jobs:
           bin/shorebird --version > out.txt
           cat out.txt
           # Only --version's lines: setup's own "Flutter X • channel" and
-          # "Engine • hash ... (revision" lines don't match these.
-          lines='^(Shorebird [0-9]|Flutter [0-9][0-9.]* .* revision [0-9a-f]|Engine .* revision [0-9a-f])'
+          # "Engine • hash ... (revision" lines don't match these. --version
+          # prints "Flutter • revision <sha>", with no version, for a Flutter
+          # revision no release tag names yet (a release PR, before promote).
+          lines='^(Shorebird [0-9]|Flutter .* revision [0-9a-f]|Engine .* revision [0-9a-f])'
           grep -Eq '^Shorebird [0-9]' out.txt || { echo "No version on stdout."; exit 1; }
           if grep -Ev "$lines" out.txt; then
             echo "Setup output reached stdout."
@@ -82,12 +84,14 @@ jobs:
           call bin\shorebird.bat --version > out.txt || exit /b 1
           type out.txt
           REM Only --version's lines: setup's own "Flutter X . channel" and
-          REM "Engine . hash ... (revision" lines don't match these.
+          REM "Engine . hash ... (revision" lines don't match these. --version
+          REM prints "Flutter . revision <sha>", with no version, for a Flutter
+          REM revision no release tag names yet (a release PR, before promote).
           findstr /R /C:"^Shorebird [0-9]" out.txt > NUL || (
             echo No version on stdout.
             exit /b 1
           )
-          findstr /R /V /C:"^Shorebird [0-9]" /C:"^Flutter [0-9][0-9.]* .* revision [0-9a-f]" /C:"^Engine .* revision [0-9a-f]" out.txt && (
+          findstr /R /V /C:"^Shorebird [0-9]" /C:"^Flutter .* revision [0-9a-f]" /C:"^Engine .* revision [0-9a-f]" out.txt && (
             echo Setup output reached stdout.
             exit /b 1
           )
