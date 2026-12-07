@@ -2,7 +2,7 @@
 
 # Unreleased
 
-- `verify` reads every filter in a `dorny/paths-filter` `filters: |` block past a `#` comment line. It stopped at the first comment, so each filter after one was reported missing though it was there. dorny parses the block as YAML, where those lines are comments.
+- `verify` reads every filter in a `dorny/paths-filter` `filters: |` block past a `#` comment line or a comment after a filter's name (`foo: # note`). It stopped at either, so each filter after one was reported missing though it was there. dorny parses the block as YAML, where both are comments. (#4614)
 
 # 0.3.5
 

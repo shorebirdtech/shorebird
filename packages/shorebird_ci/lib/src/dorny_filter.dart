@@ -32,7 +32,9 @@ Map<String, Set<String>> extractDornyFilters(String workflowContent) {
 
       if (filterIndent == null) {
         // First non-blank line sets the expected indentation.
-        final filterName = RegExp(r'^(\s+)(\w[\w-]*):\s*$').firstMatch(line);
+        final filterName = RegExp(
+          r'^(\s+)(\w[\w-]*):\s*(#.*)?$',
+        ).firstMatch(line);
         if (filterName == null) break;
         filterIndent = leadingSpaces;
         current = filters.putIfAbsent(filterName.group(2)!, () => {});
@@ -40,7 +42,9 @@ Map<String, Set<String>> extractDornyFilters(String workflowContent) {
       }
 
       if (leadingSpaces == filterIndent) {
-        final filterName = RegExp(r'^\s+(\w[\w-]*):\s*$').firstMatch(line);
+        final filterName = RegExp(
+          r'^\s+(\w[\w-]*):\s*(#.*)?$',
+        ).firstMatch(line);
         if (filterName != null) {
           current = filters.putIfAbsent(filterName.group(1)!, () => {});
           continue;

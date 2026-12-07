@@ -151,7 +151,7 @@ jobs:
       );
     });
 
-    test('skips comment lines inside the block', () {
+    test('skips comment lines and comments after filter names', () {
       const workflow = '''
       - uses: dorny/paths-filter@v4
         with:
@@ -163,7 +163,7 @@ jobs:
               - packages/shared/**
             # Jobs that aren't packages.
               # An indented note.
-            deploy_paths:
+            deploy_paths: # Read by the deploy job.
               - infra/**
       - run: echo done
 ''';
