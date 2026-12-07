@@ -328,6 +328,53 @@ void main() {
               );
             },
           );
+
+          test(
+            'skips DEX and ELF inspection for .dex and .so files inside '
+            'flutter_assets',
+            () async {
+              const bundledSo =
+                  'base/assets/flutter_assets/assets/libnative.so';
+              const bundledDex =
+                  'base/assets/flutter_assets/assets/classes.dex';
+              final oldElf = ElfBuilder.build(
+                buildId: Uint8List.fromList([0x11, 0x22]),
+                textBytes: Uint8List.fromList([0xC0, 0x03, 0x5F, 0xD6]),
+              );
+              final newElf = ElfBuilder.build(
+                buildId: Uint8List.fromList([0x11, 0x22]),
+                textBytes: Uint8List.fromList([0x20, 0x00, 0x80, 0xD2]),
+              );
+
+              final oldAab = writeZip('old_flutter_asset_native.aab', {
+                bundledSo: oldElf,
+                bundledDex: Uint8List.fromList([1, 2, 3]),
+                bundleDependenciesPath: appDependencies([
+                  mavenLibrary('com.posthog', 'posthog-android', '3.71.6'),
+                ]),
+              });
+              final newAab = writeZip('new_flutter_asset_native.aab', {
+                bundledSo: newElf,
+                bundledDex: Uint8List.fromList([4, 5, 6]),
+                bundleDependenciesPath: appDependencies([
+                  mavenLibrary('com.posthog', 'posthog-android', '3.71.7'),
+                ]),
+              });
+
+              final fileSetDiff = await differ.changedFiles(oldAab, newAab);
+              expect(
+                fileSetDiff.changedPaths,
+                containsAll([bundledSo, bundledDex]),
+              );
+              expect(fileSetDiff.dexDiffResults, isEmpty);
+              expect(fileSetDiff.elfDiffResults, isEmpty);
+              expect(fileSetDiff.dependencyVersionChanges, isEmpty);
+              expect(
+                differ.containsPotentiallyBreakingNativeDiffs(fileSetDiff),
+                isFalse,
+              );
+            },
+          );
         });
 
         group('build properties canonicalization', () {
@@ -841,6 +888,31 @@ void main() {
             );
             expect(
               differ.isNativeFilePath('base/lib/arm64-v8a/libflutter.so'),
+              isFalse,
+            );
+          },
+        );
+
+        test(
+          'excludes .so and .dex files inside flutter_assets from native diffs',
+          () {
+            const bundledSo = 'base/assets/flutter_assets/assets/libnative.so';
+            const bundledDex = 'base/assets/flutter_assets/assets/classes.dex';
+            const aarBundledSo = 'assets/flutter_assets/assets/libnative.so';
+
+            expect(differ.isNativeFilePath(bundledSo), isFalse);
+            expect(differ.isNativeFilePath(bundledDex), isFalse);
+            expect(differ.isNativeFilePath(aarBundledSo), isFalse);
+            expect(differ.isAssetFilePath(bundledSo), isTrue);
+            expect(differ.isAssetFilePath(bundledDex), isTrue);
+            expect(
+              differ.containsPotentiallyBreakingNativeDiffs(
+                const FileSetDiff(
+                  addedPaths: {bundledSo},
+                  removedPaths: {},
+                  changedPaths: {bundledDex, aarBundledSo},
+                ),
+              ),
               isFalse,
             );
           },

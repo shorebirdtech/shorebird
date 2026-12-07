@@ -1033,6 +1033,37 @@ void main() {
         expect(diff.frameworkVersionChanges, isEmpty);
       });
 
+      test(
+        'skips Mach-O and framework version inspection for files inside '
+        'flutter_assets',
+        () async {
+          const bundledBinary =
+              'Products/Applications/Runner.app/Frameworks/App.framework/'
+              'flutter_assets/Frameworks/Foo.framework/Foo';
+          const bundledPlist =
+              'Products/Applications/Runner.app/Frameworks/App.framework/'
+              'flutter_assets/Frameworks/Foo.framework/Info.plist';
+
+          final oldZip = writeSyntheticZip('old_flutter_asset_fw.zip', {
+            bundledBinary: Uint8List.fromList([0xcf, 0xfa, 0xed, 0xfe, 1, 2]),
+            bundledPlist: xmlPlist(),
+          });
+          final newZip = writeSyntheticZip('new_flutter_asset_fw.zip', {
+            bundledBinary: Uint8List.fromList([0xcf, 0xfa, 0xed, 0xfe, 3, 4]),
+            bundledPlist: xmlPlist(shortVersion: '2.0.0', buildNumber: '2'),
+          });
+
+          final diff = await differ.changedFiles(oldZip, newZip);
+          expect(
+            diff.changedPaths,
+            containsAll([bundledBinary, bundledPlist]),
+          );
+          expect(diff.machODiffResults, isEmpty);
+          expect(diff.frameworkVersionChanges, isEmpty);
+          expect(differ.containsPotentiallyBreakingNativeDiffs(diff), isFalse);
+        },
+      );
+
       group('when an entry is damaged', () {
         String writeDamagedZip(String fileName, String entryName) {
           final path = p.join(tempDir.path, fileName);
@@ -1067,6 +1098,43 @@ void main() {
           );
         });
       });
+
+      test(
+        'excludes framework binaries, plists, and macOS paths inside '
+        'flutter_assets from native diffs',
+        () {
+          const bundledBinary =
+              'Products/Applications/Runner.app/Frameworks/App.framework/'
+              'flutter_assets/Frameworks/Foo.framework/Foo';
+          const bundledPlist =
+              'Products/Applications/Runner.app/Frameworks/App.framework/'
+              'flutter_assets/Frameworks/Foo.framework/Info.plist';
+          const macosBundledAsset = 'Contents/MacOS/flutter_assets/helper';
+
+          expect(
+            AppleArchiveDiffer.isEmbeddedFrameworkBinaryPath(bundledBinary),
+            isFalse,
+          );
+          expect(
+            AppleArchiveDiffer.embeddedFrameworkNameForPlistPath(bundledPlist),
+            isNull,
+          );
+          expect(differ.isNativeFilePath(bundledBinary), isFalse);
+          expect(differ.isNativeFilePath(bundledPlist), isFalse);
+          expect(differ.isNativeFilePath(macosBundledAsset), isFalse);
+          expect(differ.isAssetFilePath(bundledBinary), isTrue);
+          expect(
+            differ.containsPotentiallyBreakingNativeDiffs(
+              const FileSetDiff(
+                addedPaths: {bundledBinary},
+                removedPaths: {},
+                changedPaths: {bundledPlist, macosBundledAsset},
+              ),
+            ),
+            isFalse,
+          );
+        },
+      );
     });
   });
 }

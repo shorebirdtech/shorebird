@@ -137,8 +137,12 @@ class AppleArchiveDiffer extends ArchiveDiffer {
     r'(?:^|/)dSYMs/[\w\-. ]+\.dSYM/Contents/Resources/DWARF/([\w\-. ]+)$',
   );
 
+  static bool _isInFlutterAssets(String filePath) =>
+      p.split(filePath).contains('flutter_assets');
+
   /// Whether [filePath] is a non-Flutter embedded `.framework` binary.
   static bool isEmbeddedFrameworkBinaryPath(String filePath) {
+    if (_isInFlutterAssets(filePath)) return false;
     final match = embeddedFrameworkBinaryRegex.firstMatch(filePath);
     if (match == null) return false;
     final frameworkName = match.group(1)!;
@@ -148,13 +152,15 @@ class AppleArchiveDiffer extends ArchiveDiffer {
   }
 
   static bool _isMachOBinaryPath(String filePath) =>
-      xcFrameworkAppRegex.hasMatch(filePath) ||
-      macosAppRegex.hasMatch(filePath) ||
-      isEmbeddedFrameworkBinaryPath(filePath);
+      !_isInFlutterAssets(filePath) &&
+      (xcFrameworkAppRegex.hasMatch(filePath) ||
+          macosAppRegex.hasMatch(filePath) ||
+          isEmbeddedFrameworkBinaryPath(filePath));
 
   /// Returns the non-Flutter framework name if [filePath] is an embedded
   /// framework `Info.plist`, or `null` otherwise.
   static String? embeddedFrameworkNameForPlistPath(String filePath) {
+    if (_isInFlutterAssets(filePath)) return null;
     final match = embeddedFrameworkPlistRegex.firstMatch(filePath);
     if (match == null) return null;
     final frameworkName = match.group(1)!;
@@ -212,8 +218,12 @@ class AppleArchiveDiffer extends ArchiveDiffer {
       );
     }
 
-    final oldDsymPaths = oldPathHashes.keys.where(_dsymDwarfRegex.hasMatch);
-    final newDsymPaths = newPathHashes.keys.where(_dsymDwarfRegex.hasMatch);
+    final oldDsymPaths = oldPathHashes.keys.where(
+      (path) => !isFlutterAssetFilePath(path) && _dsymDwarfRegex.hasMatch(path),
+    );
+    final newDsymPaths = newPathHashes.keys.where(
+      (path) => !isFlutterAssetFilePath(path) && _dsymDwarfRegex.hasMatch(path),
+    );
 
     final oldExtracted = _extractFiles(oldArchivePath, {
       ...candidateMachOPaths,
@@ -414,6 +424,7 @@ class AppleArchiveDiffer extends ArchiveDiffer {
   List<ArchiveFile> _filesToUnsign(Archive archive) {
     return archive.files
         .where((file) => file.isFile)
+        .where((file) => !isFlutterAssetFilePath(file.name))
         .where(
           (file) =>
               _binaryFilePatterns.any(
@@ -680,6 +691,7 @@ class AppleArchiveDiffer extends ArchiveDiffer {
 
   @override
   bool isNativeFilePath(String filePath) =>
-      _isMachOBinaryPath(filePath) ||
-      embeddedFrameworkNameForPlistPath(filePath) != null;
+      !isFlutterAssetFilePath(filePath) &&
+      (_isMachOBinaryPath(filePath) ||
+          embeddedFrameworkNameForPlistPath(filePath) != null);
 }
