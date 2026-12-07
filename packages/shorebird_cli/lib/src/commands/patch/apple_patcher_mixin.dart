@@ -352,24 +352,20 @@ mixin ApplePodfileLockPatcherMixin on Patcher, ApplePatcherMixin {
           archiveDiffer: const AppleArchiveDiffer(),
           allowAssetChanges: allowAssetDiffs,
           allowNativeChanges: allowNativeDiffs,
+          bundleAssets: bundleAssets,
+          confirmAssetChanges: confirmAssetChanges,
           warnOnlyOnLayoutNoise: !podfileLockChanged,
-        );
-
-    if (!diffStatus.hasNativeChanges) {
-      if (podfileLockChanged) {
-        logger.info(
-          'Your $podfileLockRelativePath changed from the release, but all '
-          'compiled native binaries are identical.',
-        );
-      }
-      return diffStatus;
-    }
-
-    if (podfileLockChanged) {
-      logger.warn(
-        '''
+          nativeChangeWarning: podfileLockChanged
+              ? '''
 Your $podfileLockRelativePath is different from the one used to build the release.
-This may indicate that the patch contains native changes, which cannot be applied with a patch. Proceeding may result in unexpected behavior or crashes.''',
+This may indicate that the patch contains native changes, which cannot be applied with a patch. Proceeding may result in unexpected behavior or crashes.'''
+              : null,
+        );
+
+    if (!diffStatus.hasNativeChanges && podfileLockChanged) {
+      logger.info(
+        'Your $podfileLockRelativePath changed from the release, but all '
+        'compiled native binaries are identical.',
       );
     }
 
