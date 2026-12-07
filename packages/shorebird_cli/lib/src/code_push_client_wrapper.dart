@@ -45,7 +45,7 @@ const patchAssetLimitExceededCode = 'patch_asset_limit_exceeded';
 
 /// Hint shown when changed Flutter assets exceed the per-patch byte cap.
 const assetLimitExceededHint =
-    'Pass --no-assets to publish code changes without assets, or email '
+    'Reduce changed asset size, publish a new release instead, or email '
     'contact@shorebird.dev to request a higher limit.';
 
 /// Formats the error message when changed assets exceed the per-patch byte cap.

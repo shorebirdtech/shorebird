@@ -361,7 +361,6 @@ Future<void> _verifyDecisionCase({
 }
 
 ArgParser _buildPatchArgParser() => ArgParser()
-  ..addFlag('assets', defaultsTo: true)
   ..addFlag('allow-asset-diffs')
   ..addFlag('allow-native-diffs');
 
@@ -985,7 +984,7 @@ void main() {
   });
 
   group('Platform x asset-gating x Patcher.allowAssetDiffs matrix', () {
-    test('covers all 7 ReleaseTypes across all 112 flag combinations', () {
+    test('covers all 7 ReleaseTypes across all 56 flag combinations', () {
       final parser = _buildPatchArgParser();
       const bools = [false, true];
       var combinations = 0;
@@ -995,49 +994,42 @@ void main() {
           releaseType,
         );
         for (final releaseSupportsAssets in bools) {
-          for (final includeAssets in bools) {
-            for (final allowAssetFlag in bools) {
-              for (final hasAddToPatch in bools) {
-                combinations++;
-                final argResults = parser.parse([
-                  if (!includeAssets) '--no-assets',
-                  if (allowAssetFlag) '--allow-asset-diffs',
-                ]);
-                final patcher = _HarnessApplePatcher(
-                  argResults: argResults,
-                  argParser: parser,
-                  flavor: null,
-                  target: null,
-                  releaseType: releaseType,
-                  localPodfileLockHash: null,
-                );
+          for (final allowAssetFlag in bools) {
+            for (final hasAddToPatch in bools) {
+              combinations++;
+              final argResults = parser.parse([
+                if (allowAssetFlag) '--allow-asset-diffs',
+              ]);
+              final patcher = _HarnessApplePatcher(
+                argResults: argResults,
+                argParser: parser,
+                flavor: null,
+                target: null,
+                releaseType: releaseType,
+                localPodfileLockHash: null,
+              );
 
-                // Mirrors PatchCommand's shouldBundleAssets computation.
-                final shouldBundleAssets =
-                    releaseSupportsAssets &&
-                    includeAssets &&
-                    !hasAddToPatch &&
-                    extractorSupports;
-                patcher.bundleAssets = shouldBundleAssets;
+              // Mirrors PatchCommand's shouldBundleAssets computation.
+              final shouldBundleAssets =
+                  releaseSupportsAssets && !hasAddToPatch && extractorSupports;
+              patcher.bundleAssets = shouldBundleAssets;
 
-                // Only --allow-asset-diffs bypasses unpatchable asset checks;
-                // --no-assets and bundleAssets never do.
-                expect(
-                  patcher.allowAssetDiffs,
-                  allowAssetFlag,
-                  reason:
-                      'type=$releaseType relAssets=$releaseSupportsAssets '
-                      'includeAssets=$includeAssets flag=$allowAssetFlag '
-                      'addToPatch=$hasAddToPatch',
-                );
-              }
+              // Only --allow-asset-diffs bypasses unpatchable asset checks;
+              // bundleAssets never does.
+              expect(
+                patcher.allowAssetDiffs,
+                allowAssetFlag,
+                reason:
+                    'type=$releaseType relAssets=$releaseSupportsAssets '
+                    'flag=$allowAssetFlag addToPatch=$hasAddToPatch',
+              );
             }
           }
         }
       }
 
-      // 7 release types * 2^4 = 112 combinations.
-      expect(combinations, 112);
+      // 7 release types * 2^3 = 56 combinations.
+      expect(combinations, 56);
 
       // AppleArchiveDiffer treats both Assets.car and flutter_assets as asset
       // paths, but only flutter_assets is bundled when bundleAssets is true.

@@ -6107,21 +6107,6 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
         );
       }
 
-      test('skips asset bundling when --no-assets is passed', () async {
-        stubRelease(releaseWithAssets(platform: ReleasePlatform.android));
-        when(() => argResults['assets']).thenReturn(false);
-
-        await runWithOverrides(command.run);
-
-        verify(() => patcher.bundleAssets = false).called(1);
-        verifyNever(
-          () => assetExtractor.extractFlutterAssets(
-            archive: any(named: 'archive'),
-            releaseType: any(named: 'releaseType'),
-          ),
-        );
-      });
-
       test('returns null plan when no assets changed', () async {
         stubRelease(releaseWithAssets(platform: ReleasePlatform.android));
         stubAssets(
@@ -6149,12 +6134,22 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
       });
 
       test(
-        'hides --assets from help usage while still parsing --no-assets',
+        'does not define --assets flag and rejects --no-assets',
         () {
           final parser = PatchCommand().argParser;
-          expect(parser.options['assets']?.hide, isTrue);
+          expect(parser.options.containsKey('assets'), isFalse);
           expect(parser.usage, isNot(contains('--[no-]assets')));
-          expect(parser.parse(['--no-assets'])['assets'], isFalse);
+          expect(
+            () => parser.parse(['--no-assets']),
+            throwsA(isA<ArgParserException>()),
+          );
+          expect(
+            PatchCommand.allowAssetDiffsHelpText,
+            allOf(
+              contains('When asset patching is enabled for a release'),
+              contains('non-flutter_assets'),
+            ),
+          );
         },
       );
 
@@ -6355,9 +6350,8 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
       );
 
       test(
-        'dry-run cap hit prints exact bytes vs cap, --no-assets, and '
-        'contact@shorebird.dev and records build_history telemetry without '
-        'reading _track',
+        'dry-run cap hit prints exact bytes vs cap and contact@shorebird.dev '
+        'and records build_history telemetry without reading _track',
         () async {
           const overCapBytes = defaultMaxAssetBytes + 1;
           stubRelease(releaseWithAssets(platform: ReleasePlatform.android));
@@ -6414,8 +6408,8 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
                     (e) => e.hint,
                     'hint',
                     allOf(
-                      contains('--no-assets'),
                       contains('contact@shorebird.dev'),
+                      isNot(contains('--no-assets')),
                     ),
                   ),
             ),
