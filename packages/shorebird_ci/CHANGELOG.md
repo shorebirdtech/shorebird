@@ -1,5 +1,9 @@
 <!-- cspell:words toplevel -->
 
+# Unreleased
+
+- `verify` reads every filter in a `dorny/paths-filter` `filters: |` block past a `#` comment line or a comment after a filter's name (`foo: # note`). It stopped at either, so each filter after one was reported missing though it was there. dorny parses the block as YAML, where both are comments. (#4614)
+
 # 0.3.5
 
 - Generated Flutter jobs install Flutter with [`shorebirdtech/setup-shorebird`](https://github.com/shorebirdtech/setup-shorebird) (`flutter-version`, the action pinned by commit SHA, as are the actions it calls) instead of a `run:` step that downloaded Flutter's release archive, so they build with Shorebird's Flutter: the version a package pins exactly in `environment.flutter`, or else the Flutter the latest Shorebird CLI builds with, which can trail upstream stable by a few days. Run `generate` again to pick this up. What this gives up: a package pinning a Flutter version Shorebird doesn't ship (`shorebird flutter versions list`; beta and `.pre` releases among them) now fails its Setup Flutter step; Shorebird's Flutter comes from its install script and git, not an archive checked against Flutter's published SHA-256; ARM64 runners are untested; `FLUTTER_ROOT` is no longer exported; and each job also downloads Shorebird's Android build artifacts (iOS too on macOS), about 30 seconds more per uncached Linux job. (#4581)
