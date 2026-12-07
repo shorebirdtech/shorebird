@@ -356,7 +356,10 @@ $body
               archiveDiffer: any(named: 'archiveDiffer'),
               allowAssetChanges: any(named: 'allowAssetChanges'),
               allowNativeChanges: any(named: 'allowNativeChanges'),
+              bundleAssets: any(named: 'bundleAssets'),
+              confirmAssetChanges: any(named: 'confirmAssetChanges'),
               warnOnlyOnLayoutNoise: any(named: 'warnOnlyOnLayoutNoise'),
+              nativeChangeWarning: any(named: 'nativeChangeWarning'),
             ),
           ).thenAnswer((_) async => noChangeDiffStatus);
         });
@@ -422,6 +425,45 @@ $body
             verifyNever(() => logger.warn(any()));
           },
         );
+
+        test('forwards bundleAssets and confirmAssetChanges', () async {
+          patcher
+            ..bundleAssets = true
+            ..confirmAssetChanges = false;
+
+          const releaseArtifact = ReleaseArtifact(
+            id: 0,
+            releaseId: 0,
+            arch: 'aarch64',
+            platform: ReleasePlatform.ios,
+            hash: '#',
+            size: 42,
+            url: 'https://example.com',
+            podfileLockHash: podfileLockHash,
+            canSideload: true,
+          );
+
+          await runWithOverrides(
+            () => patcher.assertUnpatchableDiffs(
+              releaseArtifact: releaseArtifact,
+              releaseArchive: File(''),
+              patchArchive: File(''),
+            ),
+          );
+
+          verify(
+            () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+              localArchive: any(named: 'localArchive'),
+              releaseArchive: any(named: 'releaseArchive'),
+              archiveDiffer: any(named: 'archiveDiffer'),
+              allowAssetChanges: any(named: 'allowAssetChanges'),
+              allowNativeChanges: any(named: 'allowNativeChanges'),
+              bundleAssets: true,
+              confirmAssetChanges: false,
+              warnOnlyOnLayoutNoise: true,
+            ),
+          ).called(1);
+        });
       });
 
       group('when native changes are detected', () {
@@ -438,13 +480,16 @@ $body
               archiveDiffer: any(named: 'archiveDiffer'),
               allowAssetChanges: any(named: 'allowAssetChanges'),
               allowNativeChanges: any(named: 'allowNativeChanges'),
+              bundleAssets: any(named: 'bundleAssets'),
+              confirmAssetChanges: any(named: 'confirmAssetChanges'),
               warnOnlyOnLayoutNoise: any(named: 'warnOnlyOnLayoutNoise'),
+              nativeChangeWarning: any(named: 'nativeChangeWarning'),
             ),
           ).thenAnswer((_) async => nativeChangeDiffStatus);
         });
 
         test(
-          'does not log extra Podfile.lock warning when Podfile.lock matches',
+          'does not pass Podfile.lock warning when Podfile.lock matches',
           () async {
             const releaseArtifact = ReleaseArtifact(
               id: 0,
@@ -466,12 +511,25 @@ $body
               ),
             );
             expect(diffStatus, equals(nativeChangeDiffStatus));
+            verify(
+              () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+                localArchive: any(named: 'localArchive'),
+                releaseArchive: any(named: 'releaseArchive'),
+                archiveDiffer: any(named: 'archiveDiffer'),
+                allowAssetChanges: any(named: 'allowAssetChanges'),
+                allowNativeChanges: any(named: 'allowNativeChanges'),
+                bundleAssets: any(named: 'bundleAssets'),
+                confirmAssetChanges: any(named: 'confirmAssetChanges'),
+                warnOnlyOnLayoutNoise: true,
+              ),
+            ).called(1);
             verifyNever(() => logger.warn(any()));
           },
         );
 
         test(
-          'logs Podfile.lock warning when Podfile.lock also differs',
+          'passes Podfile.lock nativeChangeWarning when Podfile.lock also '
+          'differs',
           () async {
             const releaseArtifact = ReleaseArtifact(
               id: 0,
@@ -494,17 +552,25 @@ $body
             );
             expect(diffStatus, equals(nativeChangeDiffStatus));
             verify(
-              () => logger.warn(
-                '''
+              () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+                localArchive: any(named: 'localArchive'),
+                releaseArchive: any(named: 'releaseArchive'),
+                archiveDiffer: any(named: 'archiveDiffer'),
+                allowAssetChanges: any(named: 'allowAssetChanges'),
+                allowNativeChanges: any(named: 'allowNativeChanges'),
+                bundleAssets: any(named: 'bundleAssets'),
+                confirmAssetChanges: any(named: 'confirmAssetChanges'),
+                nativeChangeWarning: '''
 Your ios/Podfile.lock is different from the one used to build the release.
 This may indicate that the patch contains native changes, which cannot be applied with a patch. Proceeding may result in unexpected behavior or crashes.''',
               ),
             ).called(1);
+            verifyNever(() => logger.warn(any()));
           },
         );
 
         test(
-          'does not log Podfile.lock warning when release has no '
+          'does not pass Podfile.lock warning when release has no '
           'podfileLockHash',
           () async {
             const releaseArtifact = ReleaseArtifact(
@@ -526,6 +592,18 @@ This may indicate that the patch contains native changes, which cannot be applie
               ),
             );
             expect(diffStatus, equals(nativeChangeDiffStatus));
+            verify(
+              () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+                localArchive: any(named: 'localArchive'),
+                releaseArchive: any(named: 'releaseArchive'),
+                archiveDiffer: any(named: 'archiveDiffer'),
+                allowAssetChanges: any(named: 'allowAssetChanges'),
+                allowNativeChanges: any(named: 'allowNativeChanges'),
+                bundleAssets: any(named: 'bundleAssets'),
+                confirmAssetChanges: any(named: 'confirmAssetChanges'),
+                warnOnlyOnLayoutNoise: true,
+              ),
+            ).called(1);
             verifyNever(() => logger.warn(any()));
           },
         );
@@ -787,6 +865,13 @@ This may indicate that the patch contains native changes, which cannot be applie
                     contains('  PostHog.framework 3.71.6+1 -> 3.71.7+1'),
                   ),
                 ),
+              ),
+            ).called(1);
+            verify(
+              () => logger.warn(
+                '''
+Your ios/Podfile.lock is different from the one used to build the release.
+This may indicate that the patch contains native changes, which cannot be applied with a patch. Proceeding may result in unexpected behavior or crashes.''',
               ),
             ).called(1);
           },
