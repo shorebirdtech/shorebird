@@ -20,7 +20,7 @@ void main() {
         runScoped(() => assetPatchPlanner, values: {assetPatchPlannerRef}),
         isA<AssetPatchPlanner>(),
       );
-      expect(defaultMaxAssetBytes, 5242880);
+      expect(defaultMaxAssetBytes, 104857600);
       expect(poisonAssetKeys, {
         'AssetManifest.json',
         'AssetManifest.bin',
@@ -80,8 +80,8 @@ void main() {
         expect(plan.totalBytes, 0);
       });
 
-      test('deduplicates identical changed blobs against 5242880 cap', () {
-        final shared = Uint8List(3 * 1024 * 1024)..fillRange(0, 8, 0xab);
+      test('deduplicates identical changed blobs against maxBytes cap', () {
+        final shared = Uint8List(1024)..fillRange(0, 8, 0xab);
         final sharedHash = sha256Of(shared);
         final font = bytesOf('repacked-font');
         final plan = planner.plan(
@@ -91,6 +91,7 @@ void main() {
             'assets/b.bin': shared,
             'assets/a.bin': Uint8List.fromList(shared),
           },
+          maxBytes: shared.length + font.length,
         );
         expect(plan.entries.keys, [
           'assets/a.bin',
@@ -109,26 +110,31 @@ void main() {
         expect(() => plan.blobs.first.bytes[0] = 0, throwsUnsupportedError);
       });
 
-      test('checks 5242880 boundary and custom cap', () {
+      test('checks maxBytes boundary and defaults to 104857600', () {
+        final defaultPlan = planner.plan(
+          releaseAssets: const {},
+          patchAssets: {'a': Uint8List(1)},
+        );
+        expect(defaultPlan.maxBytes, defaultMaxAssetBytes);
+        expect(defaultPlan.exceedsMaxBytes, isFalse);
+
         final atCap = planner.plan(
           releaseAssets: const {},
-          patchAssets: {'a': Uint8List(defaultMaxAssetBytes)},
+          patchAssets: {'a': Uint8List(16)},
+          maxBytes: 16,
         );
+        expect(atCap.maxBytes, 16);
+        expect(atCap.totalBytes, 16);
         expect(atCap.exceedsMaxBytes, isFalse);
 
         final overCap = planner.plan(
           releaseAssets: const {},
-          patchAssets: {'a': Uint8List(defaultMaxAssetBytes + 1)},
+          patchAssets: {'a': Uint8List(17)},
+          maxBytes: 16,
         );
+        expect(overCap.maxBytes, 16);
+        expect(overCap.totalBytes, 17);
         expect(overCap.exceedsMaxBytes, isTrue);
-
-        final custom = planner.plan(
-          releaseAssets: const {},
-          patchAssets: {'a': Uint8List(6)},
-          maxBytes: 5,
-        );
-        expect(custom.maxBytes, 5);
-        expect(custom.exceedsMaxBytes, isTrue);
       });
     });
 
