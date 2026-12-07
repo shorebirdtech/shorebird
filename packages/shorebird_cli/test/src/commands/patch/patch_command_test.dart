@@ -6372,11 +6372,34 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
           );
           stubAssets(
             releaseAssets: const {},
-            patchAssets: {'assets/huge.bin': Uint8List(overCapBytes)},
+            patchAssets: {'assets/huge.bin': Uint8List(1)},
+          );
+          const overCapPlan = (
+            entries: {
+              'assets/huge.bin': (
+                key: 'assets/huge.bin',
+                sha256: 'deadbeef',
+                size: overCapBytes,
+              ),
+            },
+            blobs: <AssetUploadBlob>[],
+            poisonKeys: <String>{},
+            totalBytes: overCapBytes,
+            maxBytes: defaultMaxAssetBytes,
+            exceedsMaxBytes: true,
           );
 
           await expectLater(
-            () => runWithOverrides(command.run),
+            () => runWithOverrides(
+              () => runScoped(
+                command.run,
+                values: {
+                  assetPatchPlannerRef.overrideWith(
+                    () => const _FixedAssetPatchPlanner(overCapPlan),
+                  ),
+                },
+              ),
+            ),
             throwsA(
               isA<CommandError>()
                   .having(
@@ -6462,4 +6485,17 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
       '--no-tree-shake-icons',
     ]);
   });
+}
+
+class _FixedAssetPatchPlanner extends AssetPatchPlanner {
+  const _FixedAssetPatchPlanner(this._plan);
+
+  final AssetPatchPlan _plan;
+
+  @override
+  AssetPatchPlan plan({
+    required Map<String, Uint8List> releaseAssets,
+    required Map<String, Uint8List> patchAssets,
+    int maxBytes = defaultMaxAssetBytes,
+  }) => _plan;
 }

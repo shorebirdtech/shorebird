@@ -5,8 +5,8 @@ import 'package:collection/collection.dart';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:scoped_deps/scoped_deps.dart';
 
-/// Default per-patch asset upload cap in bytes, equal to 5 MiB.
-const int defaultMaxAssetBytes = 5 * 1024 * 1024;
+/// Default per-patch asset upload cap in bytes, equal to 100 MiB.
+const int defaultMaxAssetBytes = 100 * 1024 * 1024;
 
 /// Global Flutter asset registry keys that cannot be overridden by a patch.
 const Set<String> poisonAssetKeys = {
