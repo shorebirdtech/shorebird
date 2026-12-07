@@ -150,6 +150,32 @@ jobs:
         }),
       );
     });
+
+    test('skips comment lines inside the block', () {
+      const workflow = '''
+      - uses: dorny/paths-filter@v4
+        with:
+          filters: |
+            # Packages.
+            foo:
+              - packages/foo/**
+              # The shared code foo reads.
+              - packages/shared/**
+            # Jobs that aren't packages.
+              # An indented note.
+            deploy_paths:
+              - infra/**
+      - run: echo done
+''';
+
+      expect(
+        extractDornyFilters(workflow),
+        equals({
+          'foo': {'packages/foo/**', 'packages/shared/**'},
+          'deploy_paths': {'infra/**'},
+        }),
+      );
+    });
   });
 
   group('updateDornyFilters', () {

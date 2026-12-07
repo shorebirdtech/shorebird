@@ -24,7 +24,9 @@ Map<String, Set<String>> extractDornyFilters(String workflowContent) {
     Set<String>? current;
 
     for (final line in lines) {
-      if (line.trim().isEmpty) continue;
+      // dorny parses the block as YAML, so a `#` line is a comment
+      // wherever it sits, not the end of the block.
+      if (line.trim().isEmpty || line.trim().startsWith('#')) continue;
 
       final leadingSpaces = line.length - line.trimLeft().length;
 
