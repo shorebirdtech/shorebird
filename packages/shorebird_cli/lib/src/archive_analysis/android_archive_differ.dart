@@ -165,10 +165,13 @@ class AndroidArchiveDiffer extends ArchiveDiffer {
     );
 
     final dexPaths = fileSetDiff.changedPaths
-        .where((p) => p.endsWith('.dex'))
+        .where((path) => !isFlutterAssetFilePath(path) && path.endsWith('.dex'))
         .toList();
     final elfPaths = fileSetDiff.changedPaths
-        .where(_isNativeSharedLibraryPath)
+        .where(
+          (path) =>
+              !isFlutterAssetFilePath(path) && _isNativeSharedLibraryPath(path),
+        )
         .toList();
     final propertyPaths = fileSetDiff.changedPaths
         .where(_isBuildPropertiesPath)
@@ -322,5 +325,6 @@ class AndroidArchiveDiffer extends ArchiveDiffer {
 
   @override
   bool isNativeFilePath(String filePath) =>
-      p.extension(filePath) == '.dex' || _isNativeSharedLibraryPath(filePath);
+      !isFlutterAssetFilePath(filePath) &&
+      (p.extension(filePath) == '.dex' || _isNativeSharedLibraryPath(filePath));
 }
