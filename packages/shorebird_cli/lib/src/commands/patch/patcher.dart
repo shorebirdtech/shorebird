@@ -289,12 +289,14 @@ More info: ${linkPercentageUrl.toLink()}.
   /// `shorebird patch` once the release's capabilities are known.
   bool bundleAssets = false;
 
-  /// Whether to allow changes in assets (--allow-asset-diffs, --no-assets, or
-  /// when changed assets are bundled into the patch).
-  bool get allowAssetDiffs =>
-      bundleAssets ||
-      argResults['assets'] == false ||
-      argResults['allow-asset-diffs'] == true;
+  /// Whether [assertUnpatchableDiffs] should warn, prompt, or block on
+  /// unpatchable asset changes. Set to false by `shorebird patch` when
+  /// `--add-to-patch` targets an asset-capable release so it can fail
+  /// immediately with its own error without prompting first.
+  bool confirmAssetChanges = true;
+
+  /// Whether to allow changes in unpatchable assets (--allow-asset-diffs).
+  bool get allowAssetDiffs => argResults['allow-asset-diffs'] == true;
 
   /// Whether to allow changes in native code (--allow-native-diffs).
   bool get allowNativeDiffs => argResults['allow-native-diffs'] == true;

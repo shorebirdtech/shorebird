@@ -70,6 +70,8 @@ See more info about the issue ${link(uri: Uri.parse('https://docs.shorebird.dev/
       archiveDiffer: const AndroidArchiveDiffer(),
       allowAssetChanges: allowAssetDiffs,
       allowNativeChanges: allowNativeDiffs,
+      bundleAssets: bundleAssets,
+      confirmAssetChanges: confirmAssetChanges,
       showDexDiff: showDexDiff,
     );
   }

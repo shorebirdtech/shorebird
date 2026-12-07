@@ -61,6 +61,8 @@ class AarPatcher extends Patcher with AndroidPatcherMixin {
     archiveDiffer: const AndroidArchiveDiffer(),
     allowAssetChanges: allowAssetDiffs,
     allowNativeChanges: allowNativeDiffs,
+    bundleAssets: bundleAssets,
+    confirmAssetChanges: confirmAssetChanges,
     showDexDiff: showDexDiff,
   );
 
