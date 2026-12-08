@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:archive/archive.dart' show ArchiveException;
 import 'package:collection/collection.dart';
@@ -11,6 +12,7 @@ import 'package:shorebird_cli/src/artifact_builder/build_trace_session.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
 import 'package:shorebird_cli/src/asset_patching/asset_extractor.dart';
 import 'package:shorebird_cli/src/asset_patching/asset_patch_planner.dart';
+import 'package:shorebird_cli/src/asset_patching/executable_asset_check.dart';
 import 'package:shorebird_cli/src/build_flags.dart';
 import 'package:shorebird_cli/src/build_history.dart';
 import 'package:shorebird_cli/src/cache.dart';
@@ -1942,6 +1944,7 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
       releaseAssets: releaseAssets,
       patchAssets: patchAssets,
     );
+    _assertNoExecutableAssets(plan: plan, patchAssets: patchAssets);
     if (plan.poisonKeys.isNotEmpty) {
       logger.warn(
         'Skipping ${plan.poisonKeys.length} asset registry file(s) that '
@@ -1949,6 +1952,31 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
       );
     }
     return plan.entries.isEmpty ? null : plan;
+  }
+
+  /// Refuses a patch whose changed or added Flutter assets include executable
+  /// code. Patches are Dart only: a native library or bytecode shipped as an
+  /// asset would reach devices without store review.
+  void _assertNoExecutableAssets({
+    required AssetPatchPlan plan,
+    required Map<String, Uint8List> patchAssets,
+  }) {
+    final refused = [
+      for (final key in plan.entries.keys)
+        if (executableAssetReason(key, patchAssets[key]!) case final reason?)
+          '  $key: $reason',
+    ];
+    if (refused.isEmpty) return;
+    _buildRun?.failWith(BuildRunFailureReason.assetDiffs);
+    throw CommandError(
+      message:
+          'Patches cannot carry executable code, but these Flutter assets '
+          'are executable code:\n${refused.join('\n')}',
+      hint:
+          'Remove them from your assets, or publish a new release to ship '
+          'them.',
+      exitCode: ExitCode.software,
+    );
   }
 
   void _exitIfDryRun({

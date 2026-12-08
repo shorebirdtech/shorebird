@@ -6115,6 +6115,74 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
         );
       }
 
+      test(
+        'refuses changed flutter_assets that are executable code before '
+        'uploading anything',
+        () async {
+          stubRelease(releaseWithAssets(platform: ReleasePlatform.android));
+          stubAssets(
+            releaseAssets: {
+              'assets/native.so': Uint8List.fromList([1]),
+            },
+            patchAssets: {
+              'assets/logo.png': Uint8List.fromList([1, 2]),
+              'assets/native.so': Uint8List.fromList([2]),
+              'assets/payload.bin': Uint8List.fromList([
+                0x7f,
+                0x45,
+                0x4c,
+                0x46,
+              ]),
+            },
+          );
+
+          await expectLater(
+            () => runWithOverrides(command.run),
+            throwsA(
+              isA<CommandError>()
+                  .having(
+                    (e) => e.message,
+                    'message',
+                    allOf(
+                      contains('Patches cannot carry executable code'),
+                      contains('assets/native.so: its .so extension'),
+                      contains('assets/payload.bin: its content is an ELF'),
+                      isNot(contains('logo.png')),
+                    ),
+                  )
+                  .having(
+                    (e) => e.exitCode,
+                    'exitCode',
+                    ExitCode.software.code,
+                  ),
+            ),
+          );
+          verifyNever(
+            () => patcher.createPatchArtifacts(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              releaseArtifact: any(named: 'releaseArtifact'),
+              supplementDirectory: any(named: 'supplementDirectory'),
+            ),
+          );
+          verifyNever(
+            () => patcher.uploadPatchArtifacts(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              track: any(named: 'track'),
+              artifacts: any(named: 'artifacts'),
+              assetPlan: any(named: 'assetPlan'),
+              metadata: any(named: 'metadata'),
+              rolloutPercentage: any(named: 'rolloutPercentage'),
+              rolloutSchedule: any(named: 'rolloutSchedule'),
+              linkKey: any(named: 'linkKey'),
+              gitSha: any(named: 'gitSha'),
+              gitDirty: any(named: 'gitDirty'),
+            ),
+          );
+        },
+      );
+
       for (final type in [
         ReleaseType.aar,
         ReleaseType.iosFramework,
