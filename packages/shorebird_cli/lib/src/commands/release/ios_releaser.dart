@@ -139,11 +139,16 @@ If left checked, Xcode will rewrite the build number in the uploaded IPA, so the
         );
       }
       // build/ios/ipa is not cleared between builds, so after a failed export
-      // the .ipa from an earlier build is still there. The .xcarchive was just
-      // written by this build and an .ipa exported from it cannot be older.
+      // the .ipa from an earlier build is still there. The .xcarchive's
+      // Info.plist was just written by this build and an .ipa exported from it
+      // cannot be older.
+      final archiveInfoPlist = File(
+        p.join(xcarchiveDirectory.path, 'Info.plist'),
+      );
       if (ipa.existsSync() &&
+          archiveInfoPlist.existsSync() &&
           ipa.lastModifiedSync().isBefore(
-            xcarchiveDirectory.statSync().modified,
+            archiveInfoPlist.lastModifiedSync(),
           )) {
         throw CommandError(
           message:

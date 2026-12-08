@@ -713,53 +713,56 @@ $body
         });
       });
 
-      group('when codesigning and the ipa is older than the xcarchive', () {
+      group('when codesigning and an .ipa exists', () {
+        late File archiveInfoPlist;
+        late File ipa;
+
         setUp(() {
-          final ipa =
-              File(
-                  p.join(Directory.systemTemp.createTempSync().path, 'app.ipa'),
-                )
-                ..createSync()
-                ..setLastModifiedSync(
-                  xcarchiveDirectory.statSync().modified.subtract(
-                    const Duration(hours: 1),
-                  ),
-                );
+          archiveInfoPlist = File(
+            p.join(xcarchiveDirectory.path, 'Info.plist'),
+          )..createSync();
+          ipa = File(
+            p.join(Directory.systemTemp.createTempSync().path, 'app.ipa'),
+          )..createSync();
           when(() => artifactManager.getIpa()).thenReturn(ipa);
         });
 
-        test('exits with an error saying the .ipa is left over', () async {
-          await expectLater(
-            () => runWithOverrides(iosReleaser.buildReleaseArtifacts),
-            exitsWithError(
-              message: contains('is older than the .xcarchive'),
-              hint: contains('Delete the .ipa'),
-              exitCode: ExitCode.software,
-            ),
-          );
-        });
-      });
+        group('when it is older than the xcarchive', () {
+          setUp(() {
+            ipa.setLastModifiedSync(
+              archiveInfoPlist.lastModifiedSync().subtract(
+                const Duration(hours: 1),
+              ),
+            );
+          });
 
-      group('when codesigning and the ipa is newer than the xcarchive', () {
-        setUp(() {
-          final ipa =
-              File(
-                  p.join(Directory.systemTemp.createTempSync().path, 'app.ipa'),
-                )
-                ..createSync()
-                ..setLastModifiedSync(
-                  xcarchiveDirectory.statSync().modified.add(
-                    const Duration(seconds: 5),
-                  ),
-                );
-          when(() => artifactManager.getIpa()).thenReturn(ipa);
+          test('exits with an error saying the .ipa is left over', () async {
+            await expectLater(
+              () => runWithOverrides(iosReleaser.buildReleaseArtifacts),
+              exitsWithError(
+                message: contains('is older than the .xcarchive'),
+                hint: contains('Delete the .ipa'),
+                exitCode: ExitCode.software,
+              ),
+            );
+          });
         });
 
-        test('returns the xcarchive path', () async {
-          expect(
-            await runWithOverrides(iosReleaser.buildReleaseArtifacts),
-            equals(xcarchiveDirectory),
-          );
+        group('when it is newer than the xcarchive', () {
+          setUp(() {
+            ipa.setLastModifiedSync(
+              archiveInfoPlist.lastModifiedSync().add(
+                const Duration(hours: 1),
+              ),
+            );
+          });
+
+          test('returns the xcarchive path', () async {
+            expect(
+              await runWithOverrides(iosReleaser.buildReleaseArtifacts),
+              equals(xcarchiveDirectory),
+            );
+          });
         });
       });
 
