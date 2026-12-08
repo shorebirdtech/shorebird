@@ -30,6 +30,7 @@ words:
   - bitrise # Bitrise CI platform
   - bryanoltman
   - bundletool
+  - cdex
   - Dalvik # Android Dalvik VM / DEX file format
   - calloc
   - canvaskit
@@ -214,6 +215,7 @@ words:
   - USERPROFILE
   - Valkey
   - VCRUNTIME
+  - vdex
   - Verdana
   - vmcode
   - winsize

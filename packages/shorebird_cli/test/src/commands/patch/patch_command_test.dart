@@ -6189,7 +6189,7 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
           patchAssets: {
             'assets/libapp.so': Uint8List.fromList([1]),
             'assets/payload.bin': Uint8List.fromList(
-              [0x64, 0x65, 0x78, 0x0a, 0x30],
+              [0x64, 0x65, 0x78, 0x0a, 0x30, 0x33, 0x35, 0x00],
             ),
             'assets/logo.png': Uint8List.fromList([1, 2]),
           },

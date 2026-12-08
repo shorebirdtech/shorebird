@@ -132,7 +132,7 @@ void main() {
   group('executableContentReason', () {
     final png = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
 
-    test('refuses native and DEX magic numbers', () {
+    test('refuses native and Android bytecode magic numbers', () {
       final cases = {
         [0x7f, 0x45, 0x4c, 0x46]: 'it is an ELF binary (native code)',
         [0xfe, 0xed, 0xfa, 0xce]: 'it is a Mach-O binary (native code)',
@@ -145,18 +145,26 @@ void main() {
             'it is a Mach-O universal binary or Java class file',
         utf8.encode('dex\n035\x00'): 'it is Android DEX bytecode',
         utf8.encode('dey\n036\x00'): 'it is Android optimized DEX bytecode',
+        utf8.encode('cdex001\x00'): 'it is Android compact DEX bytecode',
+        utf8.encode('vdex027\x00'): 'it is Android verified DEX bytecode',
       };
       for (final MapEntry(key: magic, value: reason) in cases.entries) {
-        expect(executableContentReason([...magic, 0, 0]), reason);
+        final file = [...magic, ...List.filled(12 - magic.length, 0)];
+        expect(executableContentReason(file), reason);
         // Split across chunks, one byte at a time.
-        expect(scanInChunks([...magic, 0, 0], 1), reason);
+        expect(scanInChunks(file, 1), reason);
       }
+    });
+
+    test('accepts text that only starts like a bytecode tag', () {
+      expect(executableContentReason(utf8.encode('dex\nfoo\nbar\n')), isNull);
+      expect(executableContentReason(utf8.encode('vdex is a word')), isNull);
     });
 
     test('accepts ordinary content, short files and empty files', () {
       expect(executableContentReason(png), isNull);
       expect(executableContentReason(utf8.encode('{"a": 1}')), isNull);
-      expect(executableContentReason([0x7f, 0x45, 0x4c]), isNull);
+      expect(executableContentReason([0x7f, 0x45, 0x4c, 0x46, 0]), isNull);
       expect(executableContentReason(const []), isNull);
       expect(executableContentReason(utf8.encode('PK')), isNull);
     });
@@ -200,6 +208,54 @@ void main() {
       });
       expect(executableContentReason(zip), isNull);
       expect(scanInChunks(zip, 3), isNull);
+    });
+
+    test('refuses a stored entry that is a binary, whatever its name', () {
+      final elf = [0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0, 0, 0];
+      final zip = zipOf({'res/a.png': png, 'lib/payload.bin': elf});
+      const reason = 'it is an archive whose entry lib/payload.bin is a binary';
+      expect(executableContentReason(zip), reason);
+      for (final size in [1, 7, 64]) {
+        expect(scanInChunks(zip, size), reason, reason: '$size');
+      }
+    });
+
+    test('a header that never completes does not hide what follows', () {
+      // A local header claiming a 65535-byte name, then a real zip.
+      final fake = [0x50, 0x4b, 0x03, 0x04, ...List.filled(22, 0), 0xff, 0xff];
+      final zip = zipOf({
+        'classes.dex': const [1],
+      });
+      const reason = 'it is an archive containing classes.dex';
+      expect(executableContentReason([...fake, 0, 0, ...zip]), reason);
+      for (final size in [1, 7, 64, 4096]) {
+        expect(
+          scanInChunks([...fake, 0, 0, ...zip], size),
+          reason,
+          reason: '$size',
+        );
+      }
+    });
+
+    test('refuses overlapping fake headers within bounded work', () {
+      // 300 local headers, each claiming a 65535-byte name that covers the
+      // ones after it: about 19 MiB of names in 74 KiB.
+      final header = [
+        0x50,
+        0x4b,
+        0x03,
+        0x04,
+        ...List.filled(22, 0),
+        0xff,
+        0xff,
+      ];
+      final bytes = [
+        for (var i = 0; i < 300; i++) ...[...header, 0, 0],
+        ...List.filled(0x10000, 0),
+      ];
+      const reason = 'it holds more zip entry names than can be checked';
+      expect(executableContentReason(bytes), reason);
+      expect(scanInChunks(bytes, 4096), reason);
     });
 
     test('ignores headers whose name runs past the end', () {

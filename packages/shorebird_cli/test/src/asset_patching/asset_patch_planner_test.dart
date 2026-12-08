@@ -60,7 +60,7 @@ void main() {
       });
 
       test('splits changed executable code from uploads', () {
-        final elf = Uint8List.fromList([0x7f, 0x45, 0x4c, 0x46, 0]);
+        final elf = Uint8List.fromList([0x7f, 0x45, 0x4c, 0x46, 2, 1, 1, 0]);
         final plan = planner.plan(
           releaseAssets: {
             'assets/unchanged.so': bytesOf('same'),
