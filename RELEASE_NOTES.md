@@ -6,9 +6,10 @@ cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkisha
 
 ## 1.6.156 (December 8, 2026)
 
-- ✨ Asset patches can carry up to 100 MiB of changed assets, up from 5 MiB
-- ✨ iOS and macOS releases upload a symbol index from their dSYMs, so native
-  crash frames are symbolicated
+- ✨ When asset patching is enabled, asset patches can carry up to 100 MiB of
+  changed assets, up from 5 MiB
+- ✨ iOS and macOS releases upload a symbol index from their dSYMs when crash
+  reporting is enabled, so native crash frames are symbolicated
 - 🐛 `.so`, `.dex` and framework files shipped as Flutter assets no longer flag
   native changes
 - 🐛 The `Podfile.lock` warning shows before the native change prompt, and in CI
@@ -16,8 +17,9 @@ cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkisha
 - 🐛 `shorebird patch ios` and `shorebird patch macos` no longer flag native
   changes for unchanged exported functions or rebuilt `__DATE__` and `__TIME__`
   strings
-- 🔧 `shorebird patch` always ships changed `flutter_assets` on releases that
-  support asset patches, and the hidden `--no-assets` flag is gone
+- 🔧 When asset patching is enabled, `shorebird patch` always ships changed
+  `flutter_assets` on asset-capable releases, and the hidden `--no-assets` flag
+  is gone
 - 🔧 `shorebird patch ios`, `shorebird patch macos` and `shorebird patch
   ios-framework` in CI warn and continue on native changes unless `Podfile.lock`
   also changed
