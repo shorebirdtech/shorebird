@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:checked_yaml/checked_yaml.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:path/path.dart' as p;
 import 'package:shorebird_cli/src/android_sdk.dart';
@@ -283,6 +284,7 @@ This app may not exist or you may not have permission to view it.''')
         projectRoot: projectRoot,
         appId: shorebirdYaml.appId,
         flavors: flavorsToAppIds,
+        keepExistingKeys: true,
       );
       updateShorebirdYamlProgress.complete('Flavors added to shorebird.yaml');
       return ExitCode.success.code;
@@ -578,6 +580,7 @@ For more information about Shorebird, visit ${link(uri: Uri.parse('https://shore
     required String appId,
     required Directory projectRoot,
     Map<String, String>? flavors,
+    bool keepExistingKeys = false,
   }) {
     const content =
         '''
@@ -597,15 +600,25 @@ app_id:
 # auto_update: false
 ''';
 
-    final editor = YamlEditor(content)..update(['app_id'], appId);
+    final file = shorebirdEnv.getShorebirdYamlFile(cwd: projectRoot);
+
+    // When adding flavors to a project that already has a checked-in
+    // shorebird.yaml, edit that file in place. Rebuilding it from the template
+    // would drop every key the template doesn't mention (base_url, a real
+    // auto_update, ...) along with the user's comments.
+    final existing = keepExistingKeys && file.existsSync()
+        ? file.readAsStringSync()
+        : null;
+    final editor = YamlEditor(existing ?? content)..update(['app_id'], appId);
 
     if (flavors != null) editor.update(['flavors'], flavors);
 
-    shorebirdEnv
-        .getShorebirdYamlFile(cwd: projectRoot)
-        .writeAsStringSync(editor.toString());
+    file.writeAsStringSync(editor.toString());
 
-    return ShorebirdYaml(appId: appId);
+    return checkedYamlDecode(
+      editor.toString(),
+      (m) => ShorebirdYaml.fromJson(m!),
+    );
   }
 }
 
