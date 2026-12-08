@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:checked_yaml/checked_yaml.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:path/path.dart' as p;
 import 'package:shorebird_cli/src/android_sdk.dart';
@@ -615,10 +614,7 @@ app_id:
 
     file.writeAsStringSync(editor.toString());
 
-    return checkedYamlDecode(
-      editor.toString(),
-      (m) => ShorebirdYaml.fromJson(m!),
-    );
+    return ShorebirdYaml(appId: appId);
   }
 }
 
