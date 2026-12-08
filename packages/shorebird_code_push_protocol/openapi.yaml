@@ -1701,7 +1701,7 @@ paths:
         `patches.create`, the `asset_patching` feature flag, and a release whose
         Flutter revision supports assets. Refuses archived apps (`app_archived`)
         and patches on a protected track or awaiting approval, and enforces the
-        billing account's asset byte limit (default 5 MiB) on the total declared
+        billing account's asset byte limit (default 100 MiB) on the total declared
         bytes per request (`patch_asset_limit_exceeded`).
       operationId: createPatchAssetUploads
       requestBody:
