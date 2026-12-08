@@ -34,7 +34,9 @@ void main() {
           expect(extractedFile.existsSync(), isTrue);
           expect(extractedFile.readAsStringSync(), equals('$i'));
         }
-      });
+        // Zipping and extracting 500 files can take over 30 seconds on a busy
+        // shared CI host, though it takes about a second on an idle one.
+      }, timeout: const Timeout(Duration(minutes: 2)));
     });
 
     group('zipInto', () {
