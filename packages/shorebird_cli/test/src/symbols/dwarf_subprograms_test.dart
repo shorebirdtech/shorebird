@@ -224,6 +224,57 @@ void main() {
       );
     });
 
+    test(
+      'resolves a unit-relative origin within its own unit, not the first',
+      () {
+        final abbrev = BytesBuilder()
+          // [1] DW_TAG_compile_unit (no attrs)
+          ..add([1, 0x11, 1, 0, 0])
+          // [2] abstract DW_TAG_subprogram: name(string)
+          ..add([2, 0x2e, 0, 0x03, 0x08, 0, 0])
+          // [3] concrete DW_TAG_subprogram: abstract_origin(ref4),
+          // low_pc(addr), high_pc(data4)
+          ..add([3, 0x2e, 0, 0x31, 0x13, 0x11, 0x01, 0x12, 0x06, 0, 0])
+          ..addByte(0);
+
+        // Both units are laid out identically, so the concrete DIE's ref4 is
+        // the same number in each; only the unit's own start tells them apart.
+        Uint8List unit(String name, int lowPc) {
+          final body = BytesBuilder()
+            ..add(_u16(4))
+            ..add(_u32(0))
+            ..addByte(8)
+            ..addByte(1) // CU DIE at 11 from the start of the unit
+            ..addByte(2) // abstract DIE at 12
+            ..add(utf8.encode(name))
+            ..addByte(0)
+            ..addByte(3)
+            ..add(_u32(12))
+            ..add(_u64(lowPc))
+            ..add(_u32(0x10))
+            ..addByte(0);
+          return _wrapCu32(body.takeBytes());
+        }
+
+        final ranges = extractDwarfSubprograms(
+          debugInfo:
+              (BytesBuilder()
+                    ..add(unit('alpha', 0x1000))
+                    ..add(unit('bravo', 0x2000)))
+                  .takeBytes(),
+          debugAbbrev: abbrev.takeBytes(),
+        );
+
+        expect(
+          ranges,
+          equals(const [
+            (start: 0x1000, size: 0x10, name: 'alpha'),
+            (start: 0x2000, size: 0x10, name: 'bravo'),
+          ]),
+        );
+      },
+    );
+
     test('subtracts baseAddress and drops out-of-range or empty entries', () {
       final abbrev = BytesBuilder()
         ..add([1, 0x2e, 0, 0x03, 0x08, 0x11, 0x01, 0x12, 0x06, 0, 0])
