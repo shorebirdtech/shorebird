@@ -713,6 +713,56 @@ $body
         });
       });
 
+      group('when codesigning and the ipa is older than the xcarchive', () {
+        setUp(() {
+          final ipa =
+              File(
+                  p.join(Directory.systemTemp.createTempSync().path, 'app.ipa'),
+                )
+                ..createSync()
+                ..setLastModifiedSync(
+                  xcarchiveDirectory.statSync().modified.subtract(
+                    const Duration(hours: 1),
+                  ),
+                );
+          when(() => artifactManager.getIpa()).thenReturn(ipa);
+        });
+
+        test('exits with an error saying the .ipa is left over', () async {
+          await expectLater(
+            () => runWithOverrides(iosReleaser.buildReleaseArtifacts),
+            exitsWithError(
+              message: contains('is older than the .xcarchive'),
+              hint: contains('Delete the .ipa'),
+              exitCode: ExitCode.software,
+            ),
+          );
+        });
+      });
+
+      group('when codesigning and the ipa is newer than the xcarchive', () {
+        setUp(() {
+          final ipa =
+              File(
+                  p.join(Directory.systemTemp.createTempSync().path, 'app.ipa'),
+                )
+                ..createSync()
+                ..setLastModifiedSync(
+                  xcarchiveDirectory.statSync().modified.add(
+                    const Duration(seconds: 5),
+                  ),
+                );
+          when(() => artifactManager.getIpa()).thenReturn(ipa);
+        });
+
+        test('returns the xcarchive path', () async {
+          expect(
+            await runWithOverrides(iosReleaser.buildReleaseArtifacts),
+            equals(xcarchiveDirectory),
+          );
+        });
+      });
+
       group('when not codesigning and ipa not found after build', () {
         setUp(() {
           when(() => argResults['codesign']).thenReturn(false);
