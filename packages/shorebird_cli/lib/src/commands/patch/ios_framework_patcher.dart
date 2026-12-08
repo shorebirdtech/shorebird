@@ -65,7 +65,7 @@ class IosFrameworkPatcher extends Patcher
     allowNativeChanges: allowNativeDiffs,
     bundleAssets: bundleAssets,
     confirmAssetChanges: confirmAssetChanges,
-    warnOnlyOnLayoutNoise: true,
+    warnOnlyOnNativeDiffsInCi: true,
   );
 
   @override

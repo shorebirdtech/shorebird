@@ -386,7 +386,9 @@ void main() {
               allowNativeChanges: any(named: 'allowNativeChanges'),
               bundleAssets: any(named: 'bundleAssets'),
               confirmAssetChanges: any(named: 'confirmAssetChanges'),
-              warnOnlyOnLayoutNoise: any(named: 'warnOnlyOnLayoutNoise'),
+              warnOnlyOnNativeDiffsInCi: any(
+                named: 'warnOnlyOnNativeDiffsInCi',
+              ),
               nativeChangeWarning: any(named: 'nativeChangeWarning'),
             ),
           ).thenAnswer((_) async => noChangeDiffStatus);
@@ -488,7 +490,7 @@ void main() {
               allowNativeChanges: any(named: 'allowNativeChanges'),
               bundleAssets: true,
               confirmAssetChanges: false,
-              warnOnlyOnLayoutNoise: true,
+              warnOnlyOnNativeDiffsInCi: true,
             ),
           ).called(1);
         });
@@ -510,7 +512,9 @@ void main() {
               allowNativeChanges: any(named: 'allowNativeChanges'),
               bundleAssets: any(named: 'bundleAssets'),
               confirmAssetChanges: any(named: 'confirmAssetChanges'),
-              warnOnlyOnLayoutNoise: any(named: 'warnOnlyOnLayoutNoise'),
+              warnOnlyOnNativeDiffsInCi: any(
+                named: 'warnOnlyOnNativeDiffsInCi',
+              ),
               nativeChangeWarning: any(named: 'nativeChangeWarning'),
             ),
           ).thenAnswer((_) async => nativeChangeDiffStatus);
@@ -548,7 +552,7 @@ void main() {
                 allowNativeChanges: any(named: 'allowNativeChanges'),
                 bundleAssets: any(named: 'bundleAssets'),
                 confirmAssetChanges: any(named: 'confirmAssetChanges'),
-                warnOnlyOnLayoutNoise: true,
+                warnOnlyOnNativeDiffsInCi: true,
               ),
             ).called(1);
             verifyNever(() => logger.warn(any()));
@@ -629,7 +633,7 @@ This may indicate that the patch contains native changes, which cannot be applie
                 allowNativeChanges: any(named: 'allowNativeChanges'),
                 bundleAssets: any(named: 'bundleAssets'),
                 confirmAssetChanges: any(named: 'confirmAssetChanges'),
-                warnOnlyOnLayoutNoise: true,
+                warnOnlyOnNativeDiffsInCi: true,
               ),
             ).called(1);
             verifyNever(() => logger.warn(any()));

@@ -120,9 +120,10 @@ const _nativeMessage =
     'Your app contains native changes, which cannot be applied with a patch.';
 const _assetMessage =
     'Your app contains asset changes, which will not be included in the patch.';
-const _layoutNoiseWarning =
-    'Continuing without prompting because only Apple build layout '
-    'differences were detected and dependencies match the release.';
+const _appleCiWarnOnlyWarning =
+    'Continuing without prompting because Apple native diffs are '
+    'currently warn-only in non-interactive environments. '
+    'Verify that your Dart code does not rely on these native changes.';
 
 const _dataOffsetOnlyCodeDiff = MachOCodeDiff(
   oldRegion: [
@@ -193,7 +194,7 @@ Future<void> _verifyDecisionCase({
   required File releaseArchive,
   required _NativeDiffKind nativeKind,
   required bool confirmNativeChanges,
-  required bool warnOnlyOnLayoutNoise,
+  required bool warnOnlyOnNativeDiffsInCi,
   required bool hasAsset,
   required bool allowNative,
   required bool allowAsset,
@@ -203,7 +204,7 @@ Future<void> _verifyDecisionCase({
   final hasNative = nativeKind != _NativeDiffKind.none;
   final label =
       'native=$nativeKind confirmNative=$confirmNativeChanges '
-      'warnLayout=$warnOnlyOnLayoutNoise asset=$hasAsset '
+      'warnCi=$warnOnlyOnNativeDiffsInCi asset=$hasAsset '
       'allowNative=$allowNative allowAsset=$allowAsset canPrompt=$canPrompt '
       'policy=$confirmPolicy';
 
@@ -227,14 +228,15 @@ Future<void> _verifyDecisionCase({
   );
 
   final nativeChecked = hasNative && confirmNativeChanges;
-  final layoutReliefApplies =
+  final appleCiWarnOnlyApplies =
       nativeChecked &&
-      nativeKind == _NativeDiffKind.layoutNoise &&
-      warnOnlyOnLayoutNoise &&
+      (nativeKind == _NativeDiffKind.realCode ||
+          nativeKind == _NativeDiffKind.layoutNoise) &&
+      warnOnlyOnNativeDiffsInCi &&
       !allowNative &&
       !canPrompt;
   final nativeBlocks =
-      nativeChecked && !allowNative && !canPrompt && !layoutReliefApplies;
+      nativeChecked && !allowNative && !canPrompt && !appleCiWarnOnlyApplies;
   final assetBlocks = hasAsset && !allowAsset && !canPrompt;
   final nativePrompts = nativeChecked && !allowNative && canPrompt;
   final assetPrompts = hasAsset && !allowAsset && canPrompt;
@@ -261,7 +263,7 @@ Future<void> _verifyDecisionCase({
         allowAssetChanges: allowAsset,
         allowNativeChanges: allowNative,
         confirmNativeChanges: confirmNativeChanges,
-        warnOnlyOnLayoutNoise: warnOnlyOnLayoutNoise,
+        warnOnlyOnNativeDiffsInCi: warnOnlyOnNativeDiffsInCi,
       ),
       values: {
         loggerRef.overrideWith(() => logger),
@@ -346,13 +348,13 @@ Future<void> _verifyDecisionCase({
     verifyNever(() => logger.warn(_assetMessage));
   }
 
-  // 4. Warn-only layout-noise relief applies ONLY to Apple layout noise when
-  //    confirmNativeChanges && warnOnlyOnLayoutNoise && !allowNative &&
+  // 4. Warn-only CI relief applies ONLY to Apple native diffs when
+  //    confirmNativeChanges && warnOnlyOnNativeDiffsInCi && !allowNative &&
   //    !canPrompt.
-  if (layoutReliefApplies) {
-    verify(() => logger.warn(_layoutNoiseWarning)).called(1);
+  if (appleCiWarnOnlyApplies) {
+    verify(() => logger.warn(_appleCiWarnOnlyWarning)).called(1);
   } else {
-    verifyNever(() => logger.warn(_layoutNoiseWarning));
+    verifyNever(() => logger.warn(_appleCiWarnOnlyWarning));
   }
 
   // 5. Progress always completes cleanly once when changedFiles succeeds.
@@ -378,7 +380,7 @@ void main() {
 
       for (final nativeKind in _NativeDiffKind.values) {
         for (final confirmNativeChanges in bools) {
-          for (final warnOnlyOnLayoutNoise in bools) {
+          for (final warnOnlyOnNativeDiffsInCi in bools) {
             for (final hasAsset in bools) {
               for (final allowNative in bools) {
                 for (final allowAsset in bools) {
@@ -401,7 +403,7 @@ void main() {
                         releaseArchive: releaseArchive,
                         nativeKind: nativeKind,
                         confirmNativeChanges: confirmNativeChanges,
-                        warnOnlyOnLayoutNoise: warnOnlyOnLayoutNoise,
+                        warnOnlyOnNativeDiffsInCi: warnOnlyOnNativeDiffsInCi,
                         hasAsset: hasAsset,
                         allowNative: allowNative,
                         allowAsset: allowAsset,
@@ -865,122 +867,127 @@ void main() {
   });
 
   group('ApplePodfileLockPatcherMixin exhaustive matrix', () {
-    test('gates warnOnlyOnLayoutNoise and logs across all 24 states', () async {
-      final parser = _buildPatchArgParser();
-      const hashes = <String?>[null, 'hash_a', 'hash_b'];
-      var combinations = 0;
+    test(
+      'gates warnOnlyOnNativeDiffsInCi and logs across all 24 states',
+      () async {
+        final parser = _buildPatchArgParser();
+        const hashes = <String?>[null, 'hash_a', 'hash_b'];
+        var combinations = 0;
 
-      for (final releaseHash in <String?>[null, 'hash_a']) {
-        for (final localHash in hashes) {
-          for (final hasNative in [false, true]) {
-            for (final allowNative in [false, true]) {
-              combinations++;
-              final events = <String>[];
-              final logger = MockShorebirdLogger();
-              when(() => logger.info(any())).thenAnswer((inv) {
-                events.add('info:${inv.positionalArguments.first}');
-              });
-              when(() => logger.warn(any())).thenAnswer((inv) {
-                events.add('warn:${inv.positionalArguments.first}');
-              });
+        for (final releaseHash in <String?>[null, 'hash_a']) {
+          for (final localHash in hashes) {
+            for (final hasNative in [false, true]) {
+              for (final allowNative in [false, true]) {
+                combinations++;
+                final events = <String>[];
+                final logger = MockShorebirdLogger();
+                when(() => logger.info(any())).thenAnswer((inv) {
+                  events.add('info:${inv.positionalArguments.first}');
+                });
+                when(() => logger.warn(any())).thenAnswer((inv) {
+                  events.add('warn:${inv.positionalArguments.first}');
+                });
 
-              final fakeChecker = _RecordingPatchDiffChecker(
-                result: DiffStatus(
-                  hasAssetChanges: false,
-                  hasNativeChanges: hasNative,
-                ),
-                onCall: () => events.add('confirmUnpatchableDiffs'),
-              );
-
-              final argResults = parser.parse([
-                if (allowNative) '--allow-native-diffs',
-              ]);
-              final patcher = _HarnessApplePatcher(
-                argResults: argResults,
-                argParser: parser,
-                flavor: null,
-                target: null,
-                releaseType: ReleaseType.ios,
-                localPodfileLockHash: localHash,
-              );
-
-              final releaseArtifact = ReleaseArtifact(
-                id: 1,
-                releaseId: 1,
-                arch: 'xcarchive',
-                platform: ReleasePlatform.ios,
-                hash: 'release-hash',
-                size: 100,
-                url: 'https://example.com/release.xcarchive',
-                podfileLockHash: releaseHash,
-                canSideload: false,
-              );
-
-              final status = await runScoped(
-                () => patcher.assertUnpatchableDiffs(
-                  releaseArtifact: releaseArtifact,
-                  releaseArchive: releaseArchive,
-                  patchArchive: localArchive,
-                ),
-                values: {
-                  loggerRef.overrideWith(() => logger),
-                  patchDiffCheckerRef.overrideWith(() => fakeChecker),
-                },
-              );
-
-              final podfileLockChanged =
-                  releaseHash != null && localHash != releaseHash;
-              final label =
-                  'releaseHash=$releaseHash localHash=$localHash '
-                  'hasNative=$hasNative allowNative=$allowNative';
-
-              expect(status.hasNativeChanges, hasNative, reason: label);
-              expect(
-                fakeChecker.lastWarnOnlyOnLayoutNoise,
-                !podfileLockChanged,
-                reason: label,
-              );
-              expect(
-                fakeChecker.lastAllowNativeChanges,
-                allowNative,
-                reason: label,
-              );
-
-              if (podfileLockChanged) {
-                expect(
-                  fakeChecker.lastNativeChangeWarning,
-                  startsWith('Your ios/Podfile.lock is different'),
-                  reason: label,
+                final fakeChecker = _RecordingPatchDiffChecker(
+                  result: DiffStatus(
+                    hasAssetChanges: false,
+                    hasNativeChanges: hasNative,
+                  ),
+                  onCall: () => events.add('confirmUnpatchableDiffs'),
                 );
-              } else {
-                expect(
-                  fakeChecker.lastNativeChangeWarning,
-                  isNull,
-                  reason: label,
-                );
-              }
 
-              if (podfileLockChanged && !hasNative) {
+                final argResults = parser.parse([
+                  if (allowNative) '--allow-native-diffs',
+                ]);
+                final patcher = _HarnessApplePatcher(
+                  argResults: argResults,
+                  argParser: parser,
+                  flavor: null,
+                  target: null,
+                  releaseType: ReleaseType.ios,
+                  localPodfileLockHash: localHash,
+                );
+
+                final releaseArtifact = ReleaseArtifact(
+                  id: 1,
+                  releaseId: 1,
+                  arch: 'xcarchive',
+                  platform: ReleasePlatform.ios,
+                  hash: 'release-hash',
+                  size: 100,
+                  url: 'https://example.com/release.xcarchive',
+                  podfileLockHash: releaseHash,
+                  canSideload: false,
+                );
+
+                final status = await runScoped(
+                  () => patcher.assertUnpatchableDiffs(
+                    releaseArtifact: releaseArtifact,
+                    releaseArchive: releaseArchive,
+                    patchArchive: localArchive,
+                  ),
+                  values: {
+                    loggerRef.overrideWith(() => logger),
+                    patchDiffCheckerRef.overrideWith(() => fakeChecker),
+                  },
+                );
+
+                final podfileLockChanged =
+                    releaseHash != null && localHash != releaseHash;
+                final label =
+                    'releaseHash=$releaseHash localHash=$localHash '
+                    'hasNative=$hasNative allowNative=$allowNative';
+
+                expect(status.hasNativeChanges, hasNative, reason: label);
                 expect(
-                  events.any((e) => e.startsWith('info:Your ios/Podfile.lock')),
-                  isTrue,
+                  fakeChecker.lastWarnOnlyOnNativeDiffsInCi,
+                  !podfileLockChanged,
                   reason: label,
                 );
                 expect(
-                  events.any((e) => e.startsWith('warn:')),
-                  isFalse,
+                  fakeChecker.lastAllowNativeChanges,
+                  allowNative,
                   reason: label,
                 );
-              } else {
-                expect(events, ['confirmUnpatchableDiffs'], reason: label);
+
+                if (podfileLockChanged) {
+                  expect(
+                    fakeChecker.lastNativeChangeWarning,
+                    startsWith('Your ios/Podfile.lock is different'),
+                    reason: label,
+                  );
+                } else {
+                  expect(
+                    fakeChecker.lastNativeChangeWarning,
+                    isNull,
+                    reason: label,
+                  );
+                }
+
+                if (podfileLockChanged && !hasNative) {
+                  expect(
+                    events.any(
+                      (e) => e.startsWith('info:Your ios/Podfile.lock'),
+                    ),
+                    isTrue,
+                    reason: label,
+                  );
+                  expect(
+                    events.any((e) => e.startsWith('warn:')),
+                    isFalse,
+                    reason: label,
+                  );
+                } else {
+                  expect(events, ['confirmUnpatchableDiffs'], reason: label);
+                }
               }
             }
           }
         }
-      }
 
-      expect(combinations, 24);
-    });
+        expect(combinations, 24);
+      },
+    );
   });
 
   group('Platform x asset-gating x Patcher.allowAssetDiffs matrix', () {
@@ -1201,7 +1208,7 @@ class _RecordingPatchDiffChecker extends PatchDiffChecker {
 
   final DiffStatus result;
   final void Function() onCall;
-  bool? lastWarnOnlyOnLayoutNoise;
+  bool? lastWarnOnlyOnNativeDiffsInCi;
   bool? lastAllowNativeChanges;
   String? lastNativeChangeWarning;
 
@@ -1216,10 +1223,10 @@ class _RecordingPatchDiffChecker extends PatchDiffChecker {
     bool confirmAssetChanges = true,
     bool confirmNativeChanges = true,
     bool showDexDiff = false,
-    bool warnOnlyOnLayoutNoise = false,
+    bool warnOnlyOnNativeDiffsInCi = false,
     String? nativeChangeWarning,
   }) async {
-    lastWarnOnlyOnLayoutNoise = warnOnlyOnLayoutNoise;
+    lastWarnOnlyOnNativeDiffsInCi = warnOnlyOnNativeDiffsInCi;
     lastAllowNativeChanges = allowNativeChanges;
     lastNativeChangeWarning = nativeChangeWarning;
     onCall();

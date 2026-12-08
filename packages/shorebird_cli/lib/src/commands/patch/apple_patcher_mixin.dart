@@ -354,7 +354,7 @@ mixin ApplePodfileLockPatcherMixin on Patcher, ApplePatcherMixin {
           allowNativeChanges: allowNativeDiffs,
           bundleAssets: bundleAssets,
           confirmAssetChanges: confirmAssetChanges,
-          warnOnlyOnLayoutNoise: !podfileLockChanged,
+          warnOnlyOnNativeDiffsInCi: !podfileLockChanged,
           nativeChangeWarning: podfileLockChanged
               ? '''
 Your $podfileLockRelativePath is different from the one used to build the release.

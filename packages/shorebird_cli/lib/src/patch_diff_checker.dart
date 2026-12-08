@@ -170,7 +170,7 @@ class PatchDiffChecker {
     bool confirmAssetChanges = true,
     bool confirmNativeChanges = true,
     bool showDexDiff = false,
-    bool warnOnlyOnLayoutNoise = false,
+    bool warnOnlyOnNativeDiffsInCi = false,
     String? nativeChangeWarning,
   }) async {
     final progress = logger.progress(
@@ -213,16 +213,15 @@ class PatchDiffChecker {
 
     if (status.hasNativeChanges && confirmNativeChanges) {
       final nativeDiff = archiveDiffer.nativeFileSetDiff(contentDiffs);
-      final isNonBlockingLayoutNoise =
+      final isNonBlockingNativeDiff =
           !canPrompt &&
-          warnOnlyOnLayoutNoise &&
-          contentDiffs is AppleFileSetDiff &&
-          contentDiffs.isLayoutNoiseOnly(nativeDiff);
+          warnOnlyOnNativeDiffsInCi &&
+          contentDiffs is AppleFileSetDiff;
 
       const nativeMessage =
           'Your app contains native changes, which cannot be applied with a '
           'patch.';
-      if (!allowNativeChanges && !canPrompt && !isNonBlockingLayoutNoise) {
+      if (!allowNativeChanges && !canPrompt && !isNonBlockingNativeDiff) {
         logger.err(nativeMessage);
       } else {
         logger.warn(nativeMessage);
@@ -331,10 +330,12 @@ If you don't know why you're seeing this, visit our troubleshooting page at ${na
 
       if (!allowNativeChanges) {
         if (!canPrompt) {
-          if (isNonBlockingLayoutNoise) {
+          if (isNonBlockingNativeDiff) {
             logger.warn(
-              'Continuing without prompting because only Apple build layout '
-              'differences were detected and dependencies match the release.',
+              'Continuing without prompting because Apple native diffs are '
+              'currently warn-only in non-interactive environments. '
+              'Verify that your Dart code does not rely on these native '
+              'changes.',
             );
           } else {
             blocked.add(UnpatchableChange.native);

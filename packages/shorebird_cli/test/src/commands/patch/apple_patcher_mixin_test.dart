@@ -692,7 +692,7 @@ void main() {
             allowNativeChanges: any(named: 'allowNativeChanges'),
             bundleAssets: any(named: 'bundleAssets'),
             confirmAssetChanges: any(named: 'confirmAssetChanges'),
-            warnOnlyOnLayoutNoise: any(named: 'warnOnlyOnLayoutNoise'),
+            warnOnlyOnNativeDiffsInCi: any(named: 'warnOnlyOnNativeDiffsInCi'),
             nativeChangeWarning: any(named: 'nativeChangeWarning'),
           ),
         ).thenAnswer(
@@ -726,7 +726,9 @@ void main() {
             allowNativeChanges: any(named: 'allowNativeChanges'),
             bundleAssets: any(named: 'bundleAssets'),
             confirmAssetChanges: any(named: 'confirmAssetChanges'),
-            warnOnlyOnLayoutNoise: captureAny(named: 'warnOnlyOnLayoutNoise'),
+            warnOnlyOnNativeDiffsInCi: captureAny(
+              named: 'warnOnlyOnNativeDiffsInCi',
+            ),
             nativeChangeWarning: any(named: 'nativeChangeWarning'),
           ),
         ).captured.single;
@@ -742,7 +744,7 @@ void main() {
     );
 
     test(
-      'passes warnOnlyOnLayoutNoise: true and no nativeChangeWarning when '
+      'passes warnOnlyOnNativeDiffsInCi: true and no nativeChangeWarning when '
       'Podfile.lock matches',
       () async {
         when(
@@ -754,7 +756,7 @@ void main() {
             allowNativeChanges: any(named: 'allowNativeChanges'),
             bundleAssets: any(named: 'bundleAssets'),
             confirmAssetChanges: any(named: 'confirmAssetChanges'),
-            warnOnlyOnLayoutNoise: any(named: 'warnOnlyOnLayoutNoise'),
+            warnOnlyOnNativeDiffsInCi: any(named: 'warnOnlyOnNativeDiffsInCi'),
             nativeChangeWarning: any(named: 'nativeChangeWarning'),
           ),
         ).thenAnswer(
@@ -788,7 +790,7 @@ void main() {
             allowNativeChanges: any(named: 'allowNativeChanges'),
             bundleAssets: any(named: 'bundleAssets'),
             confirmAssetChanges: any(named: 'confirmAssetChanges'),
-            warnOnlyOnLayoutNoise: true,
+            warnOnlyOnNativeDiffsInCi: true,
           ),
         ).called(1);
         verifyNever(() => logger.warn(any()));
@@ -807,7 +809,7 @@ void main() {
             allowNativeChanges: any(named: 'allowNativeChanges'),
             bundleAssets: any(named: 'bundleAssets'),
             confirmAssetChanges: any(named: 'confirmAssetChanges'),
-            warnOnlyOnLayoutNoise: any(named: 'warnOnlyOnLayoutNoise'),
+            warnOnlyOnNativeDiffsInCi: any(named: 'warnOnlyOnNativeDiffsInCi'),
             nativeChangeWarning: any(named: 'nativeChangeWarning'),
           ),
         ).thenAnswer(
@@ -860,7 +862,7 @@ This may indicate that the patch contains native changes, which cannot be applie
           allowNativeChanges: any(named: 'allowNativeChanges'),
           bundleAssets: any(named: 'bundleAssets'),
           confirmAssetChanges: any(named: 'confirmAssetChanges'),
-          warnOnlyOnLayoutNoise: any(named: 'warnOnlyOnLayoutNoise'),
+          warnOnlyOnNativeDiffsInCi: any(named: 'warnOnlyOnNativeDiffsInCi'),
           nativeChangeWarning: any(named: 'nativeChangeWarning'),
         ),
       ).thenAnswer(
@@ -896,7 +898,7 @@ This may indicate that the patch contains native changes, which cannot be applie
           allowNativeChanges: any(named: 'allowNativeChanges'),
           bundleAssets: true,
           confirmAssetChanges: false,
-          warnOnlyOnLayoutNoise: true,
+          warnOnlyOnNativeDiffsInCi: true,
         ),
       ).called(1);
     });
