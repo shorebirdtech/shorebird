@@ -191,10 +191,9 @@ void main() {
           expect(patcher.allowAssetDiffs, isFalse);
 
           patcher.bundleAssets = false;
-          when(() => args['assets']).thenReturn(false);
+          when(() => args['allow-asset-diffs']).thenReturn(false);
           expect(patcher.allowAssetDiffs, isFalse);
 
-          when(() => args['assets']).thenReturn(true);
           when(() => args['allow-asset-diffs']).thenReturn(true);
           expect(patcher.allowAssetDiffs, isTrue);
         },

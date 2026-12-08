@@ -5323,7 +5323,7 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
         );
 
         test(
-          'prints exact bytes vs cap, --no-assets, and contact@shorebird.dev '
+          'prints exact bytes vs cap and contact@shorebird.dev '
           'on 413 and does not promote',
           () async {
             final assetPlan = const AssetPatchPlanner().plan(
@@ -5377,8 +5377,8 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               () => logger.info(
                 any(
                   that: allOf(
-                    contains('--no-assets'),
                     contains('contact@shorebird.dev'),
+                    isNot(contains('--no-assets')),
                   ),
                 ),
               ),

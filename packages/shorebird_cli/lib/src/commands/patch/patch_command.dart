@@ -135,12 +135,6 @@ To target the latest release (e.g. the release that was most recently updated) u
         negatable: false,
       )
       ..addFlag(
-        'assets',
-        defaultsTo: true,
-        help: 'Include changed Flutter assets in the patch when supported.',
-        hide: true,
-      )
-      ..addFlag(
         'allow-build-flag-diffs',
         help: allowBuildFlagDiffsHelpText,
         negatable: false,
@@ -287,8 +281,9 @@ Without this, the first few differing instructions of the first ten changed meth
 
   /// Warning message for when asset diffs are detected.
   static final allowAssetDiffsHelpText = '''
-Patch even if asset diffs are detected.
-NOTE: this is ${styleBold.wrap('not')} recommended. Asset changes cannot be included in a patch can cause your app to behave unexpectedly.''';
+Patch even if unpatchable asset diffs are detected.
+When asset patching is enabled for a release, Flutter assets are patched automatically and this flag only applies to unsupported platforms, older Flutter releases, or non-flutter_assets changes (such as Assets.car or Android res/).
+NOTE: this is ${styleBold.wrap('not')} recommended. Unpatchable asset changes are not included in a patch and can cause your app to behave unexpectedly.''';
 
   /// Help text for the flag to patch despite build flag diffs.
   static final allowBuildFlagDiffsHelpText = '''
@@ -365,10 +360,6 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
 
   /// Whether to allow changes in assets (--allow-asset-diffs).
   bool get allowAssetDiffs => results['allow-asset-diffs'] == true;
-
-  /// Whether to bundle changed Flutter assets when supported (--assets /
-  /// --no-assets).
-  bool get includeAssets => results['assets'] != false;
 
   /// Whether to patch despite build flags that differ from the release's
   /// (--allow-build-flag-diffs).
@@ -1567,7 +1558,6 @@ Building patch with Flutter $flutterVersionString
 
     final shouldBundleAssets =
         release.supportsAssets &&
-        includeAssets &&
         addToPatchNumber == null &&
         AssetExtractor.supportsReleaseType(patcher.releaseType);
     patcher
