@@ -10,6 +10,7 @@ import 'package:shorebird_cli/src/archive_analysis/file_set_diff.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_documentation.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
+import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
 
 /// Hint shown when a user can bypass a native-diff warning interactively.
 const String allowNativeDiffsHint =
@@ -97,6 +98,7 @@ class DiffStatus {
   const DiffStatus({
     required this.hasAssetChanges,
     required this.hasNativeChanges,
+    this.nativeDiffSummary,
   });
 
   /// Whether the patch contains asset changes.
@@ -104,6 +106,10 @@ class DiffStatus {
 
   /// Whether the patch contains native code changes.
   final bool hasNativeChanges;
+
+  /// Privacy-safe aggregate summary of Apple Mach-O native differences, or
+  /// `null` when no Mach-O diffs were present.
+  final Json? nativeDiffSummary;
 }
 
 /// A kind of change a patch can't carry.
@@ -189,13 +195,40 @@ class PatchDiffChecker {
     }
     progress.complete();
 
+    final hasAssetChanges = archiveDiffer.containsPotentiallyBreakingAssetDiffs(
+      contentDiffs,
+    );
+    final hasNativeChanges = archiveDiffer
+        .containsPotentiallyBreakingNativeDiffs(contentDiffs);
+
+    // Where the CLI can't prompt, a change the user didn't allow fails the
+    // patch, so its message is an error, not a warning.
+    final canPrompt = shorebirdEnv.canAcceptUserInput;
+    final needNativeDiff =
+        (hasNativeChanges && confirmNativeChanges) ||
+        (contentDiffs is AppleFileSetDiff &&
+            contentDiffs.machODiffResults.isNotEmpty);
+    final nativeDiff = needNativeDiff
+        ? archiveDiffer.nativeFileSetDiff(contentDiffs)
+        : null;
+    final isNonBlockingNativeDiff =
+        hasNativeChanges &&
+        confirmNativeChanges &&
+        !canPrompt &&
+        warnOnlyOnNativeDiffsInCi &&
+        contentDiffs is AppleFileSetDiff;
+    final nativeDiffSummary =
+        contentDiffs is AppleFileSetDiff && nativeDiff != null
+        ? contentDiffs.nativeDiffSummary(
+            nativeDiff: nativeDiff,
+            warnedOnly: isNonBlockingNativeDiff && !allowNativeChanges,
+          )
+        : null;
+
     final status = DiffStatus(
-      hasAssetChanges: archiveDiffer.containsPotentiallyBreakingAssetDiffs(
-        contentDiffs,
-      ),
-      hasNativeChanges: archiveDiffer.containsPotentiallyBreakingNativeDiffs(
-        contentDiffs,
-      ),
+      hasAssetChanges: hasAssetChanges,
+      hasNativeChanges: hasNativeChanges,
+      nativeDiffSummary: nativeDiffSummary,
     );
     final hasUnpatchableAssetChanges = bundleAssets
         ? archiveDiffer.containsPotentiallyBreakingAssetDiffs(
@@ -204,19 +237,12 @@ class PatchDiffChecker {
           )
         : status.hasAssetChanges;
 
-    // Where the CLI can't prompt, a change the user didn't allow fails the
-    // patch, so its message is an error, not a warning.
-    final canPrompt = shorebirdEnv.canAcceptUserInput;
     // Changes that fail the patch, collected so the error names every flag
     // the user needs rather than one per run.
     final blocked = <UnpatchableChange>{};
 
     if (status.hasNativeChanges && confirmNativeChanges) {
-      final nativeDiff = archiveDiffer.nativeFileSetDiff(contentDiffs);
-      final isNonBlockingNativeDiff =
-          !canPrompt &&
-          warnOnlyOnNativeDiffsInCi &&
-          contentDiffs is AppleFileSetDiff;
+      final nativeDiffForLog = nativeDiff!;
 
       const nativeMessage =
           'Your app contains native changes, which cannot be applied with a '
@@ -226,13 +252,13 @@ class PatchDiffChecker {
       } else {
         logger.warn(nativeMessage);
       }
-      logger.info(yellow.wrap(nativeDiff.prettyString));
+      logger.info(yellow.wrap(nativeDiffForLog.prettyString));
 
       // Show detailed DEX diff information if available.
       var dexDetailWasHidden = false;
       if (contentDiffs is AndroidFileSetDiff &&
           contentDiffs.dexDiffResults.isNotEmpty) {
-        for (final dexPath in nativeDiff.changedPaths.where(
+        for (final dexPath in nativeDiffForLog.changedPaths.where(
           (p) => p.endsWith('.dex'),
         )) {
           final dexResult = contentDiffs.dexDiffResults[dexPath];
@@ -257,7 +283,7 @@ class PatchDiffChecker {
       // Show detailed ELF (.so) diff information if available.
       if (contentDiffs is AndroidFileSetDiff &&
           contentDiffs.elfDiffResults.isNotEmpty) {
-        for (final elfPath in nativeDiff.changedPaths.where(
+        for (final elfPath in nativeDiffForLog.changedPaths.where(
           (p) => p.endsWith('.so'),
         )) {
           final elfResult = contentDiffs.elfDiffResults[elfPath];
@@ -288,7 +314,7 @@ class PatchDiffChecker {
       // Show detailed Mach-O diff information if available.
       if (contentDiffs is AppleFileSetDiff &&
           contentDiffs.machODiffResults.isNotEmpty) {
-        for (final machOPath in nativeDiff.changedPaths) {
+        for (final machOPath in nativeDiffForLog.changedPaths) {
           final machOResult = contentDiffs.machODiffResults[machOPath];
           if (machOResult != null) {
             logger.info(

@@ -70,6 +70,35 @@ class AppleFileSetDiff extends FileSetDiff {
           difference.codeDiff?.isDataOffsetOnly ?? false,
         _ => false,
       };
+
+  /// Returns a privacy-safe summary of the Mach-O differences in this diff, or
+  /// `null` if no Mach-O diff results are present.
+  ///
+  /// Contains only integer counts per `MachODifferenceKind.name` and booleans;
+  /// never symbol names, C strings, section names, file paths, or binary bytes.
+  Map<String, dynamic>? nativeDiffSummary({
+    required FileSetDiff nativeDiff,
+    required bool warnedOnly,
+  }) {
+    if (machODiffResults.isEmpty) return null;
+    final breakingCounts = <String, int>{};
+    final safeCounts = <String, int>{};
+    for (final result in machODiffResults.values) {
+      for (final diff in result.breakingDifferences) {
+        breakingCounts[diff.kind.name] =
+            (breakingCounts[diff.kind.name] ?? 0) + 1;
+      }
+      for (final diff in result.safeDifferences) {
+        safeCounts[diff.kind.name] = (safeCounts[diff.kind.name] ?? 0) + 1;
+      }
+    }
+    return <String, dynamic>{
+      'breaking_counts': breakingCounts,
+      'safe_counts': safeCounts,
+      'is_layout_noise_only': isLayoutNoiseOnly(nativeDiff),
+      'warned_only': warnedOnly,
+    };
+  }
 }
 
 /// {@template apple_archive_differ}

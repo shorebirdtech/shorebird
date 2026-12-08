@@ -2031,6 +2031,7 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
       // null-as-omitted.
       buildTraceSummary: buildTraceSession.summary?.toJson(),
       attemptedAssetBytes: _attemptedAssetBytes,
+      nativeDiffSummary: diffStatus.nativeDiffSummary,
     );
     return patcher.updatedCreatePatchMetadata(baseMetadata);
   }

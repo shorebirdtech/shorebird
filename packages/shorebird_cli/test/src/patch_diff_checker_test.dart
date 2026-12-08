@@ -840,6 +840,15 @@ Remove these lines before your next release'''),
               );
 
               expect(status.hasNativeChanges, isTrue);
+              expect(
+                status.nativeDiffSummary,
+                equals({
+                  'breaking_counts': {'functionCodeChanged': 1},
+                  'safe_counts': <String, int>{},
+                  'is_layout_noise_only': false,
+                  'warned_only': true,
+                }),
+              );
               verify(
                 () => logger.warn(
                   'Your app contains native changes, which cannot be applied '
@@ -904,6 +913,36 @@ Remove these lines before your next release'''),
                     {UnpatchableChange.native},
                   ),
                 ),
+              );
+            },
+          );
+
+          test(
+            'populates nativeDiffSummary even when allowNativeChanges is true',
+            () async {
+              final status = await runCheck(
+                appleDiffWith(const [
+                  MachODifference(
+                    kind: MachODifferenceKind.dataChanged,
+                    description: 'Data section payload changed: __DATA,__const',
+                  ),
+                  MachODifference(
+                    kind: MachODifferenceKind.uuidChanged,
+                    description: 'UUID changed: 0000 -> 1111',
+                  ),
+                ]),
+                allowNativeChanges: true,
+              );
+
+              expect(status.hasNativeChanges, isTrue);
+              expect(
+                status.nativeDiffSummary,
+                equals({
+                  'breaking_counts': {'dataChanged': 1},
+                  'safe_counts': {'uuidChanged': 1},
+                  'is_layout_noise_only': true,
+                  'warned_only': false,
+                }),
               );
             },
           );
