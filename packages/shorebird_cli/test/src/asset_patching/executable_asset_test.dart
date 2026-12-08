@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:shorebird_cli/src/asset_patching/executable_asset.dart';
 import 'package:test/test.dart';
 
+import '../helpers.dart';
+
 /// A minimal stored (uncompressed) zip of [files]: local headers, central
 /// directory and end record, as `zip -0` writes them.
 Uint8List zipOf(Map<String, List<int>> files) {
@@ -63,6 +65,7 @@ String? scanInChunks(List<int> bytes, int size) {
 }
 
 void main() {
+  useTempWorkingDirectory();
   group('executablePathReason', () {
     test('refuses executable extensions, any case', () {
       for (final path in [
