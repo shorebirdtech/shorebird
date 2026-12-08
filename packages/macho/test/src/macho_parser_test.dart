@@ -1683,6 +1683,65 @@ void main() {
         });
       });
     });
+
+    group('export-trie symbol resolution (shorebird#4630)', () {
+      test(
+        'resolves regular export-trie offsets relative to __TEXT image base',
+        () {
+          final bytes = MachOBuilder.buildThin(
+            textSegmentVmaddr: 0x100000000,
+            textVmaddr: 0x100001000,
+            textInstructions: [
+              // _exported_fn at 0x100001000 (image offset 0x1000).
+              Arm64Encoder.movz(0, 1),
+              Arm64Encoder.ret(),
+              // _exported_helper at 0x100001008 (image offset 0x1008).
+              Arm64Encoder.movz(0, 2),
+              Arm64Encoder.ret(),
+            ],
+            exportedSymbols: const [
+              MachOExportedSymbol(
+                name: '_exported_fn',
+                flags: 0,
+                offset: 0x1000,
+              ),
+              MachOExportedSymbol(
+                name: '_exported_helper',
+                flags: 0,
+                offset: 0x1008,
+              ),
+              // Outside __TEXT,__text (header offset 0 and data offset) and
+              // re-export / absolute exports must not pollute __text names.
+              MachOExportedSymbol(name: '_header_sym', flags: 0, offset: 0),
+              MachOExportedSymbol(
+                name: '_data_sym',
+                flags: 0,
+                offset: 0x2000,
+              ),
+              MachOExportedSymbol(
+                name: '_reexport_sym',
+                flags: 0x08,
+                offset: 0,
+                reexportOrdinal: 1,
+                importedName: '_orig',
+              ),
+              MachOExportedSymbol(
+                name: '_abs_sym',
+                flags: 0x02,
+                offset: 0x1004,
+              ),
+            ],
+          );
+
+          final slice = parser.parse(bytes).slices.single;
+          final funcs = slice.resolveFunctions();
+          expect(funcs.map((f) => (f.name, f.address, f.size)), [
+            ('_exported_fn', 0x100001000, 8),
+            ('_exported_helper', 0x100001008, 8),
+          ]);
+        },
+      );
+    });
   });
 }
 
