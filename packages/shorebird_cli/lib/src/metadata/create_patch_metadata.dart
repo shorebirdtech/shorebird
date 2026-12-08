@@ -32,6 +32,7 @@ class CreatePatchMetadata extends Equatable {
     this.linkMetadata,
     this.buildTraceSummary,
     this.attemptedAssetBytes,
+    this.nativeDiffSummary,
   });
 
   // coverage:ignore-start
@@ -50,6 +51,7 @@ class CreatePatchMetadata extends Equatable {
     Json? linkMetadata,
     Json? buildTraceSummary,
     int? attemptedAssetBytes,
+    Json? nativeDiffSummary,
     BuildEnvironmentMetadata? environment,
   }) => CreatePatchMetadata(
     releasePlatform: releasePlatform,
@@ -64,6 +66,7 @@ class CreatePatchMetadata extends Equatable {
     linkMetadata: linkMetadata,
     buildTraceSummary: buildTraceSummary,
     attemptedAssetBytes: attemptedAssetBytes,
+    nativeDiffSummary: nativeDiffSummary,
     environment: environment ?? BuildEnvironmentMetadata.forTest(),
   );
   // coverage:ignore-end
@@ -90,6 +93,7 @@ class CreatePatchMetadata extends Equatable {
     Json? linkMetadata,
     Json? buildTraceSummary,
     int? attemptedAssetBytes,
+    Json? nativeDiffSummary,
     BuildEnvironmentMetadata? environment,
   }) => CreatePatchMetadata(
     releasePlatform: releasePlatform ?? this.releasePlatform,
@@ -107,6 +111,7 @@ class CreatePatchMetadata extends Equatable {
     linkMetadata: linkMetadata ?? this.linkMetadata,
     buildTraceSummary: buildTraceSummary ?? this.buildTraceSummary,
     attemptedAssetBytes: attemptedAssetBytes ?? this.attemptedAssetBytes,
+    nativeDiffSummary: nativeDiffSummary ?? this.nativeDiffSummary,
     environment: environment ?? this.environment,
   );
 
@@ -183,6 +188,14 @@ class CreatePatchMetadata extends Equatable {
   /// Total unique changed asset bytes planned for this patch, if any.
   final int? attemptedAssetBytes;
 
+  /// Privacy-safe aggregate summary of Apple Mach-O native differences, if any.
+  ///
+  /// Contains only integer counts per `MachODifferenceKind.name`
+  /// (`breaking_counts`, `safe_counts`) and booleans (`is_layout_noise_only`,
+  /// `warned_only`). Never contains symbol names, C strings, section names,
+  /// file paths, or binary bytes.
+  final Json? nativeDiffSummary;
+
   @override
   List<Object?> get props => [
     releasePlatform,
@@ -198,5 +211,6 @@ class CreatePatchMetadata extends Equatable {
     environment,
     buildTraceSummary,
     attemptedAssetBytes,
+    nativeDiffSummary,
   ];
 }

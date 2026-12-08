@@ -58,6 +58,10 @@ CreatePatchMetadata _$CreatePatchMetadataFromJson(
         'attempted_asset_bytes',
         (v) => (v as num?)?.toInt(),
       ),
+      nativeDiffSummary: $checkedConvert(
+        'native_diff_summary',
+        (v) => v as Map<String, dynamic>?,
+      ),
     );
     return val;
   },
@@ -74,6 +78,7 @@ CreatePatchMetadata _$CreatePatchMetadataFromJson(
     'linkMetadata': 'link_metadata',
     'buildTraceSummary': 'build_trace_summary',
     'attemptedAssetBytes': 'attempted_asset_bytes',
+    'nativeDiffSummary': 'native_diff_summary',
   },
 );
 
@@ -93,4 +98,5 @@ Map<String, dynamic> _$CreatePatchMetadataToJson(
   'environment': instance.environment.toJson(),
   'build_trace_summary': instance.buildTraceSummary,
   'attempted_asset_bytes': instance.attemptedAssetBytes,
+  'native_diff_summary': instance.nativeDiffSummary,
 };
