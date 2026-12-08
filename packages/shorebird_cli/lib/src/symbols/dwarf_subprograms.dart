@@ -15,6 +15,9 @@ const _dwAtName = 0x03;
 const _dwAtLowPc = 0x11;
 const _dwAtHighPc = 0x12;
 const _dwAtLinkageName = 0x6e;
+const _dwAtAbstractOrigin = 0x31;
+const _dwFormRefAddr = 0x10;
+const _dwAtSpecification = 0x47;
 const _dwAtStrOffsetsBase = 0x72;
 const _dwAtAddrBase = 0x73;
 const _dwAtMipsLinkageName = 0x2007;
@@ -66,11 +69,26 @@ class _DwarfSubprogramParser {
   final int baseAddress;
   final _abbrevCache = <int, Map<int, _Abbrev>>{};
 
+  /// Names of subprogram DIEs, by their offset in `.debug_info`.
+  final _names = <int, String>{};
+
+  /// For a nameless subprogram DIE, the DIE its name comes from.
+  final _origins = <int, int>{};
+
+  /// Ranges whose name is on another DIE (`DW_AT_abstract_origin` or
+  /// `DW_AT_specification`). Dart's gen_snapshot emits every compiled
+  /// function this way: the name on an abstract `DW_INL_inlined` DIE, the
+  /// address range on a concrete DIE that points to it. Resolved once every
+  /// unit is read, since the reference may point forward or into another
+  /// unit.
+  final _pending = <({int start, int size, int origin})>[];
+
   List<SbsymbolsRange> parse(Uint8List debugInfo) {
     final ranges = <SbsymbolsRange>[];
     final info = _DwarfReader(debugInfo);
 
     while (info.remaining >= 4) {
+      final unitStart = info.offset;
       final int unitLength;
       final bool is64Bit;
       try {
@@ -97,12 +115,37 @@ class _DwarfSubprogramParser {
       }
       final cu = _DwarfReader(debugInfo, info.offset, unitEnd);
       info.offset = unitEnd;
-      _readUnit(cu, is64Bit ? 8 : 4, ranges);
+      _readUnit(cu, unitStart, is64Bit ? 8 : 4, ranges);
+    }
+    for (final pending in _pending) {
+      final name = _resolveName(pending.origin);
+      if (name != null) {
+        ranges.add((start: pending.start, size: pending.size, name: name));
+      }
     }
     return ranges;
   }
 
-  void _readUnit(_DwarfReader cu, int offsetSize, List<SbsymbolsRange> ranges) {
+  /// The name of the DIE at [offset], following up to 8 nameless
+  /// `DW_AT_abstract_origin`/`DW_AT_specification` links.
+  String? _resolveName(int offset) {
+    var current = offset;
+    for (var hops = 0; hops < 8; hops++) {
+      final name = _names[current];
+      if (name != null) return name;
+      final next = _origins[current];
+      if (next == null) return null;
+      current = next;
+    }
+    return null;
+  }
+
+  void _readUnit(
+    _DwarfReader cu,
+    int unitStart,
+    int offsetSize,
+    List<SbsymbolsRange> ranges,
+  ) {
     try {
       final version = cu.readUint16();
       if (version < 2 || version > 5) return;
@@ -134,6 +177,7 @@ class _DwarfSubprogramParser {
       var addrBase = 0;
 
       while (!cu.isAtEnd) {
+        final dieOffset = cu.offset;
         final code = cu.readUleb128();
         if (code == 0) continue;
         final abbrev = abbrevs[code];
@@ -145,6 +189,7 @@ class _DwarfSubprogramParser {
 
         String? name;
         String? linkageName;
+        int? origin;
         int? lowPc;
         int? highPc;
         var highPcIsAddress = false;
@@ -162,6 +207,8 @@ class _DwarfSubprogramParser {
                   (attr.name == _dwAtName ||
                       attr.name == _dwAtLinkageName ||
                       attr.name == _dwAtMipsLinkageName ||
+                      attr.name == _dwAtAbstractOrigin ||
+                      attr.name == _dwAtSpecification ||
                       attr.name == _dwAtLowPc ||
                       attr.name == _dwAtHighPc));
 
@@ -190,6 +237,11 @@ class _DwarfSubprogramParser {
               case (_dwAtLinkageName || _dwAtMipsLinkageName)
                   when value is String:
                 linkageName = value;
+              case (_dwAtAbstractOrigin || _dwAtSpecification)
+                  when value is int && origin == null:
+                // ref_addr is an offset into .debug_info; the other
+                // reference forms are relative to the unit's header.
+                origin = form == _dwFormRefAddr ? value : unitStart + value;
               case _dwAtLowPc when value is int:
                 lowPc = value;
               case _dwAtHighPc when value is int:
@@ -200,22 +252,28 @@ class _DwarfSubprogramParser {
         }
 
         if (!isSub) continue;
-        final resolvedName = (name != null && name.isNotEmpty)
-            ? name
-            : linkageName;
-        if (resolvedName == null ||
-            resolvedName.isEmpty ||
-            lowPc == null ||
-            highPc == null) {
-          continue;
+        final ownName = (name != null && name.isNotEmpty) ? name : linkageName;
+        final resolvedName = (ownName == null || ownName.isEmpty)
+            ? null
+            : ownName;
+        if (resolvedName != null) {
+          _names[dieOffset] = resolvedName;
+        } else if (origin != null) {
+          _origins[dieOffset] = origin;
         }
+        if (lowPc == null || highPc == null) continue;
+        if (resolvedName == null && origin == null) continue;
         final size = highPcIsAddress ? highPc - lowPc : highPc;
         final start = baseAddress > 0 ? lowPc - baseAddress : lowPc;
         if (start >= 0 &&
             start <= _maxUint32 &&
             size > 0 &&
             size <= _maxUint32) {
-          ranges.add((start: start, size: size, name: resolvedName));
+          if (resolvedName != null) {
+            ranges.add((start: start, size: size, name: resolvedName));
+          } else {
+            _pending.add((start: start, size: size, origin: origin!));
+          }
         }
       }
     } on _DwarfParseException {
@@ -283,20 +341,28 @@ class _DwarfSubprogramParser {
         cu.skip(cu.readUint32());
       case 0x09 || 0x18: // block, exprloc
         cu.skip(cu.readUleb128());
-      case 0x0c || 0x11: // flag, ref1
+      case 0x0c: // flag
         cu.skip(1);
+      case 0x11: // ref1
+        return cu.readUint8();
       case 0x19: // flag_present
         return null;
       case 0x12: // ref2
-        cu.skip(2);
-      case 0x13 || 0x1c: // ref4, ref_sup4
+        return cu.readUint16();
+      case 0x13: // ref4
+        return cu.readUint32();
+      case 0x1c: // ref_sup4
         cu.skip(4);
-      case 0x14 || 0x20 || 0x24: // ref8, ref_sig8, ref_sup8
+      case 0x14: // ref8
+        return cu.readUint64();
+      case 0x20 || 0x24: // ref_sig8, ref_sup8
         cu.skip(8);
-      case 0x15 || 0x22 || 0x23: // ref_udata, loclistx, rnglistx
+      case 0x15: // ref_udata
+        return cu.readUleb128();
+      case 0x22 || 0x23: // loclistx, rnglistx
         cu.readUleb128();
-      case 0x10: // ref_addr
-        cu.skip(version == 2 ? addressSize : offsetSize);
+      case _dwFormRefAddr:
+        return cu.readOffset(version == 2 ? addressSize : offsetSize);
       case 0x1d || 0x1f: // strp_sup, line_strp
         cu.skip(offsetSize);
       default:
