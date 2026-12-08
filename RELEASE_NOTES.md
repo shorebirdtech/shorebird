@@ -4,6 +4,28 @@
 cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkishan appbundle proto tlsv kingdomseed Peetee Aditya serde bipatch GLES lipo impellerc cmdline symbolicate VoiceOver OverlayPortal Reorderable XCUITest rustls webpki xcconfig boringssl NSURLSession HttpURLConnection DWARF dSYM notarization ContextMenuButtonKind monorepos symlinked GHSA
  -->
 
+## 1.6.156 (December 8, 2026)
+
+- ✨ When asset patching is enabled, asset patches can carry up to 100 MiB of
+  changed assets, up from 5 MiB
+- ✨ iOS and macOS releases upload a symbol index from their dSYMs when crash
+  reporting is enabled, so native crash frames are symbolicated
+- 🐛 `.so`, `.dex` and framework files shipped as Flutter assets no longer flag
+  native changes
+- 🐛 The `Podfile.lock` warning shows before the native change prompt, and in CI
+  before the patch fails
+- 🐛 `shorebird patch ios` and `shorebird patch macos` no longer flag native
+  changes for unchanged exported functions or rebuilt `__DATE__` and `__TIME__`
+  strings
+- 🔧 When asset patching is enabled, `shorebird patch` always ships changed
+  `flutter_assets` on asset-capable releases, and the hidden `--no-assets` flag
+  is gone
+- 🔧 `shorebird patch ios`, `shorebird patch macos` and `shorebird patch
+  ios-framework` in CI warn and continue on native changes unless `Podfile.lock`
+  also changed
+
+Flutter 3.50.2 and Dart 3.14.2 are unchanged from 1.6.155.
+
 ## 1.6.155 (December 6, 2026)
 
 - ✨ `shorebird release --no-upload` saves a release manifest, `--export-dir`
