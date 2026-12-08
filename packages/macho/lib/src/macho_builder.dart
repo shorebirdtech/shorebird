@@ -185,6 +185,7 @@ abstract final class MachOBuilder {
     Uint8List? uuid,
     bool includeUuid = true,
     List<int>? textInstructions,
+    int textSegmentVmaddr = 0,
     int textVmaddr = 0x1000,
     List<String> objcClassNames = const [],
     List<String> objcSelectors = const [],
@@ -286,8 +287,9 @@ abstract final class MachOBuilder {
     final exportTrieBytes = exportedSymbols.isNotEmpty
         ? _encodeExportTrie(exportedSymbols)
         : Uint8List(0);
+    final textOffset = textVmaddr - textSegmentVmaddr;
     final funcStartsBytes = functionStartOffsets.isNotEmpty
-        ? _encodeFunctionStarts(functionStartOffsets, textVmaddr)
+        ? _encodeFunctionStarts(functionStartOffsets, textOffset)
         : Uint8List(0);
 
     // Pre-calculate load commands size.
@@ -379,8 +381,8 @@ abstract final class MachOBuilder {
     // 16 bytes, or at 0x1000 so fileoff matches vmaddr when textVmaddr >=
     // headerEnd.
     final headerAndCmdsEnd = _alignUp(32 + sizeofcmds, 16);
-    var fileCursor = textVmaddr >= headerAndCmdsEnd
-        ? textVmaddr
+    var fileCursor = textOffset >= headerAndCmdsEnd
+        ? textOffset
         : headerAndCmdsEnd;
     var vmCursor = textVmaddr;
 
@@ -478,7 +480,11 @@ abstract final class MachOBuilder {
     final linkeditVmaddr = _alignUp(vmCursor + 0x1000, 0x1000);
 
     final segmentLayouts = <({int vmaddr, int fileoff, int filesize})>[
-      (vmaddr: 0, fileoff: textSegFileOff, filesize: textSegFileSize),
+      (
+        vmaddr: textSegmentVmaddr,
+        fileoff: textSegFileOff,
+        filesize: textSegFileSize,
+      ),
       if (resolvedDataSects.isNotEmpty)
         (
           vmaddr: dataSegVmaddr,
@@ -554,14 +560,15 @@ abstract final class MachOBuilder {
 
     var cmdCursor = 32;
 
-    // Write __TEXT segment command (starts at vmaddr 0 covering the header).
+    // Write __TEXT segment command (starts at textSegmentVmaddr covering the
+    // header).
     cmdCursor = _writeSegment64Command(
       out: out,
       data: data,
       offset: cmdCursor,
       segname: '__TEXT',
-      vmaddr: 0,
-      vmsize: textVmaddr + textSegVmSize,
+      vmaddr: textSegmentVmaddr,
+      vmsize: textOffset + textSegVmSize,
       fileoff: textSegFileOff,
       filesize: textSegFileSize,
       maxprot: 5,

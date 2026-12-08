@@ -1336,7 +1336,6 @@ class _FixupTargetContext {
     MachOSlice? dsymSlice,
   }) {
     final result = <int, String>{};
-    final textStart = slice.textSection?.addr ?? 0;
     var textSegVmaddr = 0;
     for (final seg in slice.segments) {
       if (seg.name == '__TEXT') {
@@ -1359,9 +1358,8 @@ class _FixupTargetContext {
 
     addSymbols(slice.symbols);
     for (final exp in slice.exportedSymbols) {
-      if (!exp.isReexport && exp.name.isNotEmpty) {
-        final base = exp.offset < textStart ? textStart : textSegVmaddr;
-        result[base + exp.offset] = exp.name;
+      if (!exp.isReexport && !exp.isAbsolute && exp.name.isNotEmpty) {
+        result[textSegVmaddr + exp.offset] = exp.name;
       }
     }
     if (dsymSlice != null) addSymbols(dsymSlice.symbols);

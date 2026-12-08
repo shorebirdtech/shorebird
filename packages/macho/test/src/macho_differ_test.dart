@@ -1812,6 +1812,142 @@ void main() {
         );
       });
     });
+
+    group('export-trie image-base resolution (shorebird#4630)', () {
+      test(
+        'unchanged exported functions at 0x100000000 / 0x100001000 / 0x1000 '
+        'compare equal and native instruction changes stay breaking',
+        () {
+          Uint8List build({
+            required Uint8List uuid,
+            required int imm,
+          }) => MachOBuilder.buildThin(
+            uuid: uuid,
+            textSegmentVmaddr: 0x100000000,
+            textVmaddr: 0x100001000,
+            textInstructions: [
+              Arm64Encoder.movz(0, imm),
+              Arm64Encoder.ret(),
+            ],
+            exportedSymbols: const [
+              MachOExportedSymbol(
+                name: '_exported_fn',
+                flags: 0,
+                offset: 0x1000,
+              ),
+            ],
+          );
+
+          final base = build(uuid: MachOBuilder.defaultUuid, imm: 1);
+          final rebuilt = build(uuid: MachOBuilder.alternateUuid, imm: 1);
+          final changed = build(uuid: MachOBuilder.alternateUuid, imm: 2);
+
+          final equalResult = differ.diffBytes(base, rebuilt);
+          expect(equalResult.isSafe, isTrue);
+          expect(
+            equalResult.safeDifferences.map((d) => d.kind),
+            [MachODifferenceKind.uuidChanged],
+          );
+
+          final breakingResult = differ.diffBytes(base, changed);
+          expect(breakingResult.isSafe, isFalse);
+          expect(
+            breakingResult.breakingDifferences.map((d) => d.kind),
+            [MachODifferenceKind.functionCodeChanged],
+          );
+          expect(
+            breakingResult.breakingDifferences.single.description,
+            contains('_exported_fn'),
+          );
+        },
+      );
+
+      test(
+        'chained-fixup rebase targets resolve shifted export-trie symbols '
+        'against __TEXT image base',
+        () {
+          // Old: _exported_fn at 0x100001000 (offset 0x1000), _other at 0x1008.
+          // New: _other at 0x100001000 (offset 0x1000), _exported_fn at 0x1008.
+          final oldBytes = MachOBuilder.buildThin(
+            textSegmentVmaddr: 0x100000000,
+            textVmaddr: 0x100001000,
+            textInstructions: [
+              Arm64Encoder.movz(0, 1),
+              Arm64Encoder.ret(),
+              Arm64Encoder.movz(0, 2),
+              Arm64Encoder.ret(),
+            ],
+            exportedSymbols: const [
+              MachOExportedSymbol(
+                name: '_exported_fn',
+                flags: 0,
+                offset: 0x1000,
+              ),
+              MachOExportedSymbol(name: '_other', flags: 0, offset: 0x1008),
+            ],
+            constSections: {'__DATA,__const': Uint8List(8)},
+            chainedFixups: const [
+              MachOChainedFixup.rebase(address: 0x100002000, target: 0x1000),
+            ],
+          );
+          final shiftedBytes = MachOBuilder.buildThin(
+            textSegmentVmaddr: 0x100000000,
+            textVmaddr: 0x100001000,
+            textInstructions: [
+              Arm64Encoder.movz(0, 2),
+              Arm64Encoder.ret(),
+              Arm64Encoder.movz(0, 1),
+              Arm64Encoder.ret(),
+            ],
+            exportedSymbols: const [
+              MachOExportedSymbol(name: '_other', flags: 0, offset: 0x1000),
+              MachOExportedSymbol(
+                name: '_exported_fn',
+                flags: 0,
+                offset: 0x1008,
+              ),
+            ],
+            constSections: {'__DATA,__const': Uint8List(8)},
+            chainedFixups: const [
+              MachOChainedFixup.rebase(address: 0x100002000, target: 0x1008),
+            ],
+          );
+          final swappedTargetBytes = MachOBuilder.buildThin(
+            textSegmentVmaddr: 0x100000000,
+            textVmaddr: 0x100001000,
+            textInstructions: [
+              Arm64Encoder.movz(0, 2),
+              Arm64Encoder.ret(),
+              Arm64Encoder.movz(0, 1),
+              Arm64Encoder.ret(),
+            ],
+            exportedSymbols: const [
+              MachOExportedSymbol(name: '_other', flags: 0, offset: 0x1000),
+              MachOExportedSymbol(
+                name: '_exported_fn',
+                flags: 0,
+                offset: 0x1008,
+              ),
+            ],
+            constSections: {'__DATA,__const': Uint8List(8)},
+            chainedFixups: const [
+              MachOChainedFixup.rebase(address: 0x100002000, target: 0x1000),
+            ],
+          );
+
+          final shiftedResult = differ.diffBytes(oldBytes, shiftedBytes);
+          expect(shiftedResult.isSafe, isTrue);
+          expect(shiftedResult.differences, isEmpty);
+
+          final swappedResult = differ.diffBytes(oldBytes, swappedTargetBytes);
+          expect(swappedResult.isSafe, isFalse);
+          expect(
+            swappedResult.breakingDifferences.map((d) => d.kind),
+            [MachODifferenceKind.dataChanged],
+          );
+        },
+      );
+    });
   });
 }
 

@@ -485,6 +485,10 @@ class MachOExportedSymbol {
 
   /// Whether this export re-exports a symbol from a dependent dylib.
   bool get isReexport => (flags & 0x08) != 0;
+
+  /// Whether this export is an absolute symbol
+  /// (`EXPORT_SYMBOL_FLAGS_KIND_ABSOLUTE`).
+  bool get isAbsolute => (flags & 0x03) == 0x02;
 }
 
 /// {@template macho_dylib}
@@ -884,9 +888,8 @@ class MachOSlice {
 
     // 1. Exported symbols from dyld export trie.
     for (final exp in exportedSymbols) {
-      if (!exp.isReexport && exp.name.isNotEmpty) {
-        final baseAddr = exp.offset < textStart ? textStart : textSegmentVmaddr;
-        final addr = baseAddr + exp.offset;
+      if (!exp.isReexport && !exp.isAbsolute && exp.name.isNotEmpty) {
+        final addr = textSegmentVmaddr + exp.offset;
         if (addr >= textStart && addr < textEnd) {
           addressToName[addr] = exp.name;
         }
