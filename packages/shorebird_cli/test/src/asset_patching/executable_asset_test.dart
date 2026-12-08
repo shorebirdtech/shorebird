@@ -258,6 +258,30 @@ void main() {
       expect(scanInChunks(bytes, 4096), reason);
     });
 
+    test('refuses dense headers whose data never arrives', () {
+      // Local headers 30 bytes apart, each with no name and a 65535-byte
+      // extra field, so each waits on data about 64 KiB past it and is read
+      // again with every chunk until then.
+      final header = [
+        0x50,
+        0x4b,
+        0x03,
+        0x04,
+        ...List.filled(22, 0),
+        0,
+        0,
+        0xff,
+        0xff,
+      ];
+      List<int> headers(int count) => [
+        for (var i = 0; i < count; i++) ...header,
+      ];
+      // About 17 reads each at 4 KiB chunks: under the cap for 1 MiB.
+      expect(scanInChunks(headers(35000), 4096), isNull);
+      const reason = 'it holds more zip headers than can be checked';
+      expect(scanInChunks(headers(280000), 4096), reason);
+    });
+
     test('ignores headers whose name runs past the end', () {
       final zip = zipOf({
         'classes.dex': const [1],

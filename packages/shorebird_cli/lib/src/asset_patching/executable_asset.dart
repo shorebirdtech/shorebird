@@ -58,9 +58,22 @@ class ExecutableCodeScanner {
   /// about 64 KiB of work per byte scanned.
   static const maxNameBytes = 8 << 20;
 
+  /// Most zip header reads per file, counting each time a header that runs
+  /// past a chunk is read again. A real archive needs about one per entry;
+  /// dense fake headers that never complete would otherwise be read again
+  /// with every chunk.
+  static const maxHeaderReads = 4 << 20;
+
   final _head = <int>[];
   var _nameBytes = 0;
+  var _headerReads = 0;
   Uint8List _carry = Uint8List(0);
+  // Offsets in [_carry] of headers whose fields ran past the bytes so far,
+  // and of local headers whose name passed but whose data did.
+  var _pending = <int>[];
+  var _pendingData = <int>[];
+  // Offset in [_carry] where the search for new headers resumes.
+  var _resume = 0;
   String? _reason;
 
   /// Why the bytes added so far are executable code, or null.
@@ -78,53 +91,75 @@ class ExecutableCodeScanner {
       ..setAll(_carry.length, chunk);
     final data = ByteData.sublistView(buf);
     int u16(int at) => data.getUint16(at, Endian.little);
-    // The first header whose fields run past this chunk; it is read again
-    // with the next one. A header that never completes is not one, so the
-    // scan goes on past it either way.
-    var pending = buf.length;
-    for (var i = 0; i + 4 <= buf.length && _reason == null; i++) {
-      if (buf[i] != 0x50 || buf[i + 1] != 0x4b) continue;
-      final bool local;
-      if (buf[i + 2] == 0x03 && buf[i + 3] == 0x04) {
-        local = true;
-      } else if (buf[i + 2] == 0x01 && buf[i + 3] == 0x02) {
-        local = false;
-      } else {
-        continue;
+    // Headers whose fields run past the bytes so far; each is read again
+    // with the next chunk. A header that never completes is not one, so the
+    // search goes on past it either way.
+    final pending = <int>[];
+    final pendingData = <int>[];
+    bool counted() {
+      if (++_headerReads <= maxHeaderReads) return true;
+      _reason = 'it holds more zip headers than can be checked';
+      return false;
+    }
+
+    // A stored entry can be loaded in place, whatever its name.
+    void readData(int i) {
+      if (!counted()) return;
+      final dataAt = i + 30 + u16(i + 26) + u16(i + 28);
+      if (dataAt + 8 > buf.length) return pendingData.add(i);
+      if (_magicReason(buf.sublist(dataAt, dataAt + 8)) != null) {
+        final name = String.fromCharCodes(buf, i + 30, i + 30 + u16(i + 26));
+        _reason = 'it is an archive whose entry $name is a binary';
       }
+    }
+
+    void read(int i, {required bool local}) {
+      if (!counted()) return;
       final nameAt = i + (local ? 30 : 46);
-      if (nameAt > buf.length) {
-        pending = pending < i ? pending : i;
-        continue;
-      }
+      if (nameAt > buf.length) return pending.add(i);
       final nameEnd = nameAt + u16(i + (local ? 26 : 28));
-      if (nameEnd > buf.length) {
-        pending = pending < i ? pending : i;
-        continue;
-      }
+      if (nameEnd > buf.length) return pending.add(i);
       _nameBytes += nameEnd - nameAt;
       if (_nameBytes > maxNameBytes) {
         _reason = 'it holds more zip entry names than can be checked';
-        break;
+        return;
       }
       final name = String.fromCharCodes(buf, nameAt, nameEnd);
       if (executablePathReason(name.replaceAll(r'\', '/')) != null) {
         _reason = 'it is an archive containing $name';
       } else if (local) {
-        // A stored entry can be loaded in place, whatever its name.
-        final dataAt = nameEnd + u16(i + 28);
-        if (dataAt + 8 > buf.length) {
-          pending = pending < i ? pending : i;
-        } else if (_magicReason(buf.sublist(dataAt, dataAt + 8)) != null) {
-          _reason = 'it is an archive whose entry $name is a binary';
-        }
+        readData(i);
+      }
+    }
+
+    for (final i in _pending) {
+      if (_reason != null) return;
+      read(i, local: buf[i + 2] == 0x03);
+    }
+    for (final i in _pendingData) {
+      if (_reason != null) return;
+      readData(i);
+    }
+    var i = _resume;
+    for (; i + 4 <= buf.length && _reason == null; i++) {
+      if (buf[i] != 0x50 || buf[i + 1] != 0x4b) continue;
+      if (buf[i + 2] == 0x03 && buf[i + 3] == 0x04) {
+        read(i, local: true);
+      } else if (buf[i + 2] == 0x01 && buf[i + 3] == 0x02) {
+        read(i, local: false);
       }
     }
     // A pending header spans at most 30 bytes, two 65535-byte fields and 8
-    // bytes of data, so the carry stays bounded. Keep the last 3 bytes too,
-    // which may start a signature.
-    final keep = buf.length < 3 ? 0 : buf.length - 3;
-    _carry = Uint8List.sublistView(buf, pending < keep ? pending : keep);
+    // bytes of data, so the carry stays bounded. Keep the last bytes not yet
+    // searched too, which may start a signature.
+    var from = i;
+    for (final p in [...pending, ...pendingData]) {
+      if (p < from) from = p;
+    }
+    _carry = Uint8List.sublistView(buf, from);
+    _pending = [for (final p in pending) p - from];
+    _pendingData = [for (final p in pendingData) p - from];
+    _resume = i - from;
   }
 
   // Android bytecode files: a 4-byte tag, a 3-digit version and a NUL.
