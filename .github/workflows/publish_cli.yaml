@@ -6,8 +6,7 @@ name: publish_cli
 #   gs://download.shorebird.dev/shorebird-cli/<commit sha>/shorebird-<os>-<arch>.zip
 # with a .sha256 next to each zip. bin/shorebird can then download a ~5.5 MB
 # CLI for a release commit instead of cloning the pinned Flutter and
-# compiling the CLI with its Dart SDK (design:
-# https://app.notion.com/p/421f369b53c9819489d7fbae2aeacb0d, section 1).
+# compiling the CLI with its Dart SDK.
 #
 # The build uses the pinned Flutter's Dart SDK, the one today's bootstrap
 # compiles the CLI with, so a prebuilt CLI behaves as a bootstrapped one.
