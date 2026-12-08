@@ -6,22 +6,21 @@ cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkisha
 
 ## 1.6.156 (December 8, 2026)
 
-- ❓ Ci(windows_wrapper): accept --version's version-less Flutter line
-- ❓ Chore: prepare for release 1.6.155
-- ❓ Fix(shorebird_ci): verify reads dorny filters past a comment line
-- ❓ Feat(shorebird_cli): extract DWARF subprograms from Mach-O dSYMs
-- ❓ Fix(shorebird_cli): tighten allowAssetDiffs and forward asset flags
-- ❓ Fix(shorebird_cli): exclude flutter_assets from native archive diffs
-- ❓ Fix(shorebird_cli): warn on Podfile.lock diff before native prompt
-- ❓ Test(shorebird_cli): add exhaustive patch diff checker matrix tests
-- ❓ Feat(shorebird_cli): raise default asset payload cap to 100 MiB
-- ❓ Docs(shorebird_code_push_protocol): document 100 MiB asset limit
-- ❓ Fix(shorebird_cli): remove --no-assets and scope --allow-asset-diffs
-- ❓ Test(shorebird_cli): add 100 MiB asset cap acceptance tests
-- ❓ Feat(shorebird_cli): make Apple native diffs warn-only in CI
-- ❓ Fix(macho): resolve export-trie offsets from __TEXT base
-- ❓ Feat(shorebird_cli): record native_diff_summary telemetry on patches
-- ❓ Fix(macho): treat paired __DATE__ and __TIME__ C strings as safe
+- ✨ Asset patches can carry up to 100 MiB of changed assets, up from 5 MiB
+- ✨ iOS and macOS releases upload a symbol index from their dSYMs, so native
+  crash frames are symbolicated
+- 🐛 `.so`, `.dex` and framework files shipped as Flutter assets no longer flag
+  native changes
+- 🐛 The `Podfile.lock` warning shows before the native change prompt, and in CI
+  before the patch fails
+- 🐛 `shorebird patch ios` and `shorebird patch macos` no longer flag native
+  changes for unchanged exported functions or rebuilt `__DATE__` and `__TIME__`
+  strings
+- 🔧 `shorebird patch` always ships changed `flutter_assets` on releases that
+  support asset patches, and the hidden `--no-assets` flag is gone
+- 🔧 `shorebird patch ios`, `shorebird patch macos` and `shorebird patch
+  ios-framework` in CI warn and continue on native changes unless `Podfile.lock`
+  also changed
 
 Flutter 3.50.2 and Dart 3.14.2 are unchanged from 1.6.155.
 
