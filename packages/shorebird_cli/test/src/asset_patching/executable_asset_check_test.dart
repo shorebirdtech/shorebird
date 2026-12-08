@@ -28,6 +28,8 @@ void main() {
         ('assets/data.json', bytes(utf8.encode('{"a":1}'))),
         ('assets/empty.bin', bytes([])),
         ('assets/tiny.bin', bytes([0x7f, 0x45, 0x4c])),
+        ('assets/dex.txt', bytes(utf8.encode('dex\nnotes about dex files'))),
+        ('assets/v.so.txt', bytes(utf8.encode('hi'))),
         ('assets/so/readme.txt', bytes(utf8.encode('hi'))),
         ('assets/my.framework.png', png),
         ('assets/Frameworks/notes.txt', bytes(utf8.encode('hi'))),
@@ -47,6 +49,12 @@ void main() {
           );
         });
       }
+      test('matches versioned shared libraries', () {
+        expect(
+          executableAssetReason('assets/libfoo.so.1.2', png),
+          contains('its .so extension'),
+        );
+      });
       test('matches case-insensitively', () {
         expect(executableAssetReason('assets/LIB.SO', png), isNotNull);
       });
@@ -103,10 +111,10 @@ void main() {
           executableAssetReason(
             'assets/plugin.dat',
             zipOf({
-              'lib/arm64-v8a/libfoo.SO': [1],
+              'lib/arm64-v8a/libfoo.SO.1': [1],
             }),
           ),
-          contains('lib/arm64-v8a/libfoo.SO'),
+          contains('lib/arm64-v8a/libfoo.SO.1'),
         );
       });
     });

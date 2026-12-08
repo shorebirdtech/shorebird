@@ -6123,10 +6123,12 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
           stubAssets(
             releaseAssets: {
               'assets/native.so': Uint8List.fromList([1]),
+              'assets/unchanged.so': Uint8List.fromList([3]),
             },
             patchAssets: {
               'assets/logo.png': Uint8List.fromList([1, 2]),
               'assets/native.so': Uint8List.fromList([2]),
+              'assets/unchanged.so': Uint8List.fromList([3]),
               'assets/payload.bin': Uint8List.fromList([
                 0x7f,
                 0x45,
@@ -6148,6 +6150,7 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
                       contains('assets/native.so: its .so extension'),
                       contains('assets/payload.bin: its content is an ELF'),
                       isNot(contains('logo.png')),
+                      isNot(contains('unchanged.so')),
                     ),
                   )
                   .having(
