@@ -10,6 +10,8 @@ void main() {
   useTempWorkingDirectory();
   group('DirectoryArchive', () {
     group('zipToTempFile', () {
+      // Zipping and extracting 500 files takes about a second on an idle
+      // machine but can be far slower on a busy shared CI host.
       test('zips directory to location in system temp', () async {
         const numFiles = 500;
         final directoryToZip = Directory.systemTemp.createTempSync();
@@ -34,8 +36,6 @@ void main() {
           expect(extractedFile.existsSync(), isTrue);
           expect(extractedFile.readAsStringSync(), equals('$i'));
         }
-        // Zipping and extracting 500 files can take over 30 seconds on a busy
-        // shared CI host, though it takes about a second on an idle one.
       }, timeout: const Timeout(Duration(minutes: 2)));
     });
 
