@@ -4,6 +4,27 @@
 cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkishan appbundle proto tlsv kingdomseed Peetee Aditya serde bipatch GLES lipo impellerc cmdline symbolicate VoiceOver OverlayPortal Reorderable XCUITest rustls webpki xcconfig boringssl NSURLSession HttpURLConnection DWARF dSYM notarization ContextMenuButtonKind monorepos symlinked GHSA
  -->
 
+## 1.6.156 (December 8, 2026)
+
+- ❓ Ci(windows_wrapper): accept --version's version-less Flutter line
+- ❓ Chore: prepare for release 1.6.155
+- ❓ Fix(shorebird_ci): verify reads dorny filters past a comment line
+- ❓ Feat(shorebird_cli): extract DWARF subprograms from Mach-O dSYMs
+- ❓ Fix(shorebird_cli): tighten allowAssetDiffs and forward asset flags
+- ❓ Fix(shorebird_cli): exclude flutter_assets from native archive diffs
+- ❓ Fix(shorebird_cli): warn on Podfile.lock diff before native prompt
+- ❓ Test(shorebird_cli): add exhaustive patch diff checker matrix tests
+- ❓ Feat(shorebird_cli): raise default asset payload cap to 100 MiB
+- ❓ Docs(shorebird_code_push_protocol): document 100 MiB asset limit
+- ❓ Fix(shorebird_cli): remove --no-assets and scope --allow-asset-diffs
+- ❓ Test(shorebird_cli): add 100 MiB asset cap acceptance tests
+- ❓ Feat(shorebird_cli): make Apple native diffs warn-only in CI
+- ❓ Fix(macho): resolve export-trie offsets from __TEXT base
+- ❓ Feat(shorebird_cli): record native_diff_summary telemetry on patches
+- ❓ Fix(macho): treat paired __DATE__ and __TIME__ C strings as safe
+
+Flutter 3.50.2 and Dart 3.14.2 are unchanged from 1.6.155.
+
 ## 1.6.155 (December 6, 2026)
 
 - ✨ `shorebird release --no-upload` saves a release manifest, `--export-dir`
