@@ -1948,6 +1948,251 @@ void main() {
         },
       );
     });
+
+    group('__DATE__ and __TIME__ build timestamps (#4629)', () {
+      Uint8List buildWithCstringRef({
+        required List<String> cstrings,
+        required int targetStringOffset,
+        int cstringVmaddr = 0x4000,
+        int extraMovzImm = 1,
+        int addRd = 8,
+        String funcName = '+[FIRDatabase buildVersion]',
+      }) {
+        // Function at 0x1000 loads cstring at cstringVmaddr +
+        // targetStringOffset via ADRP x8 + ADD x<addRd>, x8, #pageOff.
+        final pageDelta = (cstringVmaddr - 0x1000) >> 12;
+        final pageOff = (cstringVmaddr + targetStringOffset) & 0xfff;
+        return MachOBuilder.buildThin(
+          cstringVmaddr: cstringVmaddr,
+          cstrings: cstrings,
+          textInstructions: [
+            Arm64Encoder.movz(0, extraMovzImm),
+            Arm64Encoder.adrp(8, pageDelta),
+            Arm64Encoder.addImm(addRd, 8, pageOff),
+            Arm64Encoder.ret(),
+          ],
+          symbols: [MachOSymbolSpec(name: funcName)],
+        );
+      }
+
+      test('treats replaced __DATE__ literal and its function reference as '
+          'safe across pages', () {
+        final release = buildWithCstringRef(
+          cstrings: const ['prefix', 'Dec  7 2026'],
+          targetStringOffset: 7, // after "prefix\0"
+        );
+        final patch = buildWithCstringRef(
+          cstrings: const ['prefix', 'Dec  8 2026'],
+          targetStringOffset: 7,
+          cstringVmaddr: 0x5000,
+        );
+
+        final result = differ.diffBytes(release, patch);
+        expect(result.isSafe, isTrue);
+        expect(result.breakingDifferences, isEmpty);
+        expect(
+          result.safeDifferences.map((d) => d.kind),
+          [MachODifferenceKind.buildTimestampChanged],
+        );
+        expect(
+          result.safeDifferences.single.description,
+          'Build date C string literal changed: "Dec  7 2026" -> "Dec  8 2026"',
+        );
+      });
+
+      test('treats replaced __TIME__ literal and its function reference as '
+          'safe', () {
+        final release = buildWithCstringRef(
+          cstrings: const ['09:12:34'],
+          targetStringOffset: 0,
+        );
+        final patch = buildWithCstringRef(
+          cstrings: const ['14:55:01'],
+          targetStringOffset: 0,
+        );
+
+        final result = differ.diffBytes(release, patch);
+        expect(result.isSafe, isTrue);
+        expect(result.breakingDifferences, isEmpty);
+        expect(
+          result.safeDifferences.map((d) => d.kind),
+          [MachODifferenceKind.buildTimestampChanged],
+        );
+        expect(
+          result.safeDifferences.single.description,
+          'Build time C string literal changed: "09:12:34" -> "14:55:01"',
+        );
+      });
+
+      test(
+        'treats chained-fixup pointer to replaced __DATE__ cstring as safe',
+        () {
+          final release = MachOBuilder.buildThin(
+            cstringVmaddr: 0x4000,
+            cstrings: const ['Dec  7 2026'],
+            constSections: {'__DATA,__const': Uint8List(8)},
+            chainedFixups: const [
+              MachOChainedFixup.rebase(address: 0x5000, target: 0x4000),
+            ],
+          );
+          final patch = MachOBuilder.buildThin(
+            cstringVmaddr: 0x4000,
+            cstrings: const ['Dec  8 2026'],
+            constSections: {'__DATA,__const': Uint8List(8)},
+            chainedFixups: const [
+              MachOChainedFixup.rebase(address: 0x5000, target: 0x4000),
+            ],
+          );
+
+          final result = differ.diffBytes(release, patch);
+          expect(result.isSafe, isTrue);
+          expect(result.breakingDifferences, isEmpty);
+          expect(
+            result.safeDifferences.map((d) => d.kind),
+            [MachODifferenceKind.buildTimestampChanged],
+          );
+        },
+      );
+
+      test('non-date string change stays breaking', () {
+        final release = buildWithCstringRef(
+          cstrings: const ['hello'],
+          targetStringOffset: 0,
+        );
+        final patch = buildWithCstringRef(
+          cstrings: const ['world'],
+          targetStringOffset: 0,
+        );
+
+        final result = differ.diffBytes(release, patch);
+        expect(result.isSafe, isFalse);
+        expect(
+          result.breakingDifferences.map((d) => d.kind),
+          containsAll([
+            MachODifferenceKind.cstringLiteralChanged,
+            MachODifferenceKind.functionCodeChanged,
+          ]),
+        );
+      });
+
+      test('date string changed to non-date string or time string stays '
+          'breaking', () {
+        final release = buildWithCstringRef(
+          cstrings: const ['Dec  7 2026'],
+          targetStringOffset: 0,
+        );
+        final nonDate = buildWithCstringRef(
+          cstrings: const ['custom text'],
+          targetStringOffset: 0,
+        );
+        final timeInstead = buildWithCstringRef(
+          cstrings: const ['09:12:34'],
+          targetStringOffset: 0,
+        );
+
+        for (final candidate in [nonDate, timeInstead]) {
+          final result = differ.diffBytes(release, candidate);
+          expect(result.isSafe, isFalse);
+          expect(
+            result.breakingDifferences.map((d) => d.kind),
+            containsAll([
+              MachODifferenceKind.cstringLiteralChanged,
+              MachODifferenceKind.functionCodeChanged,
+            ]),
+          );
+        }
+      });
+
+      test('invalid __DATE__ and __TIME__ formats stay breaking', () {
+        const invalidPairs = [
+          ('Foo 99 2026', 'Bar 99 2026'),
+          ('Dec 32 2026', 'Dec  8 2026'),
+          ('Feb 30 2026', 'Feb 28 2026'),
+          ('Dec 07 2026', 'Dec 08 2026'),
+          ('24:00:00', '09:12:34'),
+          ('12:60:00', '09:12:34'),
+          ('Built Dec  7 2026', 'Built Dec  8 2026'),
+        ];
+
+        for (final (oldStr, newStr) in invalidPairs) {
+          final release = buildWithCstringRef(
+            cstrings: [oldStr],
+            targetStringOffset: 0,
+          );
+          final patch = buildWithCstringRef(
+            cstrings: [newStr],
+            targetStringOffset: 0,
+          );
+          final result = differ.diffBytes(release, patch);
+          expect(
+            result.isSafe,
+            isFalse,
+            reason: 'Expected "$oldStr" -> "$newStr" to stay breaking',
+          );
+          expect(
+            result.breakingDifferences.map((d) => d.kind),
+            containsAll([
+              MachODifferenceKind.cstringLiteralChanged,
+              MachODifferenceKind.functionCodeChanged,
+            ]),
+          );
+        }
+      });
+
+      test('adding a new __DATE__ string with no removed __DATE__ stays '
+          'breaking', () {
+        final release = MachOBuilder.buildThin(
+          cstrings: const ['alpha'],
+        );
+        final patch = MachOBuilder.buildThin(
+          cstrings: const ['alpha', 'Dec  8 2026'],
+        );
+
+        final result = differ.diffBytes(release, patch);
+        expect(result.isSafe, isFalse);
+        expect(
+          result.breakingDifferences.map((d) => d.kind),
+          [MachODifferenceKind.cstringLiteralChanged],
+        );
+        expect(
+          result.breakingDifferences.single.description,
+          'C string literal added: "Dec  8 2026"',
+        );
+      });
+
+      test(
+        'real function code change alongside __DATE__ change stays breaking',
+        () {
+          final release = buildWithCstringRef(
+            cstrings: const ['Dec  7 2026'],
+            targetStringOffset: 0,
+          );
+          final patchDifferentInsn = buildWithCstringRef(
+            cstrings: const ['Dec  8 2026'],
+            targetStringOffset: 0,
+            extraMovzImm: 2,
+          );
+          final patchDifferentReg = buildWithCstringRef(
+            cstrings: const ['Dec  8 2026'],
+            targetStringOffset: 0,
+            addRd: 9,
+          );
+
+          for (final patch in [patchDifferentInsn, patchDifferentReg]) {
+            final result = differ.diffBytes(release, patch);
+            expect(result.isSafe, isFalse);
+            expect(
+              result.breakingDifferences.map((d) => d.kind),
+              [MachODifferenceKind.functionCodeChanged],
+            );
+            expect(
+              result.safeDifferences.map((d) => d.kind),
+              [MachODifferenceKind.buildTimestampChanged],
+            );
+          }
+        },
+      );
+    });
   });
 }
 

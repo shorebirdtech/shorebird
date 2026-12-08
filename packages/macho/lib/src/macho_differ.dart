@@ -24,6 +24,10 @@ enum MachODifferenceKind {
   /// (safe — build machine path difference).
   debugPathChanged,
 
+  /// A C `__DATE__` or `__TIME__` literal in `__TEXT,__cstring` was replaced
+  /// by another literal of the same timestamp kind. Safe build clock noise.
+  buildTimestampChanged,
+
   /// A defined or imported symbol was added.
   symbolAdded,
 
@@ -85,7 +89,8 @@ enum MachODifferenceKind {
       this == uuidChanged ||
       this == codeSignaturePaddingChanged ||
       this == chkstkDarwinChanged ||
-      this == debugPathChanged;
+      this == debugPathChanged ||
+      this == buildTimestampChanged;
 }
 
 /// {@template macho_difference}
@@ -711,7 +716,66 @@ class MachODiffer {
     final oldSet = oldCstrings.toSet();
     final newSet = newCstrings.toSet();
 
+    final addedDates = <String>[];
+    final addedTimes = <String>[];
+    final addedOther = <String>[];
     for (final added in newSet.difference(oldSet)) {
+      switch (_classifyBuildTimestamp(added)) {
+        case _BuildTimestampKind.date:
+          addedDates.add(added);
+        case _BuildTimestampKind.time:
+          addedTimes.add(added);
+        case null:
+          addedOther.add(added);
+      }
+    }
+
+    final removedDates = <String>[];
+    final removedTimes = <String>[];
+    final removedOther = <String>[];
+    for (final removed in oldSet.difference(newSet)) {
+      switch (_classifyBuildTimestamp(removed)) {
+        case _BuildTimestampKind.date:
+          removedDates.add(removed);
+        case _BuildTimestampKind.time:
+          removedTimes.add(removed);
+        case null:
+          removedOther.add(removed);
+      }
+    }
+
+    void pairTimestamps(
+      List<String> removed,
+      List<String> added,
+      String label,
+    ) {
+      removed.sort();
+      added.sort();
+      final pairs = removed.length < added.length
+          ? removed.length
+          : added.length;
+      for (var i = 0; i < pairs; i++) {
+        differences.add(
+          MachODifference(
+            kind: MachODifferenceKind.buildTimestampChanged,
+            description:
+                '$label C string literal changed: '
+                '"${removed[i]}" -> "${added[i]}"',
+          ),
+        );
+      }
+      for (var i = pairs; i < added.length; i++) {
+        addedOther.add(added[i]);
+      }
+      for (var i = pairs; i < removed.length; i++) {
+        removedOther.add(removed[i]);
+      }
+    }
+
+    pairTimestamps(removedDates, addedDates, 'Build date');
+    pairTimestamps(removedTimes, addedTimes, 'Build time');
+
+    for (final added in addedOther) {
       differences.add(
         MachODifference(
           kind: MachODifferenceKind.cstringLiteralChanged,
@@ -720,7 +784,7 @@ class MachODiffer {
       );
     }
 
-    for (final removed in oldSet.difference(newSet)) {
+    for (final removed in removedOther) {
       differences.add(
         MachODifference(
           kind: MachODifferenceKind.cstringLiteralChanged,
@@ -729,9 +793,10 @@ class MachODiffer {
       );
     }
 
-    if (oldSet.length == newSet.length &&
-        oldSet.containsAll(newSet) &&
-        !_listEquals(oldCstrings, newCstrings)) {
+    if (addedOther.isEmpty &&
+        removedOther.isEmpty &&
+        oldSet.length == newSet.length &&
+        !_cstringListsEqualIgnoringTimestamps(oldCstrings, newCstrings)) {
       differences.add(
         const MachODifference(
           kind: MachODifferenceKind.cstringLiteralChanged,
@@ -877,7 +942,17 @@ class MachODiffer {
     const low56Mask = (1 << 56) - 1;
     final oldRes = oldCtx.resolveAddress(oldTarget & low56Mask);
     final newRes = newCtx.resolveAddress(newTarget & low56Mask);
-    if (oldRes.kind != newRes.kind || oldRes.name != newRes.name) return false;
+    if (oldRes.kind != newRes.kind) return false;
+    if (oldRes.name != newRes.name) {
+      if (oldRes.kind == _RebaseTargetKind.cstring) {
+        final oldKind = _classifyBuildTimestamp(oldRes.name);
+        if (oldKind != null &&
+            oldKind == _classifyBuildTimestamp(newRes.name)) {
+          return oldRes.offset == newRes.offset;
+        }
+      }
+      return false;
+    }
     if (oldRes.kind == _RebaseTargetKind.sectionOffset) {
       final alignment = alignments[oldRes.name];
       if (alignment != null) {
@@ -1161,7 +1236,75 @@ class MachODiffer {
         }
       }
     }
-    return oldTokens == newTokens;
+    if (oldTokens == newTokens) return true;
+    return _differsOnlyByBuildTimestamp(oldTokens, newTokens);
+  }
+
+  static final RegExp _buildDatePattern = RegExp(
+    '^(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) '
+    r'( [1-9]|[12][0-9]|3[01]) [0-9]{4}$',
+  );
+
+  static final RegExp _buildTimePattern = RegExp(
+    r'^([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]$',
+  );
+
+  static const Map<String, int> _daysInMonth = {
+    'Jan': 31,
+    'Feb': 29,
+    'Mar': 31,
+    'Apr': 30,
+    'May': 31,
+    'Jun': 30,
+    'Jul': 31,
+    'Aug': 31,
+    'Sep': 30,
+    'Oct': 31,
+    'Nov': 30,
+    'Dec': 31,
+  };
+
+  static _BuildTimestampKind? _classifyBuildTimestamp(String literal) {
+    if (literal.length == 11) {
+      final match = _buildDatePattern.firstMatch(literal);
+      if (match == null) return null;
+      final month = match.group(1)!;
+      final day = int.parse(match.group(2)!.trimLeft());
+      return day <= _daysInMonth[month]! ? _BuildTimestampKind.date : null;
+    }
+    if (literal.length == 8 && _buildTimePattern.hasMatch(literal)) {
+      return _BuildTimestampKind.time;
+    }
+    return null;
+  }
+
+  static bool _differsOnlyByBuildTimestamp(String oldTokens, String newTokens) {
+    final oldIdx = oldTokens.indexOf(',S:');
+    if (oldIdx < 0 || !oldTokens.endsWith(',')) return false;
+    final newIdx = newTokens.indexOf(',S:');
+    if (newIdx != oldIdx || !newTokens.endsWith(',')) return false;
+    if (oldTokens.substring(0, oldIdx) != newTokens.substring(0, newIdx)) {
+      return false;
+    }
+    final oldLiteral = oldTokens.substring(oldIdx + 3, oldTokens.length - 1);
+    final newLiteral = newTokens.substring(newIdx + 3, newTokens.length - 1);
+    final oldKind = _classifyBuildTimestamp(oldLiteral);
+    return oldKind != null && oldKind == _classifyBuildTimestamp(newLiteral);
+  }
+
+  static bool _cstringListsEqualIgnoringTimestamps(
+    List<String> a,
+    List<String> b,
+  ) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] == b[i]) continue;
+      final aKind = _classifyBuildTimestamp(a[i]);
+      if (aKind == null || aKind != _classifyBuildTimestamp(b[i])) {
+        return false;
+      }
+    }
+    return true;
   }
 
   static String _archKey(int cpuType, int cpuSubtype) {
@@ -1265,6 +1408,8 @@ class _SemanticSymbol {
     return parts.join(',');
   }
 }
+
+enum _BuildTimestampKind { date, time }
 
 enum _RebaseTargetKind { cstring, got, symbol, sectionOffset, raw }
 

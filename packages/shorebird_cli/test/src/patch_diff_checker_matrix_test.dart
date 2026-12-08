@@ -772,8 +772,8 @@ void main() {
         }
       }
 
-      // 24 difference variants * 2^3 = 192 combinations.
-      expect(combinations, 192);
+      // 25 difference variants * 2^3 = 200 combinations.
+      expect(combinations, 200);
     });
 
     test('multi-binary and multi-difference combinations', () {
