@@ -48,7 +48,7 @@ String? executableContentReason(List<int> bytes) =>
 /// zip header's worth of bytes between them: an ELF, Mach-O or DEX file, or
 /// an archive (a zip at any offset, as Android's zip reader finds one) with
 /// an entry [executablePathReason] refuses, such as `classes.dex` or
-/// `lib/arm64-v8a/libfoo.so`.
+/// `lib/arm64-v8a/libapp.so`.
 class ExecutableCodeScanner {
   final _head = <int>[];
   Uint8List _carry = Uint8List(0);

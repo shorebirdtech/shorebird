@@ -116,6 +116,7 @@ words:
   - nscloud # Namespace (namespace.so) runner label prefix
   - nserror
   - OCSF # Open Cybersecurity Schema Framework, the audit log format
+  - odex
   - Oltman
   - oneline # git log --oneline
   - orri # Arm64 instruction, Or Register with Immediate

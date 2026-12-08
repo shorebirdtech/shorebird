@@ -69,10 +69,10 @@ void main() {
   group('executablePathReason', () {
     test('refuses executable extensions, any case', () {
       for (final path in [
-        'assets/libfoo.so',
-        'assets/libfoo.so.1',
-        'assets/libfoo.so.1.2',
-        'assets/LIBFOO.SO',
+        'assets/libapp.so',
+        'assets/libapp.so.1',
+        'assets/libapp.so.1.2',
+        'assets/LIBAPP.SO',
         'assets/foo.dylib',
         'assets/classes.dex',
         'assets/foo.odex',
@@ -85,7 +85,7 @@ void main() {
         expect(executablePathReason(path), contains('extension'), reason: path);
       }
       expect(
-        executablePathReason('a/libfoo.so'),
+        executablePathReason('a/libapp.so'),
         'its .so extension marks a native library',
       );
     });
@@ -121,7 +121,7 @@ void main() {
         'assets/foo.jars',
         'assets/frameworks/list.json',
         'assets/my.framework.png',
-        'fonts/Roboto.ttf',
+        'fonts/Body.ttf',
         'packages/foo/assets/data.bin',
       ]) {
         expect(executablePathReason(path), isNull, reason: path);
@@ -165,7 +165,7 @@ void main() {
       for (final name in [
         'classes.dex',
         'classes2.dex',
-        'lib/arm64-v8a/libfoo.so',
+        'lib/arm64-v8a/libapp.so',
         'Foo.framework/Foo',
         'nested/inner.jar',
       ]) {

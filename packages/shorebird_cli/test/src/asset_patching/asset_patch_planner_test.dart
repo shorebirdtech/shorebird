@@ -68,7 +68,7 @@ void main() {
           },
           patchAssets: {
             'assets/unchanged.so': bytesOf('same'),
-            'assets/libnew.so': bytesOf('lib'),
+            'assets/libflutter.so': bytesOf('lib'),
             'assets/data.bin': elf,
             'assets/Foo.framework/Foo': bytesOf('fw'),
             'assets/logo.png': bytesOf('png'),
@@ -77,7 +77,7 @@ void main() {
         expect(plan.executableAssets, {
           'assets/Foo.framework/Foo': 'it is inside an Apple framework bundle',
           'assets/data.bin': 'it is an ELF binary (native code)',
-          'assets/libnew.so': 'its .so extension marks a native library',
+          'assets/libflutter.so': 'its .so extension marks a native library',
         });
         expect(plan.entries.keys, ['assets/logo.png']);
         expect(plan.blobs, hasLength(1));

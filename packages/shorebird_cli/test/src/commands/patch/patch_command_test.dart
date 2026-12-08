@@ -6187,7 +6187,7 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
         stubAssets(
           releaseAssets: const {},
           patchAssets: {
-            'assets/libfoo.so': Uint8List.fromList([1]),
+            'assets/libapp.so': Uint8List.fromList([1]),
             'assets/payload.bin': Uint8List.fromList(
               [0x64, 0x65, 0x78, 0x0a, 0x30],
             ),
@@ -6204,7 +6204,7 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
                   'message',
                   allOf(
                     contains(
-                      '  assets/libfoo.so: its .so extension marks a native '
+                      '  assets/libapp.so: its .so extension marks a native '
                       'library',
                     ),
                     contains(
