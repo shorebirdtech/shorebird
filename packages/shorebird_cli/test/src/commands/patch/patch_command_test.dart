@@ -6182,6 +6182,57 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
         ).called(1);
       });
 
+      test('refuses changed assets that are executable code', () async {
+        stubRelease(releaseWithAssets(platform: ReleasePlatform.android));
+        stubAssets(
+          releaseAssets: const {},
+          patchAssets: {
+            'assets/libfoo.so': Uint8List.fromList([1]),
+            'assets/payload.bin': Uint8List.fromList(
+              [0x64, 0x65, 0x78, 0x0a, 0x30],
+            ),
+            'assets/logo.png': Uint8List.fromList([1, 2]),
+          },
+        );
+
+        await expectLater(
+          () => runWithOverrides(command.run),
+          throwsA(
+            isA<CommandError>()
+                .having(
+                  (e) => e.message,
+                  'message',
+                  allOf(
+                    contains(
+                      '  assets/libfoo.so: its .so extension marks a native '
+                      'library',
+                    ),
+                    contains(
+                      '  assets/payload.bin: it is Android DEX bytecode',
+                    ),
+                    isNot(contains('logo.png')),
+                  ),
+                )
+                .having((e) => e.hint, 'hint', contains('new release')),
+          ),
+        );
+        verifyNever(
+          () => patcher.uploadPatchArtifacts(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            track: any(named: 'track'),
+            artifacts: any(named: 'artifacts'),
+            assetPlan: any(named: 'assetPlan'),
+            metadata: any(named: 'metadata'),
+            rolloutPercentage: any(named: 'rolloutPercentage'),
+            rolloutSchedule: any(named: 'rolloutSchedule'),
+            linkKey: any(named: 'linkKey'),
+            gitSha: any(named: 'gitSha'),
+            gitDirty: any(named: 'gitDirty'),
+          ),
+        );
+      });
+
       test(
         'does not define --assets flag and rejects --no-assets',
         () {
@@ -6427,6 +6478,7 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
             },
             blobs: <AssetUploadBlob>[],
             poisonKeys: <String>{},
+            executableAssets: <String, String>{},
             totalBytes: overCapBytes,
             maxBytes: defaultMaxAssetBytes,
             exceedsMaxBytes: true,

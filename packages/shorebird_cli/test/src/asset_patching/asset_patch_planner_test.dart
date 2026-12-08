@@ -39,6 +39,7 @@ void main() {
         expect(plan.entries, isEmpty);
         expect(plan.blobs, isEmpty);
         expect(plan.poisonKeys, isEmpty);
+        expect(plan.executableAssets, isEmpty);
         expect(plan.totalBytes, 0);
         expect(plan.exceedsMaxBytes, isFalse);
       });
@@ -56,6 +57,31 @@ void main() {
         expect(plan.poisonKeys, poisonAssetKeys);
         expect(plan.entries.keys, ['assets/Nested/NOTICES.Z']);
         expect(plan.totalBytes, 2);
+      });
+
+      test('splits changed executable code from uploads', () {
+        final elf = Uint8List.fromList([0x7f, 0x45, 0x4c, 0x46, 0]);
+        final plan = planner.plan(
+          releaseAssets: {
+            'assets/unchanged.so': bytesOf('same'),
+            'assets/data.bin': bytesOf('old'),
+          },
+          patchAssets: {
+            'assets/unchanged.so': bytesOf('same'),
+            'assets/libnew.so': bytesOf('lib'),
+            'assets/data.bin': elf,
+            'assets/Foo.framework/Foo': bytesOf('fw'),
+            'assets/logo.png': bytesOf('png'),
+          },
+        );
+        expect(plan.executableAssets, {
+          'assets/Foo.framework/Foo': 'it is inside an Apple framework bundle',
+          'assets/data.bin': 'it is an ELF binary (native code)',
+          'assets/libnew.so': 'its .so extension marks a native library',
+        });
+        expect(plan.entries.keys, ['assets/logo.png']);
+        expect(plan.blobs, hasLength(1));
+        expect(plan.totalBytes, 3);
       });
 
       test('never uploads the bundled shorebird.yaml', () {

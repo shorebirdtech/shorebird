@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:collection/collection.dart';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:scoped_deps/scoped_deps.dart';
+import 'package:shorebird_cli/src/asset_patching/executable_asset.dart';
 
 /// Default per-patch asset upload cap in bytes, equal to 100 MiB.
 const int defaultMaxAssetBytes = 100 * 1024 * 1024;
@@ -46,6 +47,7 @@ typedef AssetPatchPlan = ({
   Map<String, AssetManifestEntry> entries,
   List<AssetUploadBlob> blobs,
   Set<String> poisonKeys,
+  Map<String, String> executableAssets,
   int totalBytes,
   int maxBytes,
   bool exceedsMaxBytes,
@@ -59,8 +61,9 @@ class AssetPatchPlanner {
   static const _bytesEqual = ListEquality<int>();
 
   /// Computes an [AssetPatchPlan] from [releaseAssets] and [patchAssets],
-  /// splitting changed [poisonAssetKeys] into `poisonKeys` and deduplicating
-  /// changed upload blobs by SHA-256 against [maxBytes].
+  /// splitting changed [poisonAssetKeys] into `poisonKeys`, changed assets
+  /// that are executable code into `executableAssets` (key to why), and
+  /// deduplicating changed upload blobs by SHA-256 against [maxBytes].
   AssetPatchPlan plan({
     required Map<String, Uint8List> releaseAssets,
     required Map<String, Uint8List> patchAssets,
@@ -72,6 +75,7 @@ class AssetPatchPlanner {
     final entries = SplayTreeMap<String, AssetManifestEntry>();
     final blobs = SplayTreeMap<String, AssetUploadBlob>();
     final poisonKeys = SplayTreeSet<String>();
+    final executableAssets = SplayTreeMap<String, String>();
     var totalBytes = 0;
 
     for (final MapEntry(key: key, value: patchBytes) in patchAssets.entries) {
@@ -88,6 +92,12 @@ class AssetPatchPlanner {
         poisonKeys.add(key);
         continue;
       }
+      final executable =
+          executablePathReason(key) ?? executableContentReason(patchBytes);
+      if (executable != null) {
+        executableAssets[key] = executable;
+        continue;
+      }
       final copied = Uint8List.fromList(patchBytes).asUnmodifiableView();
       final digest = crypto.sha256.convert(copied).toString();
       entries[key] = (key: key, sha256: digest, size: copied.length);
@@ -101,6 +111,7 @@ class AssetPatchPlanner {
       entries: Map<String, AssetManifestEntry>.unmodifiable(entries),
       blobs: List<AssetUploadBlob>.unmodifiable(blobs.values),
       poisonKeys: Set<String>.unmodifiable(poisonKeys),
+      executableAssets: Map<String, String>.unmodifiable(executableAssets),
       totalBytes: totalBytes,
       maxBytes: maxBytes,
       exceedsMaxBytes: totalBytes > maxBytes,

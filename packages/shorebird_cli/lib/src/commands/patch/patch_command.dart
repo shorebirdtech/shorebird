@@ -1942,6 +1942,23 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
       releaseAssets: releaseAssets,
       patchAssets: patchAssets,
     );
+    if (plan.executableAssets.isNotEmpty) {
+      final files = plan.executableAssets.entries
+          .map((e) => '  ${e.key}: ${e.value}')
+          .join('\n');
+      _buildRun?.failWith(BuildRunFailureReason.assetDiffs);
+      throw CommandError(
+        message:
+            'Patches cannot ship executable code as assets. These changed '
+            'assets are executable code:\n'
+            '$files',
+        hint:
+            'Native libraries, DEX bytecode and Apple frameworks can only '
+            'change in a new release. Remove them from your assets, or run '
+            'shorebird release.',
+        exitCode: ExitCode.software,
+      );
+    }
     if (plan.poisonKeys.isNotEmpty) {
       logger.warn(
         'Skipping ${plan.poisonKeys.length} asset registry file(s) that '
