@@ -358,7 +358,9 @@ $body
               allowNativeChanges: any(named: 'allowNativeChanges'),
               bundleAssets: any(named: 'bundleAssets'),
               confirmAssetChanges: any(named: 'confirmAssetChanges'),
-              warnOnlyOnLayoutNoise: any(named: 'warnOnlyOnLayoutNoise'),
+              warnOnlyOnNativeDiffsInCi: any(
+                named: 'warnOnlyOnNativeDiffsInCi',
+              ),
               nativeChangeWarning: any(named: 'nativeChangeWarning'),
             ),
           ).thenAnswer((_) async => noChangeDiffStatus);
@@ -460,7 +462,7 @@ $body
               allowNativeChanges: any(named: 'allowNativeChanges'),
               bundleAssets: true,
               confirmAssetChanges: false,
-              warnOnlyOnLayoutNoise: true,
+              warnOnlyOnNativeDiffsInCi: true,
             ),
           ).called(1);
         });
@@ -482,7 +484,9 @@ $body
               allowNativeChanges: any(named: 'allowNativeChanges'),
               bundleAssets: any(named: 'bundleAssets'),
               confirmAssetChanges: any(named: 'confirmAssetChanges'),
-              warnOnlyOnLayoutNoise: any(named: 'warnOnlyOnLayoutNoise'),
+              warnOnlyOnNativeDiffsInCi: any(
+                named: 'warnOnlyOnNativeDiffsInCi',
+              ),
               nativeChangeWarning: any(named: 'nativeChangeWarning'),
             ),
           ).thenAnswer((_) async => nativeChangeDiffStatus);
@@ -520,7 +524,7 @@ $body
                 allowNativeChanges: any(named: 'allowNativeChanges'),
                 bundleAssets: any(named: 'bundleAssets'),
                 confirmAssetChanges: any(named: 'confirmAssetChanges'),
-                warnOnlyOnLayoutNoise: true,
+                warnOnlyOnNativeDiffsInCi: true,
               ),
             ).called(1);
             verifyNever(() => logger.warn(any()));
@@ -601,7 +605,7 @@ This may indicate that the patch contains native changes, which cannot be applie
                 allowNativeChanges: any(named: 'allowNativeChanges'),
                 bundleAssets: any(named: 'bundleAssets'),
                 confirmAssetChanges: any(named: 'confirmAssetChanges'),
-                warnOnlyOnLayoutNoise: true,
+                warnOnlyOnNativeDiffsInCi: true,
               ),
             ).called(1);
             verifyNever(() => logger.warn(any()));
@@ -731,7 +735,8 @@ This may indicate that the patch contains native changes, which cannot be applie
 
         test(
           'adversarial mock: unchanged Podfile.lock with local Swift/SPM '
-          'instruction change blocks patch and prints symbol diff',
+          'instruction change warns and continues in CI while printing symbol '
+          'diff',
           () async {
             const runnerPath = 'Products/Applications/Runner.app/Runner';
 
@@ -765,23 +770,23 @@ This may indicate that the patch contains native changes, which cannot be applie
               canSideload: true,
             );
 
-            await expectLater(
-              () => runWithRealPatchDiffChecker(
-                () => patcher.assertUnpatchableDiffs(
-                  releaseArtifact: releaseArtifact,
-                  releaseArchive: releaseZip,
-                  patchArchive: patchZip,
-                ),
-              ),
-              throwsA(
-                isA<UnpatchableChangeException>().having(
-                  (e) => e.changes,
-                  'changes',
-                  {UnpatchableChange.native},
-                ),
+            final status = await runWithRealPatchDiffChecker(
+              () => patcher.assertUnpatchableDiffs(
+                releaseArtifact: releaseArtifact,
+                releaseArchive: releaseZip,
+                patchArchive: patchZip,
               ),
             );
 
+            expect(status.hasNativeChanges, isTrue);
+            verify(
+              () => logger.warn(
+                'Continuing without prompting because Apple native diffs are '
+                'currently warn-only in non-interactive environments. '
+                'Verify that your Dart code does not rely on these native '
+                'changes.',
+              ),
+            ).called(1);
             verify(
               () => logger.info(any(that: contains('_AppDelegate_init'))),
             ).called(1);
@@ -878,8 +883,9 @@ This may indicate that the patch contains native changes, which cannot be applie
         );
 
         test(
-          'layout-noise mock: unchanged Podfile.lock with __DATA,__const '
-          'change warns and continues in CI, while added __swift5_types blocks',
+          'unchanged Podfile.lock warns and continues in CI for both '
+          '__DATA,__const and added __swift5_types, while changed '
+          'Podfile.lock blocks',
           () async {
             const runnerPath = 'Products/Applications/Runner.app/Runner';
             final releaseRunner = MachOBuilder.buildThin(
@@ -900,7 +906,7 @@ This may indicate that the patch contains native changes, which cannot be applie
                 '__swift5_types': Uint8List.fromList([9, 8, 7, 6]),
               },
             );
-            const releaseArtifact = ReleaseArtifact(
+            const matchingLockArtifact = ReleaseArtifact(
               id: 0,
               releaseId: 0,
               arch: 'aarch64',
@@ -911,30 +917,53 @@ This may indicate that the patch contains native changes, which cannot be applie
               podfileLockHash: podfileLockHash,
               canSideload: true,
             );
+            const changedLockArtifact = ReleaseArtifact(
+              id: 0,
+              releaseId: 0,
+              arch: 'aarch64',
+              platform: ReleasePlatform.ios,
+              hash: '#',
+              size: 42,
+              url: 'https://example.com',
+              podfileLockHash: 'different-podfile-lock-hash',
+              canSideload: true,
+            );
 
             final releaseZip = writeSyntheticArchive('release_layout.zip', {
               runnerPath: releaseRunner,
             });
-            final status = await runWithRealPatchDiffChecker(
+            final layoutZip = writeSyntheticArchive('patch_layout.zip', {
+              runnerPath: layoutNoiseRunner,
+            });
+            final swiftAddZip = writeSyntheticArchive('patch_swift_add.zip', {
+              runnerPath: swiftSectionAddedRunner,
+            });
+
+            final layoutStatus = await runWithRealPatchDiffChecker(
               () => patcher.assertUnpatchableDiffs(
-                releaseArtifact: releaseArtifact,
+                releaseArtifact: matchingLockArtifact,
                 releaseArchive: releaseZip,
-                patchArchive: writeSyntheticArchive('patch_layout.zip', {
-                  runnerPath: layoutNoiseRunner,
-                }),
+                patchArchive: layoutZip,
               ),
             );
-            expect(status.hasNativeChanges, isTrue);
+            expect(layoutStatus.hasNativeChanges, isTrue);
+
+            final swiftStatus = await runWithRealPatchDiffChecker(
+              () => patcher.assertUnpatchableDiffs(
+                releaseArtifact: matchingLockArtifact,
+                releaseArchive: releaseZip,
+                patchArchive: swiftAddZip,
+              ),
+            );
+            expect(swiftStatus.hasNativeChanges, isTrue);
             verifyNever(() => logger.err(any()));
 
             await expectLater(
               () => runWithRealPatchDiffChecker(
                 () => patcher.assertUnpatchableDiffs(
-                  releaseArtifact: releaseArtifact,
+                  releaseArtifact: changedLockArtifact,
                   releaseArchive: releaseZip,
-                  patchArchive: writeSyntheticArchive('patch_swift_add.zip', {
-                    runnerPath: swiftSectionAddedRunner,
-                  }),
+                  patchArchive: layoutZip,
                 ),
               ),
               throwsA(isA<UnpatchableChangeException>()),
