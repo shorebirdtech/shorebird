@@ -16,7 +16,7 @@ workspace:
   - packages/verify_cache
 
 dev_dependencies:
-  very_good_analysis: ^11.0.0
+  very_good_analysis: ^11.1.0
 
 # Repository-wide inputs to `shorebird_ci generate`. Declared here rather
 # than passed as flags so `shorebird_ci verify` can rebuild the workflows
