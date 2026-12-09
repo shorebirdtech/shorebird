@@ -14,4 +14,4 @@ environment:
 
 dev_dependencies:
   test: ^1.33.0
-  very_good_analysis: ^11.0.0
+  very_good_analysis: ^11.1.0
