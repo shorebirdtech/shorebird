@@ -224,9 +224,14 @@ function Update-Flutter {
     }
 
     Invoke-SilentlyIfNeeded {
-        # -c to avoid printing a warning about being in a detached head state.
-        git -C "$flutterPath" -c advice.detachedHead=false checkout "$flutterVersion"
+        # Check out on a local `stable` branch so flutter_tools uses stable
+        # feature-flag defaults instead of `[user-branch]`, and clear any
+        # cached version file from an earlier detached checkout before
+        # `--version` runs.
+        git -C "$flutterPath" checkout -B stable "$flutterVersion"
     }
+    $flutterVersionFile = [IO.Path]::Combine($flutterPath, "bin", "cache", "flutter.version.json")
+    Remove-Item $flutterVersionFile -Force -ErrorAction SilentlyContinue
 
     # Set FLUTTER_STORAGE_BASE_URL to Shorebird's download host and execute a
     # `flutter` command to trigger a download of Dart, etc. Keep the default and

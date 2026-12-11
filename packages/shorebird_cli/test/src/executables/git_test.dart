@@ -178,6 +178,26 @@ void main() {
         ).called(1);
       });
 
+      test('executes correct command w/branch', () async {
+        await runWithOverrides(
+          () => git.checkout(
+            directory: directory,
+            revision: revision,
+            branch: 'stable',
+          ),
+        );
+        verify(
+          () => process.run('git', [
+            '-C',
+            directory,
+            'checkout',
+            '-B',
+            'stable',
+            revision,
+          ]),
+        ).called(1);
+      });
+
       test('throws ProcessException if process exits with error', () async {
         const error = 'oops';
         when(() => processResult.exitCode).thenReturn(ExitCode.software.code);

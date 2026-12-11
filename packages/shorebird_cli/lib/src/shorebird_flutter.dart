@@ -141,6 +141,11 @@ class ShorebirdFlutter {
   /// revision.
   static const precacheStampName = '.shorebird_precache';
 
+  /// Local branch name checked out for cached Flutter revisions so
+  /// `flutter_tools` resolves feature flags with `stable` defaults instead of
+  /// `[user-branch]`.
+  static const flutterBranchName = 'stable';
+
   /// Suffix identifying a directory an install is still writing into.
   static const _stagingSuffix = '.tmp';
 
@@ -214,10 +219,12 @@ class ShorebirdFlutter {
             ],
           );
 
-          // Checkout the correct revision.
+          // Check out on a local `stable` branch so flutter_tools resolves
+          // feature flags with stable defaults instead of `[user-branch]`.
           await git.checkout(
             directory: stagingDirectory.path,
             revision: revision,
+            branch: flutterBranchName,
           );
 
           stagingDirectory.renameSync(targetDirectory.path);
@@ -344,6 +351,63 @@ class ShorebirdFlutter {
     }
   }
 
+  /// Ensures an existing Flutter checkout sits on local branch
+  /// [flutterBranchName] at [revision] and clears any stale
+  /// `bin/cache/flutter.version.json` left from a detached checkout.
+  Future<void> _ensureStableBranch(
+    Directory targetDirectory, {
+    required String revision,
+  }) async {
+    String? branch;
+    try {
+      branch = await git.currentBranch(directory: targetDirectory);
+    } on ProcessException {
+      // `git symbolic-ref HEAD` exits non-zero when HEAD is detached.
+      branch = null;
+    }
+
+    if (branch != flutterBranchName) {
+      await git.checkout(
+        directory: targetDirectory.path,
+        revision: revision,
+        branch: flutterBranchName,
+      );
+      _clearStaleVersionFile(targetDirectory, force: true);
+    } else {
+      _clearStaleVersionFile(targetDirectory, force: false);
+    }
+  }
+
+  /// Removes `bin/cache/flutter.version.json` when [force] is true or when the
+  /// cached file does not record channel [flutterBranchName].
+  void _clearStaleVersionFile(
+    Directory targetDirectory, {
+    required bool force,
+  }) {
+    final versionFile = File(
+      p.join(targetDirectory.path, 'bin', 'cache', 'flutter.version.json'),
+    );
+    if (!versionFile.existsSync()) return;
+    if (!force) {
+      try {
+        final decoded = jsonDecode(versionFile.readAsStringSync());
+        if (decoded is Map<String, dynamic> &&
+            decoded['channel'] == flutterBranchName) {
+          return;
+        }
+      } on Object {
+        // Unreadable or malformed; remove so Flutter regenerates it.
+      }
+    }
+    try {
+      versionFile.deleteSync();
+    } on PathNotFoundException {
+      // Already removed (e.g. by a concurrent process).
+    } on FileSystemException catch (error) {
+      logger.detail('Failed to remove ${versionFile.path}: $error');
+    }
+  }
+
   /// Install the provided Flutter [revision].
   ///
   /// Installing is two steps, each with its own durable record, so an
@@ -379,6 +443,7 @@ class ShorebirdFlutter {
     if (!isUnusable &&
         targetDirectory.existsSync() &&
         precacheStamp.existsSync()) {
+      await _ensureStableBranch(targetDirectory, revision: revision);
       markUsed(targetDirectory);
       return;
     }
@@ -403,6 +468,8 @@ class ShorebirdFlutter {
         revision: revision,
         version: version,
       );
+    } else {
+      await _ensureStableBranch(targetDirectory, revision: revision);
     }
 
     final precacheProgress = logger.progress(
