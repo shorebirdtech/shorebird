@@ -372,11 +372,14 @@ class ShorebirdEnv {
   /// auth service of the [hostedEnvironment] the CLI talks to (so `--dev`,
   /// or `SHOREBIRD_HOSTED_URL` naming the dev server, selects
   /// [devAuthServiceUrl]), otherwise [defaultAuthServiceUrl].
-  Uri get authServiceUri => Uri.parse(
-    _environmentOverride('AUTH_SERVICE_URL') ??
-        hostedEnvironment?.authServiceUrl ??
-        defaultAuthServiceUrl,
-  );
+  Uri get authServiceUri => Uri.parse(authServiceUrl);
+
+  /// [authServiceUri] as configured, before parsing, so a malformed
+  /// `AUTH_SERVICE_URL` can be reported rather than thrown.
+  String get authServiceUrl =>
+      _environmentOverride('AUTH_SERVICE_URL') ??
+      hostedEnvironment?.authServiceUrl ??
+      defaultAuthServiceUrl;
 
   /// The Shorebird-hosted environment whose code push server [hostedUri]
   /// names, matched by host: [productionEnvironment] when [hostedUri] is
