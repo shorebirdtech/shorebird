@@ -125,16 +125,45 @@ If left checked, Xcode will rewrite the build number in the uploaded IPA, so the
     // so we must verify the .ipa was actually produced. Otherwise we would
     // report a successful release and point the user at an .ipa that does not
     // exist. See https://github.com/shorebirdtech/shorebird/issues/3807.
-    if (argResults.appleCodesign && artifactManager.getIpa() == null) {
-      throw CommandError(
-        message:
-            '`flutter build ipa` exported no .ipa, usually because code '
-            'signing failed. The build output above has the cause.',
-        hint:
-            'To sign the .xcarchive in Xcode instead, release it unsigned. '
-            'Run: shorebird release ios --no-codesign',
-        exitCode: ExitCode.software,
+    if (argResults.appleCodesign) {
+      final ipa = artifactManager.getIpa();
+      if (ipa == null) {
+        throw CommandError(
+          message:
+              '`flutter build ipa` exported no .ipa, usually because code '
+              'signing failed. The build output above has the cause.',
+          hint:
+              'To sign the .xcarchive in Xcode instead, release it unsigned. '
+              'Run: shorebird release ios --no-codesign',
+          exitCode: ExitCode.software,
+        );
+      }
+      // build/ios/ipa is not cleared between builds, so after a failed export
+      // the .ipa from an earlier build is still there. The .xcarchive's
+      // Info.plist was just written by this build and an .ipa exported from it
+      // cannot be older.
+      final archiveInfoPlist = File(
+        p.join(xcarchiveDirectory.path, 'Info.plist'),
       );
+      if (ipa.existsSync() &&
+          archiveInfoPlist.existsSync() &&
+          ipa.lastModifiedSync().isBefore(
+            archiveInfoPlist.lastModifiedSync(),
+          )) {
+        throw CommandError(
+          message:
+              '${ipa.path} is older than the .xcarchive this build just '
+              'produced, so it is left over from an earlier build. The '
+              '`flutter build ipa` export step probably failed, usually '
+              'because code signing failed. The build output above has the '
+              'cause.',
+          hint:
+              'Delete the .ipa and run the command again. To sign the '
+              '.xcarchive in Xcode instead, release it unsigned. '
+              'Run: shorebird release ios --no-codesign',
+          exitCode: ExitCode.software,
+        );
+      }
     }
 
     return xcarchiveDirectory;
