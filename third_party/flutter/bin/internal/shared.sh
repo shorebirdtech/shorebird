@@ -16,8 +16,11 @@ function update_flutter {
     # Keep the default in sync with defaultFlutterGitUrl in shorebird_env.dart.
     git clone --filter=tree:0 "${SHOREBIRD_FLUTTER_GIT_URL:-https://github.com/shorebirdtech/flutter.git}" --no-checkout "$FLUTTER_PATH"
   fi
-  # -c to avoid printing a warning about being in a detached head state.
-  git -C "$FLUTTER_PATH" -c advice.detachedHead=false checkout "$FLUTTER_VERSION"
+  # Check out on a local `stable` branch so flutter_tools uses stable
+  # feature-flag defaults instead of `[user-branch]`, and clear any cached
+  # version file from an earlier detached checkout before `--version` runs.
+  git -C "$FLUTTER_PATH" checkout -B stable "$FLUTTER_VERSION"
+  rm -f "$FLUTTER_PATH/bin/cache/flutter.version.json"
   SHOREBIRD_ENGINE_VERSION=`cat "$FLUTTER_PATH/bin/internal/engine.version"`
   echo "Shorebird Engine • revision $SHOREBIRD_ENGINE_VERSION"
   # Install Shorebird Flutter Artifacts. Keep the default and the trailing

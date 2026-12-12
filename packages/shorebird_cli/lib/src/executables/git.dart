@@ -94,16 +94,20 @@ class Git {
   }
 
   /// Checks out the git repository located at [directory] to the [revision].
+  ///
+  /// When [branch] is provided, creates or resets that local branch at
+  /// [revision] (`git checkout -B <branch> <revision>`).
   Future<void> checkout({
     required String directory,
     required String revision,
+    String? branch,
   }) async {
     await git([
       '-C',
       directory,
-      '-c',
-      'advice.detachedHead=false',
+      if (branch == null) ...['-c', 'advice.detachedHead=false'],
       'checkout',
+      if (branch != null) ...['-B', branch],
       revision,
     ]);
   }
