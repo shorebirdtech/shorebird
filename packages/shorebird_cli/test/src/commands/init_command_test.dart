@@ -2,6 +2,7 @@ import 'dart:io' hide Platform;
 
 import 'package:args/args.dart';
 import 'package:args/command_runner.dart';
+import 'package:checked_yaml/checked_yaml.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as p;
@@ -145,6 +146,7 @@ environment:
       when(
         () => shorebirdEnv.getShorebirdYamlFile(cwd: any(named: 'cwd')),
       ).thenReturn(shorebirdYamlFile);
+      when(() => shorebirdYamlFile.existsSync()).thenReturn(false);
       when(
         () => shorebirdEnv.getPubspecYamlFile(cwd: any(named: 'cwd')),
       ).thenReturn(pubspecYamlFile);
@@ -1791,6 +1793,65 @@ flavors:
           when(() => shorebirdYaml.appId).thenReturn(appId);
           // A copy, since init adds the new flavors to the map it reads.
           when(() => shorebirdYaml.flavors).thenReturn({...existingFlavors});
+        });
+
+        test('keeps the other keys and comments in shorebird.yaml', () async {
+          const existing =
+              '''
+# my comment
+app_id: $appId
+base_url: https://example.com
+auto_update: false
+flavors:
+  a: test-appId-1
+  b: test-appId-2
+''';
+          when(() => shorebirdYamlFile.existsSync()).thenReturn(true);
+          when(() => shorebirdYamlFile.readAsStringSync()).thenReturn(existing);
+          when(
+            () => codePushClientWrapper.maybeGetApp(
+              appId: any(named: 'appId'),
+            ),
+          ).thenAnswer(
+            (_) async => AppMetadata(
+              appId: appId,
+              displayName: 'my-app',
+              createdAt: DateTime(2023),
+              updatedAt: DateTime(2023),
+            ),
+          );
+          var count = 0;
+          when(
+            () => codePushClientWrapper.createApp(
+              appName: any(named: 'appName'),
+              organizationId: any(named: 'organizationId'),
+            ),
+          ).thenAnswer(
+            (invocation) async => App(
+              id: 'new-app-id-${count++}',
+              displayName: invocation.namedArguments[#appName] as String,
+            ),
+          );
+
+          final exitCode = await runWithOverrides(command.run);
+
+          expect(exitCode, equals(ExitCode.success.code));
+          final written =
+              verify(
+                    () => shorebirdYamlFile.writeAsStringSync(captureAny()),
+                  ).captured.single
+                  as String;
+          expect(written, contains('# my comment'));
+          expect(written, contains('base_url: https://example.com'));
+          expect(written, contains('auto_update: false'));
+          expect(written, contains('c: new-app-id-0'));
+          expect(written, contains('d: new-app-id-1'));
+          final parsed = checkedYamlDecode(
+            written,
+            (m) => ShorebirdYaml.fromJson(m!),
+          );
+          expect(parsed.baseUrl, 'https://example.com');
+          expect(parsed.autoUpdate, isFalse);
         });
 
         test('names the fix when the existing app is gone', () async {
