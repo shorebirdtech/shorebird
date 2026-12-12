@@ -150,6 +150,131 @@ void main() {
       );
     });
 
+    test('names a concrete subprogram from its DW_AT_abstract_origin, as '
+        "Dart's gen_snapshot emits them", () {
+      final abbrev = BytesBuilder()
+        // [1] DW_TAG_compile_unit (no attrs)
+        ..add([1, 0x11, 1, 0, 0])
+        // [2] abstract DW_TAG_subprogram: name(string), inline(data1)
+        ..add([2, 0x2e, 0, 0x03, 0x08, 0x20, 0x0b, 0, 0])
+        // [3] concrete DW_TAG_subprogram: abstract_origin(ref4),
+        // low_pc(addr), high_pc(addr)
+        ..add([3, 0x2e, 0, 0x31, 0x13, 0x11, 0x01, 0x12, 0x01, 0, 0])
+        // [4] concrete DW_TAG_subprogram: specification(ref_addr),
+        // low_pc(addr), high_pc(data4)
+        ..add([4, 0x2e, 0, 0x47, 0x10, 0x11, 0x01, 0x12, 0x06, 0, 0])
+        ..addByte(0);
+
+      // DIE offsets count from the unit's header: 4 (length), 2 (version),
+      // 4 (abbrev offset), 1 (address size), then the CU DIE at 11.
+      const abstractBefore = 12; // 1 + 'before\0' + 1 = 9 bytes
+      const concreteBefore = 21; // 1 + 4 + 8 + 8 = 21 bytes
+      const concreteAfter = 42; // forward reference
+      const abstractAfter = 63; // 1 + 'after\0' + 1 = 8 bytes
+      const concreteSpec = 71; // ref_addr, v2: address-size wide
+      final cuBody = BytesBuilder()
+        ..add(_u16(2)) // version 2, as Dart's dSYMs
+        ..add(_u32(0)) // abbrev offset
+        ..addByte(8) // address size
+        ..addByte(1); // CU DIE at 11
+      expect(cuBody.length + 4, equals(abstractBefore));
+      cuBody
+        ..addByte(2)
+        ..add(utf8.encode('before'))
+        ..addByte(0)
+        ..addByte(1); // DW_INL_inlined
+      expect(cuBody.length + 4, equals(concreteBefore));
+      cuBody
+        ..addByte(3)
+        ..add(_u32(abstractBefore))
+        ..add(_u64(0x3000))
+        ..add(_u64(0x3040));
+      expect(cuBody.length + 4, equals(concreteAfter));
+      cuBody
+        ..addByte(3)
+        ..add(_u32(abstractAfter))
+        ..add(_u64(0x3040))
+        ..add(_u64(0x3060));
+      expect(cuBody.length + 4, equals(abstractAfter));
+      cuBody
+        ..addByte(2)
+        ..add(utf8.encode('after'))
+        ..addByte(0)
+        ..addByte(1);
+      expect(cuBody.length + 4, equals(concreteSpec));
+      cuBody
+        ..addByte(4)
+        ..add(_u64(abstractBefore))
+        ..add(_u64(0x3060))
+        ..add(_u32(0x10))
+        ..addByte(0); // end of CU children
+
+      final ranges = extractDwarfSubprograms(
+        debugInfo: _wrapCu32(cuBody.takeBytes()),
+        debugAbbrev: abbrev.takeBytes(),
+      );
+
+      expect(
+        ranges,
+        equals(const [
+          (start: 0x3000, size: 0x40, name: 'before'),
+          (start: 0x3040, size: 0x20, name: 'after'),
+          (start: 0x3060, size: 0x10, name: 'before'),
+        ]),
+      );
+    });
+
+    test(
+      'resolves a unit-relative origin within its own unit, not the first',
+      () {
+        final abbrev = BytesBuilder()
+          // [1] DW_TAG_compile_unit (no attrs)
+          ..add([1, 0x11, 1, 0, 0])
+          // [2] abstract DW_TAG_subprogram: name(string)
+          ..add([2, 0x2e, 0, 0x03, 0x08, 0, 0])
+          // [3] concrete DW_TAG_subprogram: abstract_origin(ref4),
+          // low_pc(addr), high_pc(data4)
+          ..add([3, 0x2e, 0, 0x31, 0x13, 0x11, 0x01, 0x12, 0x06, 0, 0])
+          ..addByte(0);
+
+        // Both units are laid out identically, so the concrete DIE's ref4 is
+        // the same number in each; only the unit's own start tells them apart.
+        Uint8List unit(String name, int lowPc) {
+          final body = BytesBuilder()
+            ..add(_u16(4))
+            ..add(_u32(0))
+            ..addByte(8)
+            ..addByte(1) // CU DIE at 11 from the start of the unit
+            ..addByte(2) // abstract DIE at 12
+            ..add(utf8.encode(name))
+            ..addByte(0)
+            ..addByte(3)
+            ..add(_u32(12))
+            ..add(_u64(lowPc))
+            ..add(_u32(0x10))
+            ..addByte(0);
+          return _wrapCu32(body.takeBytes());
+        }
+
+        final ranges = extractDwarfSubprograms(
+          debugInfo:
+              (BytesBuilder()
+                    ..add(unit('alpha', 0x1000))
+                    ..add(unit('bravo', 0x2000)))
+                  .takeBytes(),
+          debugAbbrev: abbrev.takeBytes(),
+        );
+
+        expect(
+          ranges,
+          equals(const [
+            (start: 0x1000, size: 0x10, name: 'alpha'),
+            (start: 0x2000, size: 0x10, name: 'bravo'),
+          ]),
+        );
+      },
+    );
+
     test('subtracts baseAddress and drops out-of-range or empty entries', () {
       final abbrev = BytesBuilder()
         ..add([1, 0x2e, 0, 0x03, 0x08, 0x11, 0x01, 0x12, 0x06, 0, 0])
