@@ -1451,28 +1451,42 @@ void main() {
       }, testOn: '!windows');
     });
 
-    test('--no-test-pushes leaves out the push trigger and says so', () async {
-      createPackage(tempDir, 'packages/foo', 'foo');
-      initGitRepo(tempDir);
-      await runGenerate(tempDir, extra: ['--no-test-pushes']);
-      final yaml = _readMain(tempDir);
-      final on = (loadYaml(yaml) as YamlMap)['on'] as YamlMap;
-      expect(on.keys, isNot(contains('push')));
-      expect(on.keys, contains('merge_group'));
-      expect(yaml, contains(pushTestsOffMarker));
-    });
+    for (final style in ['dynamic', 'static']) {
+      test('$style: test_pushes: false leaves out the push trigger and '
+          'says so', () async {
+        createWorkspaceRoot(tempDir, members: ['packages/foo']);
+        File(p.join(tempDir.path, 'pubspec.yaml')).writeAsStringSync(
+          'shorebird_ci:\n  test_pushes: false\n',
+          mode: FileMode.append,
+        );
+        createPackage(tempDir, 'packages/foo', 'foo', useWorkspace: true);
+        initGitRepo(tempDir);
+        await runGenerate(tempDir, extra: ['--style', style]);
+        final yaml = _readMain(tempDir);
+        final on = (loadYaml(yaml) as YamlMap)['on'] as YamlMap;
+        expect(on.keys, isNot(contains('push')));
+        expect(on.keys, contains('merge_group'));
+        expect(yaml, contains(pushTestsOffMarker));
+      });
+    }
 
-    test('static --no-test-pushes leaves out the push trigger', () async {
+    test('static push trigger is what it was before test_pushes', () async {
+      // Static workflows are compared as text by `verify`, so any change
+      // to this block makes every existing one drift.
       createPackage(tempDir, 'packages/foo', 'foo');
       initGitRepo(tempDir);
-      await runGenerate(
-        tempDir,
-        extra: ['--style', 'static', '--no-test-pushes'],
+      await runGenerate(tempDir, extra: ['--style', 'static']);
+      expect(
+        _readMain(tempDir),
+        contains(
+          '    types: [checks_requested]\n'
+          '  push:\n'
+          '    branches:\n'
+          '      - main\n'
+          '\n'
+          'permissions:',
+        ),
       );
-      final yaml = _readMain(tempDir);
-      final on = (loadYaml(yaml) as YamlMap)['on'] as YamlMap;
-      expect(on.keys, isNot(contains('push')));
-      expect(yaml, contains(pushTestsOffMarker));
     });
 
     test('pushes to main are tested by default', () async {
@@ -2102,18 +2116,6 @@ shorebird_ci:
         contains('dart analyze --fatal-warnings .'),
       );
     });
-
-    test(
-      'test_pushes: false leaves out the push trigger w/o the flag',
-      () async {
-        declare('shorebird_ci:\n  test_pushes: false\n');
-        initGitRepo(tempDir);
-
-        await runGenerate(tempDir);
-
-        expect(_readMain(tempDir), contains(pushTestsOffMarker));
-      },
-    );
 
     test('a flag still wins over a block that leaves it out', () async {
       declare('shorebird_ci:\n  required: true\n');

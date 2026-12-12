@@ -96,27 +96,81 @@ jobs:
     expect(await runVerify(tempDir), 1);
   });
 
-  test(
-    'dynamic workflow that opts out of push tests passes with a note',
-    () async {
+  group('dynamic workflow on push', () {
+    /// Runs verify on a dynamic workflow whose `on:` and `affected` step
+    /// are [on] and [step], returning its exit code and stdout + stderr.
+    Future<(int?, String)> verifyDynamic({
+      required String on,
+      required String step,
+    }) async {
       createPackage(tempDir, 'packages/foo', 'foo');
       _writeWorkflow(tempDir, 'ci.yaml', '''
 # shorebird_ci-managed: dynamic
 name: CI
-on:
-  pull_request:
-  $pushTestsOffMarker
+$on
 jobs:
   setup:
     runs-on: ubuntu-latest
     steps:
-      - run: shorebird_ci affected_packages --sdk dart
+$step
 ''');
       initGitRepo(tempDir);
+      final output = _Captured();
+      final code = await IOOverrides.runZoned(
+        () => runVerify(tempDir),
+        stdout: () => output,
+        stderr: () => output,
+      );
+      return (code, output.text);
+    }
 
-      expect(await runVerify(tempDir), 0);
-    },
-  );
+    test('passes when the step reads github.event.before from env', () async {
+      final (code, _) = await verifyDynamic(
+        on: 'on: [push, pull_request]',
+        step: r'''
+      - env:
+          BEFORE: ${{ github.event.before }}
+        run: shorebird_ci affected_packages --base "$BEFORE"''',
+      );
+      expect(code, 0);
+    });
+
+    test('fails when only a comment mentions github.event.before', () async {
+      final (code, output) = await verifyDynamic(
+        on: '# TODO: github.event.before\non: [push]',
+        step: '      - run: shorebird_ci affected_packages --sdk dart',
+      );
+      expect(code, 1);
+      expect(output, contains('STALE push diff'));
+    });
+
+    test('passes with a note when it opts out of push tests', () async {
+      final (code, output) = await verifyDynamic(
+        on: 'on:\n  pull_request:\n  $pushTestsOffMarker',
+        step: '      - run: shorebird_ci affected_packages --sdk dart',
+      );
+      expect(code, 0);
+      expect(output, contains('does not test pushes to main'));
+    });
+
+    test('leaves a workflow that is not YAML to the other checks', () async {
+      final (code, output) = await verifyDynamic(
+        on: 'on: [push',
+        step: '      - run: shorebird_ci affected_packages',
+      );
+      expect(output, isNot(contains('STALE push diff')));
+      expect(code, isNotNull);
+    });
+
+    test('passes with a note when push was removed by hand', () async {
+      final (code, output) = await verifyDynamic(
+        on: 'on:\n  pull_request:\n    branches: [main]',
+        step: '      - run: shorebird_ci affected_packages --sdk dart',
+      );
+      expect(code, 0);
+      expect(output, contains('does not test pushes to main'));
+    });
+  });
 
   group('dynamic workflow and bloc_lint', () {
     const workflow = r'''
@@ -1168,4 +1222,20 @@ jobs:
       );
     });
   });
+}
+
+/// Collects what's written to stdout or stderr.
+class _Captured implements Stdout {
+  final _buffer = StringBuffer();
+
+  String get text => _buffer.toString();
+
+  @override
+  void write(Object? object) => _buffer.write(object);
+
+  @override
+  void writeln([Object? object = '']) => _buffer.writeln(object);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

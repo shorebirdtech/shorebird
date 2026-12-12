@@ -102,16 +102,20 @@ event changed and nothing more:
 | `push` to `main` | the commit `main` was at before the push (`github.event.before`) | the same, after they land, in repositories without a merge queue |
 | `workflow_dispatch` | nothing: every package runs | |
 
-A push whose previous commit is all zeros (a new branch) or isn't in
-the clone (after a force push) runs every package, with a notice.
+A push whose previous commit is all zeros (a new branch), or isn't in
+the clone (a force push that dropped the only copy of the old head),
+runs every package, with a notice. After any other force push the run
+diffs the old tree against the new one, which is still what changed.
 
 Pushes are tested by default. A repository that would rather spend
-those CI minutes elsewhere opts out with `--no-test-pushes` (or
-`test_pushes: false`, under [Configuration](#configuration)); the
-workflow then has no `push:` trigger and a comment saying so, and
-`verify` reports it. To test merges without testing pushes, use a
-[merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue):
-the generated workflow already runs on `merge_group`.
+those CI minutes elsewhere opts out with `test_pushes: false` (under
+[Configuration](#configuration)); the workflow then has no `push:`
+trigger and a comment saying so, and `verify` reports it. A repository
+with a
+[merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)
+is the usual one to opt out: the queue lands the exact commit its
+`merge_group` run tested, so the push run tests the same packages on
+the same tree again.
 
 Workflows generated before this diffed pushes against `origin/main`,
 which a push has already moved to `HEAD`, so a push to `main` tested
@@ -183,13 +187,6 @@ shorebird_ci generate --codecov-token-secret CODECOV_TOKEN
 When unset, no token plumbing is emitted. Whether you need one is a
 Codecov question; refer to their docs for whether your repo requires
 it.
-
-### `--no-test-pushes`
-
-Leaves the `push:` trigger out, so merges to `main` are tested only in a
-merge queue, if the repository has one. See [What each event
-tests](#what-each-event-tests). Also readable as `test_pushes: false` in
-the repository root's `shorebird_ci:` block; either one opts out.
 
 ### `--no-update-actions`
 
@@ -285,8 +282,10 @@ shorebird_ci:
 ```
 
 Each repository-wide key mirrors the flag of the same name, and a flag
-still wins where both are set. `test_pushes: false` and
-`--no-test-pushes` each opt out on their own.
+still wins where both are set. `test_pushes: false` has no flag: it
+leaves the `push:` trigger out, and `verify` rebuilds workflows from
+this block alone, so a flag typed once would be undone. See [What each
+event tests](#what-each-event-tests).
 
 ## Customization
 

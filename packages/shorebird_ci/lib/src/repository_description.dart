@@ -62,7 +62,8 @@ class RepositoryCiConfig {
   final String? codecovTokenSecret;
 
   /// Whether a push to main runs the packages it changed. False only when
-  /// the repository opts out with `test_pushes: false`. Mirrors
-  /// `--no-test-pushes`.
+  /// the repository opts out with `test_pushes: false`. No flag mirrors
+  /// it: it removes the `push:` trigger, and `verify` could not rebuild
+  /// a workflow from a flag typed once.
   final bool testPushes;
 }

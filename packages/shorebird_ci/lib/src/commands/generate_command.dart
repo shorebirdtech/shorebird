@@ -103,17 +103,6 @@ release.''',
         negatable: false,
       )
       ..addFlag(
-        'test-pushes',
-        defaultsTo: true,
-        help: '''
-Run the packages each push to main changed, diffed against the commit
-main was at before the push. This tests what landed, merges of PRs that
-each passed alone included. --no-test-pushes leaves the push trigger out
-to save CI minutes, and says so in the workflow; `verify` reports it.
-Also readable as `test_pushes: false` in the repository root's
-`shorebird_ci:` block, which is where `verify` looks.''',
-      )
-      ..addFlag(
         'fatal-infos',
         help: '''
 Pass --fatal-infos to `dart analyze` and `flutter analyze` in the
@@ -156,7 +145,10 @@ root's `shorebird_ci:` block, which is where `verify` looks.''',
     final emitRequiredJob =
         argResults!.flag('required') || repoConfig.emitRequiredJob;
     final fatalInfos = argResults!.flag('fatal-infos') || repoConfig.fatalInfos;
-    final testPushes = argResults!.flag('test-pushes') && repoConfig.testPushes;
+    // Config only, with no flag: a flag that took the trigger out would
+    // leave nothing behind for `verify`, which rebuilds the workflow from
+    // the declaration and would put `push:` back.
+    final testPushes = repoConfig.testPushes;
 
     if (repository.packages.isEmpty) {
       stderr.writeln('No Dart packages found in $repoRoot');
@@ -502,7 +494,7 @@ on:
   # ejects every PR at the timeout.
   merge_group:
     types: [checks_requested]
-${_pushTrigger(testPushes: testPushes)}
+${_pushTrigger(testPushes: testPushes, explain: false)}
 $_readOnlyPermissionsBlock
 jobs:
   changes:
@@ -1069,9 +1061,8 @@ on:
   # here instead of after they land.
   merge_group:
     types: [checks_requested]
-${_pushTrigger(testPushes: testPushes)}  # Manual dispatch runs CI against all packages, bypassing the
-  # affected-packages diff. Useful on the first push to a new repo (where
-  # there's no diff base) or when you want to force a full re-check.
+${_pushTrigger(testPushes: testPushes, explain: true)}  # Manual dispatch runs CI against all packages, bypassing the
+  # affected-packages diff. Useful when you want to force a full re-check.
   workflow_dispatch:
 
 $_readOnlyPermissionsBlock
@@ -1628,28 +1619,35 @@ const _blocToolsVersion = '0.1.0-dev.25';
 /// editing it here.
 const _cspellVersion = '10.4.0';
 
-/// The line a workflow `generate --no-test-pushes` wrote carries in place
-/// of its `push:` trigger. `verify` reads it to report the opt-out, and to
-/// tell it from a workflow generated before pushes were diffed against the
-/// commit before them.
+/// The line a workflow generated with `test_pushes: false` carries in
+/// place of its `push:` trigger, so the opt-out is written where the
+/// trigger would be. `verify` reports it.
 const pushTestsOffMarker =
     '# shorebird_ci: test_pushes: false. Pushes to main are not tested.';
 
 /// The main workflow's `push:` trigger, or the comment that says the
-/// repository opted out of it.
-String _pushTrigger({required bool testPushes}) => testPushes
-    ? '''
-  # Tests what each push to main changed, against the commit main was at
-  # before it: a merge's result, which its PR's own run never saw.
-  push:
-    branches:
-      - main
-'''
-    : '''
+/// repository opted out of it. [explain] adds a comment on what a push
+/// run tests; the static orchestrator leaves it out, so a static
+/// workflow generated before `test_pushes` existed doesn't drift.
+String _pushTrigger({required bool testPushes, required bool explain}) {
+  if (!testPushes) {
+    return '''
   $pushTestsOffMarker
   # Each change is tested only on its pull request (and in the merge
   # queue, if the repository uses one), to save CI minutes.
 ''';
+  }
+  return '''
+${explain ? '''
+  # Tests what each push to main changed, against the commit main was at
+  # before it: a merge's result, which its PR's own run never saw. With a
+  # merge queue, that tree was already tested in the queue; set
+  # `test_pushes: false` to skip testing it again.
+''' : ''}  push:
+    branches:
+      - main
+''';
+}
 
 /// Emitted ahead of `on:` in the main workflow.
 const _concurrencyBlock = r'''

@@ -25,13 +25,14 @@ on:
   merge_group:
     types: [checks_requested]
   # Tests what each push to main changed, against the commit main was at
-  # before it: a merge's result, which its PR's own run never saw.
+  # before it: a merge's result, which its PR's own run never saw. With a
+  # merge queue, that tree was already tested in the queue; set
+  # `test_pushes: false` to skip testing it again.
   push:
     branches:
       - main
   # Manual dispatch runs CI against all packages, bypassing the
-  # affected-packages diff. Useful on the first push to a new repo (where
-  # there's no diff base) or when you want to force a full re-check.
+  # affected-packages diff. Useful when you want to force a full re-check.
   workflow_dispatch:
 
 permissions:
