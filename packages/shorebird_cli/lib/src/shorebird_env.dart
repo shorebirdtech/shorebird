@@ -129,6 +129,7 @@ class ShorebirdEnv {
   ShorebirdEnv copyWith({String? flutterRevisionOverride}) => ShorebirdEnv(
     flutterRevisionOverride:
         flutterRevisionOverride ?? _flutterRevisionOverride,
+    flutterProjectRootOverride: _flutterProjectRootOverride,
   );
 
   final String? _flutterRevisionOverride;
@@ -275,6 +276,11 @@ class ShorebirdEnv {
   /// The `pubspec.yaml` file for this project.
   File getPubspecYamlFile({required Directory cwd}) {
     return File(p.join(cwd.path, 'pubspec.yaml'));
+  }
+
+  /// The `pubspec.lock` file for this project.
+  File getPubspecLockFile({required Directory cwd}) {
+    return File(p.join(cwd.path, 'pubspec.lock'));
   }
 
   /// Finds nearest ancestor file

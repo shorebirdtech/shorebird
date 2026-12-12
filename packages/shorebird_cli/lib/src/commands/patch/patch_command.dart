@@ -514,13 +514,10 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
       }
     }
 
-    final patchers = [
-      for (final releaseType in releaseTypes) _resolvePatcher(releaseType),
-    ];
     // Check every platform before building any, so a platform this machine
     // can't patch stops the run before another platform's patch is published.
-    for (final patcher in patchers) {
-      await _assertCanPatch(patcher);
+    for (final releaseType in releaseTypes) {
+      await _assertCanPatch(_resolvePatcher(releaseType));
     }
 
     // Decided once, so every platform built by this run sends the same key.
@@ -531,38 +528,67 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
             patchKey: patchKey,
             noLink: noLink,
             platforms: [
-              for (final p in patchers) p.releaseType.releasePlatform,
+              for (final r in releaseTypes) r.releasePlatform,
             ],
             projectRoot:
                 shorebirdEnv.getShorebirdProjectRoot() ?? Directory.current,
           );
 
+    _lastFlutterRevision = null;
+    _dryRunResults.clear();
+    _snapshotPubspecLock();
     final published = <PublishedPatch>[];
-    for (final (index, patcher) in patchers.indexed) {
-      try {
-        published.add(await _recordPatchRun(patcher));
-      } catch (_) {
-        if (published.any((p) => !p.alreadyPublished)) {
-          final unfinished = patchers.skip(index).toList();
-          if (isJsonMode) {
-            // A random key is not derived again on a rerun, so a script
-            // needs it to finish the remaining platforms under one number.
-            read(jsonEnvelopeTrackerRef, orElse: () => null)?.errorData = {
-              'link_key': _link.key,
-              'patches': [for (final p in published) p.toJson()],
-              'unfinished_platforms': [
-                for (final p in unfinished) p.releaseType.cliName,
-              ],
-            };
-          } else {
-            _logPublished(published);
-            if (_link.source == PatchLinkSource.random) {
-              _logResumeCommand(unfinished: unfinished);
+    try {
+      for (final (index, releaseType) in releaseTypes.indexed) {
+        try {
+          final result = await _recordPatchRun(_resolvePatcher(releaseType));
+          if (result != null) published.add(result);
+        } catch (_) {
+          if (published.any((p) => !p.alreadyPublished)) {
+            final unfinished = releaseTypes.skip(index).toList();
+            if (isJsonMode) {
+              // A random key is not derived again on a rerun, so a script
+              // needs it to finish the remaining platforms under one number.
+              read(jsonEnvelopeTrackerRef, orElse: () => null)?.errorData = {
+                'link_key': _link.key,
+                'patches': [for (final p in published) p.toJson()],
+                'unfinished_platforms': [
+                  for (final r in unfinished) r.cliName,
+                ],
+              };
+            } else {
+              _logPublished(published);
+              if (_link.source == PatchLinkSource.random) {
+                _logResumeCommand(unfinished: unfinished);
+              }
             }
           }
+          rethrow;
         }
-        rethrow;
       }
+    } finally {
+      _restorePubspecLockIfChanged();
+    }
+
+    if (results['dry-run'] == true) {
+      if (isJsonMode && _dryRunResults.isNotEmpty) {
+        if (_dryRunResults.length == 1) {
+          emitJsonSuccess({
+            'dry_run': true,
+            'app_id': appId,
+            ..._dryRunResults.single,
+            'add_to_patch': ?addToPatchNumber,
+          });
+        } else {
+          emitJsonSuccess({
+            'dry_run': true,
+            'app_id': appId,
+            'patches': _dryRunResults,
+            'add_to_patch': ?addToPatchNumber,
+          });
+        }
+      }
+      return ExitCode.success.code;
     }
 
     final schedule = rolloutSchedule;
@@ -644,9 +670,9 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
   /// Prints the command that publishes the [unfinished] platforms under this
   /// run's key, for a run whose key no rerun would derive again: this run's
   /// own arguments with the platforms and key replaced, quoted for a shell.
-  void _logResumeCommand({required List<Patcher> unfinished}) {
+  void _logResumeCommand({required List<ReleaseType> unfinished}) {
     final args = [
-      '--platforms=${unfinished.map((p) => p.releaseType.cliName).join(',')}',
+      '--platforms=${unfinished.map((r) => r.cliName).join(',')}',
       '--$patchKeyArgName=${_link.key}',
       ..._argumentsWithoutPlatformsOrKey(),
     ].map(shellQuote).join(' ');
@@ -827,9 +853,77 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
   /// is known.
   ShorebirdEnv? _releaseShorebirdEnv;
 
+  /// The Flutter revision used by the previous build in this run, used to
+  /// clear cross-revision intermediates when switching Flutter versions.
+  String? _lastFlutterRevision;
+
+  /// Snapshot of `pubspec.lock` before builds run, so multi-Flutter runs do
+  /// not leave the working tree dirty.
+  File? _pubspecLockFile;
+  Uint8List? _originalPubspecLockBytes;
+
+  /// Per-target dry-run summaries collected during [run] for `--json` output.
+  final _dryRunResults = <Map<String, dynamic>>[];
+
+  /// Removes build intermediates that can leak across Flutter revisions in a
+  /// single checkout: `.dart_tool/version`, `.dart_tool/flutter_build`,
+  /// `build/ios`, `build/macos/shorebird`, and top-level `build/out.*` /
+  /// `build/App.*` files.
+  @visibleForTesting
+  static void cleanForFlutterRevisionSwitch(Directory projectRoot) {
+    final pathsToDelete = [
+      p.join(projectRoot.path, '.dart_tool', 'version'),
+      p.join(projectRoot.path, '.dart_tool', 'flutter_build'),
+      p.join(projectRoot.path, 'build', 'ios'),
+      p.join(projectRoot.path, 'build', 'macos', 'shorebird'),
+    ];
+    for (final path in pathsToDelete) {
+      final type = FileSystemEntity.typeSync(path);
+      if (type == FileSystemEntityType.file ||
+          type == FileSystemEntityType.link) {
+        File(path).deleteSync();
+      } else if (type == FileSystemEntityType.directory) {
+        Directory(path).deleteSync(recursive: true);
+      }
+    }
+    final buildDir = Directory(p.join(projectRoot.path, 'build'));
+    if (buildDir.existsSync()) {
+      for (final entity in buildDir.listSync()) {
+        final baseName = p.basename(entity.path);
+        if (baseName.startsWith('out.') || baseName.startsWith('App.')) {
+          entity.deleteSync(recursive: true);
+        }
+      }
+    }
+  }
+
+  void _snapshotPubspecLock() {
+    _pubspecLockFile = null;
+    _originalPubspecLockBytes = null;
+    final projectRoot = shorebirdEnv.getFlutterProjectRoot();
+    if (projectRoot == null) return;
+    final lockFile = shorebirdEnv.getPubspecLockFile(cwd: projectRoot);
+    if (!lockFile.existsSync()) return;
+    _pubspecLockFile = lockFile;
+    _originalPubspecLockBytes = lockFile.readAsBytesSync();
+  }
+
+  void _restorePubspecLockIfChanged() {
+    final lockFile = _pubspecLockFile;
+    final originalBytes = _originalPubspecLockBytes;
+    if (lockFile == null || originalBytes == null) return;
+    if (!lockFile.existsSync() ||
+        !const ListEquality<int>().equals(
+          lockFile.readAsBytesSync(),
+          originalBytes,
+        )) {
+      lockFile.writeAsBytesSync(originalBytes);
+    }
+  }
+
   /// Creates the patch for [patcher] with [createPatch], recording the run in
   /// the app's build history.
-  Future<PublishedPatch> _recordPatchRun(Patcher patcher) {
+  Future<PublishedPatch?> _recordPatchRun(Patcher patcher) {
     _inferredReleaseVersion = false;
     _diffStatus = null;
     _attemptedAssetBytes = null;
@@ -864,10 +958,9 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
 
   /// Creates a patch using the provided [patcher].
   ///
-  /// Returns what was published. A dry run does not return: it exits the
-  /// process with success once the patch has been checked.
+  /// Returns what was published, or `null` on `--dry-run`.
   @visibleForTesting
-  Future<PublishedPatch> createPatch(Patcher patcher) async {
+  Future<PublishedPatch?> createPatch(Patcher patcher) async {
     await _assertCanPatch(patcher);
 
     // Artifacts are updated once the release's Flutter is in scope
@@ -879,6 +972,15 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
 
     final resolved = await _resolveRelease(patcher);
     final release = resolved.release;
+    if (_lastFlutterRevision != null &&
+        _lastFlutterRevision != release.flutterRevision) {
+      final projectRoot = shorebirdEnv.getFlutterProjectRoot();
+      if (projectRoot != null) {
+        cleanForFlutterRevisionSwitch(projectRoot);
+      }
+      _restorePubspecLockIfChanged();
+    }
+    _lastFlutterRevision = release.flutterRevision;
     _inferredReleaseVersion = resolved.inferredReleaseVersion;
     final releaseFlutterShorebirdEnv = _releaseShorebirdEnv = shorebirdEnv
         .copyWith(flutterRevisionOverride: release.flutterRevision);
@@ -1012,14 +1114,14 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
     );
   }
 
-  /// The patchers [_assertCanPatch] has already passed.
-  final _checkedPatchers = Set<Patcher>.identity();
+  /// The release types [_assertCanPatch] has already passed.
+  final _checkedReleaseTypes = <ReleaseType>{};
 
   /// Checks that [patcher] can build a patch with the given arguments and
-  /// flavors, exiting otherwise. A patcher already checked is not checked
+  /// flavors, exiting otherwise. A release type already checked is not checked
   /// again.
   Future<void> _assertCanPatch(Patcher patcher) async {
-    if (_checkedPatchers.contains(patcher)) return;
+    if (_checkedReleaseTypes.contains(patcher.releaseType)) return;
     await patcher.assertPreconditions();
     await patcher.assertArgsAreValid();
     assertSigningArgsValid();
@@ -1041,7 +1143,7 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
     } on ValidationFailedException catch (e) {
       throw PreconditionFailedExit(e);
     }
-    _checkedPatchers.add(patcher);
+    _checkedReleaseTypes.add(patcher.releaseType);
   }
 
   /// Rejects --add-to-patch=[value] unless it names a patch number and the
@@ -1521,8 +1623,8 @@ A patch must be built with the --dart-define values and --target of its release,
   /// it against the release, and uploads it. Must run with the release's
   /// Flutter revision in scope.
   ///
-  /// A dry run exits the process with success once the patch is checked.
-  Future<PublishedPatch> _buildAndPublishPatch({
+  /// Returns `null` on a dry run once the patch is checked.
+  Future<PublishedPatch?> _buildAndPublishPatch({
     required Patcher patcher,
     required AppMetadata app,
     required Release release,
@@ -1641,7 +1743,13 @@ Building patch with Flutter $flutterVersionString
       );
     }
 
-    _exitIfDryRun(patcher: patcher, release: release, assetPlan: assetPlan);
+    if (_handleDryRun(
+      patcher: patcher,
+      release: release,
+      assetPlan: assetPlan,
+    )) {
+      return null;
+    }
 
     await logPatchSummary(
       app: app,
@@ -1979,13 +2087,12 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
     );
   }
 
-  void _exitIfDryRun({
+  bool _handleDryRun({
     required Patcher patcher,
     required Release release,
     AssetPatchPlan? assetPlan,
   }) {
-    final dryRun = results['dry-run'] == true;
-    if (!dryRun) return;
+    if (results['dry-run'] != true) return false;
 
     if (assetPlan != null && assetPlan.exceedsMaxBytes) {
       _buildRun?.failWith(BuildRunFailureReason.assetLimitExceeded);
@@ -2000,14 +2107,11 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
     }
 
     if (isJsonMode) {
-      emitJsonSuccess({
-        'dry_run': true,
-        'app_id': appId,
+      _dryRunResults.add({
         'platform': patcher.releaseType.releasePlatform.name,
         'release_id': release.id,
         'release_version': release.version,
         'link_percentage': patcher.linkPercentage,
-        'add_to_patch': ?addToPatchNumber,
         if (assetPlan != null) ...{
           'asset_count': assetPlan.entries.length,
           'asset_bytes': assetPlan.totalBytes,
@@ -2025,7 +2129,7 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
         ..info('No issues detected.')
         ..info('The server may enforce additional checks.');
     }
-    throw ProcessExit(ExitCode.success.code);
+    return true;
   }
 
   /// The metadata uploaded with the patch.
