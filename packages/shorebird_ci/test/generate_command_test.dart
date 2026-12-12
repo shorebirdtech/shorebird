@@ -1337,9 +1337,157 @@ void main() {
       expect(yaml, contains(r'affected_packages --sdk dart $EXTRA_ARGS'));
     });
 
+    group('dynamic setup picks the diff base by event', () {
+      // The affected step's script, with shorebird_ci stubbed to print its
+      // arguments, run as [event] in the generated repository.
+      Future<String> runAffected(
+        String event, {
+        String before = '',
+        String mergeBase = '',
+      }) async {
+        final doc = loadYaml(_readMain(tempDir)) as YamlMap;
+        final setup = (doc['jobs'] as YamlMap)['setup'] as YamlMap;
+        final step = (setup['steps'] as YamlList).cast<YamlMap>().singleWhere(
+          (s) => s['id'] == 'affected',
+        );
+        final env = step['env'] as YamlMap;
+        expect(env['BEFORE'], r'${{ github.event.before }}');
+        expect(env['MERGE_BASE'], r'${{ github.event.merge_group.base_sha }}');
+        final script = (step['run'] as String).replaceAll(
+          r'${{ github.event_name }}',
+          event,
+        );
+        final bin = Directory.systemTemp.createTempSync('shorebird_ci_bin');
+        addTearDown(() => bin.deleteSync(recursive: true));
+        final stub = File(p.join(bin.path, 'shorebird_ci'))
+          ..writeAsStringSync('#!/bin/sh\necho "\$*"\n');
+        Process.runSync('chmod', ['+x', stub.path]);
+        final output = File(p.join(bin.path, 'output'))..writeAsStringSync('');
+        final result = await Process.run(
+          'bash',
+          ['-e', '-c', script],
+          workingDirectory: tempDir.path,
+          environment: {
+            'BEFORE': before,
+            'MERGE_BASE': mergeBase,
+            'GITHUB_OUTPUT': output.path,
+            'PATH': '${bin.path}:${Platform.environment['PATH']}',
+          },
+        );
+        expect(result.exitCode, 0, reason: '${result.stderr}');
+        return output.readAsStringSync();
+      }
+
+      String head() =>
+          (Process.runSync('git', [
+                    'rev-parse',
+                    'HEAD',
+                  ], workingDirectory: tempDir.path).stdout
+                  as String)
+              .trim();
+
+      setUp(() async {
+        createPackage(tempDir, 'packages/foo', 'foo');
+        initGitRepo(tempDir);
+        await runGenerate(tempDir);
+      });
+
+      test(
+        'a push diffs against the commit main was at before it',
+        () async {
+          // origin/main is already HEAD on a push, so the default --base
+          // finds nothing and every test job is skipped.
+          final before = head();
+          File(p.join(tempDir.path, 'x.txt')).writeAsStringSync('x');
+          commitAll(tempDir, 'push');
+          expect(
+            await runAffected('push', before: before),
+            'dart_packages=affected_packages --sdk dart --base $before\n',
+          );
+        },
+        testOn: '!windows',
+      );
+
+      test(
+        'a push with no commit before it (a new branch) tests everything',
+        () async {
+          expect(
+            await runAffected('push', before: '0' * 40),
+            'dart_packages=affected_packages --sdk dart --all\n',
+          );
+        },
+        testOn: '!windows',
+      );
+
+      test(
+        'a push whose old head is not in the clone (a force push) tests '
+        'everything',
+        () async {
+          expect(
+            await runAffected('push', before: 'a' * 40),
+            'dart_packages=affected_packages --sdk dart --all\n',
+          );
+        },
+        testOn: '!windows',
+      );
+
+      test(
+        'a merge-queue run diffs against the main it would land on',
+        () async {
+          final base = head();
+          expect(
+            await runAffected('merge_group', mergeBase: base),
+            'dart_packages=affected_packages --sdk dart --base $base\n',
+          );
+        },
+        testOn: '!windows',
+      );
+
+      test('a pull request diffs against origin/main', () async {
+        expect(
+          await runAffected('pull_request'),
+          'dart_packages=affected_packages --sdk dart\n',
+        );
+      }, testOn: '!windows');
+    });
+
+    test('--no-test-pushes leaves out the push trigger and says so', () async {
+      createPackage(tempDir, 'packages/foo', 'foo');
+      initGitRepo(tempDir);
+      await runGenerate(tempDir, extra: ['--no-test-pushes']);
+      final yaml = _readMain(tempDir);
+      final on = (loadYaml(yaml) as YamlMap)['on'] as YamlMap;
+      expect(on.keys, isNot(contains('push')));
+      expect(on.keys, contains('merge_group'));
+      expect(yaml, contains(pushTestsOffMarker));
+    });
+
+    test('static --no-test-pushes leaves out the push trigger', () async {
+      createPackage(tempDir, 'packages/foo', 'foo');
+      initGitRepo(tempDir);
+      await runGenerate(
+        tempDir,
+        extra: ['--style', 'static', '--no-test-pushes'],
+      );
+      final yaml = _readMain(tempDir);
+      final on = (loadYaml(yaml) as YamlMap)['on'] as YamlMap;
+      expect(on.keys, isNot(contains('push')));
+      expect(yaml, contains(pushTestsOffMarker));
+    });
+
+    test('pushes to main are tested by default', () async {
+      createPackage(tempDir, 'packages/foo', 'foo');
+      initGitRepo(tempDir);
+      await runGenerate(tempDir);
+      final yaml = _readMain(tempDir);
+      final on = (loadYaml(yaml) as YamlMap)['on'] as YamlMap;
+      expect(on.keys, contains('push'));
+      expect(yaml, isNot(contains(pushTestsOffMarker)));
+    });
+
     test('dynamic setup logs a hint when diff yields no packages', () async {
-      // On push to main, HEAD == origin/main and the diff is empty.
-      // The workflow should tell the user about the manual button.
+      // A change that touches no package has an empty diff. The workflow
+      // should tell the user about the manual button.
       createPackage(tempDir, 'packages/foo', 'foo');
       initGitRepo(tempDir);
       await runGenerate(tempDir);
@@ -1954,6 +2102,18 @@ shorebird_ci:
         contains('dart analyze --fatal-warnings .'),
       );
     });
+
+    test(
+      'test_pushes: false leaves out the push trigger w/o the flag',
+      () async {
+        declare('shorebird_ci:\n  test_pushes: false\n');
+        initGitRepo(tempDir);
+
+        await runGenerate(tempDir);
+
+        expect(_readMain(tempDir), contains(pushTestsOffMarker));
+      },
+    );
 
     test('a flag still wins over a block that leaves it out', () async {
       declare('shorebird_ci:\n  required: true\n');

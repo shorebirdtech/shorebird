@@ -61,6 +61,26 @@ void main() {
   test('dynamic workflow → passes even with packages in repo', () async {
     createPackage(tempDir, 'packages/foo', 'foo');
     createPackage(tempDir, 'packages/bar', 'bar');
+    _writeWorkflow(tempDir, 'ci.yaml', r'''
+# shorebird_ci-managed: dynamic
+name: CI
+on: [push]
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shorebird_ci affected_packages --base ${{ github.event.before }} --sdk dart
+''');
+    initGitRepo(tempDir);
+
+    expect(await runVerify(tempDir), 0);
+  });
+
+  test('dynamic workflow whose push diffs against origin/main fails', () async {
+    // Workflows generated before pushes diffed against
+    // github.event.before tested nothing on a push to main.
+    createPackage(tempDir, 'packages/foo', 'foo');
     _writeWorkflow(tempDir, 'ci.yaml', '''
 # shorebird_ci-managed: dynamic
 name: CI
@@ -69,16 +89,37 @@ jobs:
   setup:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
       - run: shorebird_ci affected_packages --sdk dart
 ''');
     initGitRepo(tempDir);
 
-    expect(await runVerify(tempDir), 0);
+    expect(await runVerify(tempDir), 1);
   });
 
+  test(
+    'dynamic workflow that opts out of push tests passes with a note',
+    () async {
+      createPackage(tempDir, 'packages/foo', 'foo');
+      _writeWorkflow(tempDir, 'ci.yaml', '''
+# shorebird_ci-managed: dynamic
+name: CI
+on:
+  pull_request:
+  $pushTestsOffMarker
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - run: shorebird_ci affected_packages --sdk dart
+''');
+      initGitRepo(tempDir);
+
+      expect(await runVerify(tempDir), 0);
+    },
+  );
+
   group('dynamic workflow and bloc_lint', () {
-    const workflow = '''
+    const workflow = r'''
 # shorebird_ci-managed: dynamic
 name: CI
 on: [push]
@@ -87,7 +128,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: shorebird_ci affected_packages --sdk dart
+      - run: shorebird_ci affected_packages --base ${{ github.event.before }} --sdk dart
 ''';
 
     void addBlocLint(String relativePath) {
@@ -601,7 +642,7 @@ jobs:
       createPackage(tempDir, 'packages/foo', 'foo');
       // Dynamic-coverage workflow (so the package check is satisfied)
       // that also has a malformed required job missing the cspell entry.
-      _writeWorkflow(tempDir, 'ci.yaml', '''
+      _writeWorkflow(tempDir, 'ci.yaml', r'''
 # shorebird_ci-managed: dynamic
 name: CI
 on: [push]
@@ -609,7 +650,7 @@ jobs:
   setup:
     runs-on: ubuntu-latest
     steps:
-      - run: shorebird_ci affected_packages
+      - run: shorebird_ci affected_packages --base ${{ github.event.before }}
   cspell:
     runs-on: ubuntu-latest
     steps:
@@ -678,7 +719,7 @@ jobs:
       - run: |
         this: is: not: valid: yaml: [
 ''');
-      _writeWorkflow(tempDir, 'ci.yaml', '''
+      _writeWorkflow(tempDir, 'ci.yaml', r'''
 # shorebird_ci-managed: dynamic
 name: CI
 on: [push]
@@ -686,7 +727,7 @@ jobs:
   setup:
     runs-on: ubuntu-latest
     steps:
-      - run: shorebird_ci affected_packages
+      - run: shorebird_ci affected_packages --base ${{ github.event.before }}
 ''');
       initGitRepo(tempDir);
 
@@ -828,6 +869,29 @@ jobs:
       expect(await runVerify(tempDir), 0);
     });
 
+    test('passes on test_pushes: false, which it reproduces', () async {
+      File(
+        p.join(tempDir.path, 'pubspec.yaml'),
+      ).writeAsStringSync(
+        'shorebird_ci:\n  test_pushes: false\n',
+        mode: FileMode.append,
+      );
+      await runGenerateStatic(tempDir);
+      expect(orchestrator().readAsStringSync(), contains(pushTestsOffMarker));
+
+      expect(await runVerify(tempDir), 0);
+    });
+
+    test('fails on a push trigger removed by hand', () async {
+      await runGenerateStatic(tempDir);
+      final content = orchestrator().readAsStringSync();
+      const push = '  push:\n    branches:\n      - main\n';
+      expect(content, contains(push));
+      orchestrator().writeAsStringSync(content.replaceFirst(push, ''));
+
+      expect(await runVerify(tempDir), 1);
+    });
+
     test('fails on a hand-added min_coverage', () async {
       await runGenerateStatic(tempDir);
       handAddInput('      min_coverage: "90"');
@@ -852,7 +916,7 @@ jobs:
     /// Writes the dynamic-coverage workflow that sits beside the
     /// orchestrator in a repo moving between the two styles.
     void writeDynamicWorkflow() {
-      _writeWorkflow(tempDir, 'main.yaml', '''
+      _writeWorkflow(tempDir, 'main.yaml', r'''
 # shorebird_ci-managed: dynamic
 name: main
 on: [push]
@@ -860,7 +924,7 @@ jobs:
   setup:
     runs-on: ubuntu-latest
     steps:
-      - run: shorebird_ci affected_packages
+      - run: shorebird_ci affected_packages --base ${{ github.event.before }}
 ''');
     }
 

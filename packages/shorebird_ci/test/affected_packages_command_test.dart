@@ -194,6 +194,63 @@ void main() {
     },
   );
 
+  test('command warns when base and head are the same commit', () async {
+    // A push to main diffed against origin/main, which the push already
+    // moved to HEAD, finds nothing to test. Say so rather than print a
+    // bare [] that reads as a pass.
+    createPackage(tempDir, 'packages/foo', 'foo');
+    initGitRepo(tempDir);
+
+    final err = StringBuffer();
+    final out = StringBuffer();
+    final code = await IOOverrides.runZoned(
+      () =>
+          (CommandRunner<int>(
+            'test',
+            'test',
+          )..addCommand(AffectedPackagesCommand())).run([
+            'affected_packages',
+            '--repo-root',
+            tempDir.path,
+            '--base',
+            'HEAD',
+          ]),
+      stderr: () => _BufferStdout(err),
+      stdout: () => _BufferStdout(out),
+    );
+
+    expect(code, 0);
+    expect(out.toString(), '[]\n');
+    expect(err.toString(), contains('are the same commit'));
+  });
+
+  test('command does not warn when base and head differ', () async {
+    createPackage(tempDir, 'packages/foo', 'foo');
+    initGitRepo(tempDir);
+    File(p.join(tempDir.path, 'packages/foo/x.txt')).writeAsStringSync('x');
+    commitAll(tempDir, 'change foo');
+
+    final err = StringBuffer();
+    final code = await IOOverrides.runZoned(
+      () =>
+          (CommandRunner<int>(
+            'test',
+            'test',
+          )..addCommand(AffectedPackagesCommand())).run([
+            'affected_packages',
+            '--repo-root',
+            tempDir.path,
+            '--base',
+            'HEAD~1',
+          ]),
+      stderr: () => _BufferStdout(err),
+      stdout: () => _BufferStdout(StringBuffer()),
+    );
+
+    expect(code, 0);
+    expect(err.toString(), isEmpty);
+  });
+
   test('command exits 1 when base ref is missing', () async {
     // No origin/main in the temp git repo → git diff fails with
     // "Could not access 'origin/main'". The command should report a
@@ -240,4 +297,20 @@ void main() {
       expect(code, 1);
     },
   );
+}
+
+/// Collects what's written to stdout or stderr into a [StringBuffer].
+class _BufferStdout implements Stdout {
+  _BufferStdout(this._buffer);
+
+  final StringBuffer _buffer;
+
+  @override
+  void write(Object? object) => _buffer.write(object);
+
+  @override
+  void writeln([Object? object = '']) => _buffer.writeln(object);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

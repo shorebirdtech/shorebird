@@ -2,6 +2,11 @@
 
 # Unreleased
 
+- Generated dynamic workflows test what each push to `main` changed, diffed against the commit `main` was at before the push (`github.event.before`). They diffed against `origin/main`, which a push has already moved to `HEAD`, so every push to `main` tested no package and passed, and two PRs that each passed could break `main` together unseen. A push with no previous commit (a new branch) or one the clone lacks (a force push) runs every package. **Existing repositories must run `generate` again** (or hand-edit the `affected` step); `verify` fails on a dynamic workflow that never passes `github.event.before`.
+- Generated dynamic workflows diff a merge-queue run against the commit the queue built it on (`merge_group.base_sha`), not `origin/main`, which can trail it and so also tested the packages that entries queued ahead changed.
+- `generate --no-test-pushes` (or `test_pushes: false` in the repository root's `shorebird_ci:` block) leaves out the `push:` trigger to save CI minutes, with a comment in the workflow saying so; `verify` reports it. Pushes are tested by default.
+- `affected_packages` warns on stderr when `--base` and `--head` are the same commit, since that diff is empty by construction.
+
 - `verify` reads every filter in a `dorny/paths-filter` `filters: |` block past a `#` comment line or a comment after a filter's name (`foo: # note`). It stopped at either, so each filter after one was reported missing though it was there. dorny parses the block as YAML, where both are comments. (#4614)
 
 # 0.3.5

@@ -106,6 +106,12 @@ class VerifyCommand extends Command<int> with RepoRootOption {
           ..sort((a, b) => a.path.compareTo(b.path));
 
     final dynamicWorkflows = <String>[];
+    // Dynamic workflows generated before push runs diffed against
+    // `github.event.before`: theirs diff against origin/main, which the
+    // push already moved to HEAD.
+    final pushDiffsNothing = <String>[];
+    // Workflows generated with `test_pushes: false`.
+    final pushesUntested = <String>{};
     // Workflows `generate --style static` wrote, by file name.
     final generatedStaticWorkflows = <String>[];
     var dynamicRunsBlocLint = false;
@@ -124,6 +130,7 @@ class VerifyCommand extends Command<int> with RepoRootOption {
 
       if (content.contains(staticWorkflowMarker)) {
         generatedStaticWorkflows.add(fileName);
+        if (content.contains(pushTestsOffMarker)) pushesUntested.add(fileName);
       }
 
       // Read from every workflow, dynamic ones included, so a file
@@ -135,6 +142,11 @@ class VerifyCommand extends Command<int> with RepoRootOption {
       if (_usesDynamicCoverage(content)) {
         dynamicWorkflows.add(fileName);
         dynamicRunsBlocLint |= content.contains('bloc lint');
+        if (content.contains(pushTestsOffMarker)) {
+          pushesUntested.add(fileName);
+        } else if (!content.contains('github.event.before')) {
+          pushDiffsNothing.add(fileName);
+        }
         continue;
       }
 
@@ -167,6 +179,14 @@ class VerifyCommand extends Command<int> with RepoRootOption {
         'Note: ${unpinned.join(', ')} activates shorebird_ci with no exact '
         'version, so CI runs whatever that resolves to rather than '
         '$packageVersion. `shorebird_ci generate` pins it.',
+      );
+    }
+
+    if (pushesUntested.isNotEmpty) {
+      stdout.writeln(
+        'Note: ${pushesUntested.join(', ')} does not test pushes to main '
+        '(test_pushes: false), so a merge is tested only if it goes '
+        'through a merge queue.',
       );
     }
 
@@ -222,6 +242,14 @@ class VerifyCommand extends Command<int> with RepoRootOption {
           '`bloc lint`. Re-run `shorebird_ci generate` to regenerate.',
         );
       }
+      if (pushDiffsNothing.isNotEmpty) {
+        stderr.writeln(
+          'STALE push diff: ${pushDiffsNothing.join(', ')} never passes '
+          '`github.event.before` to `affected_packages`, so a push to main '
+          'diffs HEAD against itself and tests no package. Re-run '
+          '`shorebird_ci generate` to regenerate.',
+        );
+      }
       if (regenerationDrift.isNotEmpty) {
         _printRegenerationDrift(regenerationDrift);
       }
@@ -229,6 +257,7 @@ class VerifyCommand extends Command<int> with RepoRootOption {
         _printRequiredJobErrors(requiredJobErrors);
       }
       return missingBlocLint ||
+              pushDiffsNothing.isNotEmpty ||
               regenerationDrift.isNotEmpty ||
               requiredJobErrors.isNotEmpty
           ? 1
@@ -378,6 +407,7 @@ class VerifyCommand extends Command<int> with RepoRootOption {
         codecovTokenSecret: repository.ciConfig.codecovTokenSecret,
         emitRequiredJob: repository.ciConfig.emitRequiredJob,
         fatalInfos: repository.ciConfig.fatalInfos,
+        testPushes: repository.ciConfig.testPushes,
         packages: packages,
         slugs: slugs,
       );

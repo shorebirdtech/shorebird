@@ -103,6 +103,17 @@ release.''',
         negatable: false,
       )
       ..addFlag(
+        'test-pushes',
+        defaultsTo: true,
+        help: '''
+Run the packages each push to main changed, diffed against the commit
+main was at before the push. This tests what landed, merges of PRs that
+each passed alone included. --no-test-pushes leaves the push trigger out
+to save CI minutes, and says so in the workflow; `verify` reports it.
+Also readable as `test_pushes: false` in the repository root's
+`shorebird_ci:` block, which is where `verify` looks.''',
+      )
+      ..addFlag(
         'fatal-infos',
         help: '''
 Pass --fatal-infos to `dart analyze` and `flutter analyze` in the
@@ -145,6 +156,7 @@ root's `shorebird_ci:` block, which is where `verify` looks.''',
     final emitRequiredJob =
         argResults!.flag('required') || repoConfig.emitRequiredJob;
     final fatalInfos = argResults!.flag('fatal-infos') || repoConfig.fatalInfos;
+    final testPushes = argResults!.flag('test-pushes') && repoConfig.testPushes;
 
     if (repository.packages.isEmpty) {
       stderr.writeln('No Dart packages found in $repoRoot');
@@ -211,6 +223,7 @@ root's `shorebird_ci:` block, which is where `verify` looks.''',
             codecovTokenSecret: codecovTokenSecret,
             emitRequiredJob: emitRequiredJob,
             fatalInfos: fatalInfos,
+            testPushes: testPushes,
             packages: sortedPackages,
             slugs: slugs!,
           )
@@ -220,6 +233,7 @@ root's `shorebird_ci:` block, which is where `verify` looks.''',
               codecovTokenSecret: codecovTokenSecret,
               emitRequiredJob: emitRequiredJob,
               fatalInfos: fatalInfos,
+              testPushes: testPushes,
             ),
           };
 
@@ -411,6 +425,7 @@ updates:
     required String? codecovTokenSecret,
     required bool emitRequiredJob,
     required bool fatalInfos,
+    required bool testPushes,
     required List<PackageDescription> packages,
     required Map<PackageDescription, String> slugs,
   }) {
@@ -427,6 +442,7 @@ updates:
         packages: packages,
         codecovTokenSecret: codecovTokenSecret,
         emitRequiredJob: emitRequiredJob,
+        testPushes: testPushes,
         outputPath: outputPath,
         slugs: slugs,
       ),
@@ -460,6 +476,7 @@ updates:
     required List<PackageDescription> packages,
     required String? codecovTokenSecret,
     required bool emitRequiredJob,
+    required bool testPushes,
     required String outputPath,
     required Map<PackageDescription, String> slugs,
   }) {
@@ -485,10 +502,7 @@ on:
   # ejects every PR at the timeout.
   merge_group:
     types: [checks_requested]
-  push:
-    branches:
-      - main
-
+${_pushTrigger(testPushes: testPushes)}
 $_readOnlyPermissionsBlock
 jobs:
   changes:
@@ -1026,6 +1040,7 @@ ${hasSubmodules ? '          submodules: recursive\n' : ''}          persist-cre
     required String? codecovTokenSecret,
     required bool emitRequiredJob,
     required bool fatalInfos,
+    required bool testPushes,
   }) {
     final hasDart = repository.packages.any(
       (pkg) => !RepositoryAnalyzer.dependsOnFlutter(root: pkg.root),
@@ -1048,13 +1063,13 @@ on:
       - main
   # Checks run on the queue's own temp branch, not the PR. Without this
   # trigger the required contexts never report there and the queue
-  # ejects every PR at the timeout.
+  # ejects every PR at the timeout. The run tests the packages the PR
+  # changed against the main it would land on, earlier queued PRs
+  # included, so two PRs that pass alone but break main together fail
+  # here instead of after they land.
   merge_group:
     types: [checks_requested]
-  push:
-    branches:
-      - main
-  # Manual dispatch runs CI against all packages, bypassing the
+${_pushTrigger(testPushes: testPushes)}  # Manual dispatch runs CI against all packages, bypassing the
   # affected-packages diff. Useful on the first push to a new repo (where
   # there's no diff base) or when you want to force a full re-check.
   workflow_dispatch:
@@ -1151,9 +1166,9 @@ jobs:
     steps:
       - uses: $checkoutAction
         with:
-${hasSubmodules ? '          submodules: recursive\n' : ''}          # affected_packages diffs against origin/main, which isn't in
-          # the default shallow checkout. Full history is needed for the
-          # diff to resolve.
+${hasSubmodules ? '          submodules: recursive\n' : ''}          # affected_packages diffs against origin/main (or, on a push,
+          # the commit before it), which isn't in the default shallow
+          # checkout. Full history is needed for the diff to resolve.
           fetch-depth: 0
           persist-credentials: false
       - uses: $setupDartAction
@@ -1167,13 +1182,37 @@ ${hasSubmodules ? '          submodules: recursive\n' : ''}          # affected_
       - name: Verify CI coverage
         run: shorebird_ci verify
       - id: affected
+        env:
+          # The commit main was at before this push. A push has already
+          # moved origin/main to HEAD, so diffing against origin/main (the
+          # default --base) finds nothing and tests nothing.
+          BEFORE: ${{ github.event.before }}
+          # The main a merge-queue entry is built on, earlier entries
+          # included. origin/main can trail it, and diffing against
+          # that would also test the packages earlier entries changed.
+          MERGE_BASE: ${{ github.event.merge_group.base_sha }}
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
-            echo "::notice::Manual dispatch: running CI against all packages."
-            EXTRA_ARGS=--all
-          else
-            EXTRA_ARGS=
-          fi
+          case "${{ github.event_name }}" in
+            workflow_dispatch)
+              echo "::notice::Manual dispatch: running CI against all packages."
+              EXTRA_ARGS=--all
+              ;;
+            push)
+              # All zeros on a new branch; not in the clone after a force push.
+              if [[ "$BEFORE" =~ ^0+$ ]] || ! git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+                echo "::notice::No previous commit to diff this push against: running CI against all packages."
+                EXTRA_ARGS=--all
+              else
+                EXTRA_ARGS="--base $BEFORE"
+              fi
+              ;;
+            merge_group)
+              EXTRA_ARGS="--base $MERGE_BASE"
+              ;;
+            *)
+              EXTRA_ARGS=
+              ;;
+          esac
 ''');
     if (hasDart) {
       buffer.write(r'''
@@ -1187,9 +1226,9 @@ ${hasSubmodules ? '          submodules: recursive\n' : ''}          # affected_
           echo "flutter_packages=$FLUTTER" >> $GITHUB_OUTPUT
 ''');
     }
-    // Friendly notice when the diff path yields nothing, e.g. on a push
-    // to main where HEAD already equals origin/main. Points users at the
-    // manual-dispatch button so the green check has context.
+    // Friendly notice when the diff path yields nothing, e.g. a change
+    // that touches no package. Points users at the manual-dispatch button
+    // so the green check has context.
     final emptyChecks = <String>[
       if (hasDart) r'"$DART" == "[]"',
       if (hasFlutter) r'"$FLUTTER" == "[]"',
@@ -1197,7 +1236,7 @@ ${hasSubmodules ? '          submodules: recursive\n' : ''}          # affected_
     buffer
       ..write('''
           if [[ "\${{ github.event_name }}" != "workflow_dispatch" ]] && [[ $emptyChecks ]]; then
-            echo "::notice::No affected packages in diff vs origin/main. Click 'Run workflow' in the Actions tab to run CI against all packages."
+            echo "::notice::No affected packages in this change. Click 'Run workflow' in the Actions tab to run CI against all packages."
           fi
 ''')
       ..writeln();
@@ -1544,6 +1583,7 @@ Map<String, String> buildStaticWorkflowFiles(
   required String? codecovTokenSecret,
   required bool emitRequiredJob,
   required bool fatalInfos,
+  required bool testPushes,
   required List<PackageDescription> packages,
   required Map<PackageDescription, String> slugs,
 }) => GenerateCommand._buildStaticFiles(
@@ -1552,6 +1592,7 @@ Map<String, String> buildStaticWorkflowFiles(
   codecovTokenSecret: codecovTokenSecret,
   emitRequiredJob: emitRequiredJob,
   fatalInfos: fatalInfos,
+  testPushes: testPushes,
   packages: packages,
   slugs: slugs,
 );
@@ -1586,6 +1627,29 @@ const _blocToolsVersion = '0.1.0-dev.25';
 /// (the dictionaries among them) fresh on each run, and it's bumped by
 /// editing it here.
 const _cspellVersion = '10.4.0';
+
+/// The line a workflow `generate --no-test-pushes` wrote carries in place
+/// of its `push:` trigger. `verify` reads it to report the opt-out, and to
+/// tell it from a workflow generated before pushes were diffed against the
+/// commit before them.
+const pushTestsOffMarker =
+    '# shorebird_ci: test_pushes: false. Pushes to main are not tested.';
+
+/// The main workflow's `push:` trigger, or the comment that says the
+/// repository opted out of it.
+String _pushTrigger({required bool testPushes}) => testPushes
+    ? '''
+  # Tests what each push to main changed, against the commit main was at
+  # before it: a merge's result, which its PR's own run never saw.
+  push:
+    branches:
+      - main
+'''
+    : '''
+  $pushTestsOffMarker
+  # Each change is tested only on its pull request (and in the merge
+  # queue, if the repository uses one), to save CI minutes.
+''';
 
 /// Emitted ahead of `on:` in the main workflow.
 const _concurrencyBlock = r'''

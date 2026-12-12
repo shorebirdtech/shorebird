@@ -47,6 +47,7 @@ class RepositoryCiConfig {
     this.emitRequiredJob = false,
     this.fatalInfos = false,
     this.codecovTokenSecret,
+    this.testPushes = true,
   });
 
   /// Whether to emit the `required` aggregator job. Mirrors `--required`.
@@ -59,4 +60,9 @@ class RepositoryCiConfig {
   /// Name of the Actions secret holding the Codecov upload token.
   /// Mirrors `--codecov-token-secret`.
   final String? codecovTokenSecret;
+
+  /// Whether a push to main runs the packages it changed. False only when
+  /// the repository opts out with `test_pushes: false`. Mirrors
+  /// `--no-test-pushes`.
+  final bool testPushes;
 }
