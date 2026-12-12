@@ -1,5 +1,5 @@
-// cspell:words abbrev addrx dsym exprloc loclistx rnglistx sbsymbols sleb strp
-// cspell:words strx udata uleb
+// cspell:words abbrev addrx dsym exprloc lnct loclistx rnglistx sbsymbols sleb
+// cspell:words stmt strp strx udata uleb
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -12,8 +12,11 @@ const _dwTagSubprogram = 0x2e;
 const _dwTagPartialUnit = 0x3c;
 
 const _dwAtName = 0x03;
+const _dwAtStmtList = 0x10;
 const _dwAtLowPc = 0x11;
 const _dwAtHighPc = 0x12;
+const _dwAtDeclFile = 0x3a;
+const _dwAtDeclLine = 0x3b;
 const _dwAtLinkageName = 0x6e;
 const _dwAtAbstractOrigin = 0x31;
 const _dwFormRefAddr = 0x10;
@@ -25,13 +28,23 @@ const _dwAtMipsLinkageName = 0x2007;
 const _dwFormAddr = 0x01;
 const _dwFormIndirect = 0x16;
 const _dwFormAddrx = 0x1b;
+const _dwFormLineStrp = 0x1f;
 const _dwFormImplicitConst = 0x21;
 const _dwFormAddrx1 = 0x29;
 const _dwFormAddrx4 = 0x2c;
 
+const _dwLnctPath = 0x01;
+const _dwLnctDirectoryIndex = 0x02;
+
 /// Extracts function address ranges from DWARF `DW_TAG_subprogram` entries in
-/// [debugInfo] and [debugAbbrev], resolving string and address tables from
-/// [debugStr], [debugStrOffsets], and [debugAddr].
+/// [debugInfo] and [debugAbbrev], resolving string, address, and line tables
+/// from [debugStr], [debugStrOffsets], [debugAddr], [debugLine], and
+/// [debugLineStr].
+///
+/// When [debugLine] is provided, each subprogram's `DW_AT_decl_file` and
+/// `DW_AT_decl_line` are appended as ` (file:line)` only when the path matches
+/// the `package:`, `dart:`, or `lib/` allowlist, so local filesystem paths are
+/// never emitted.
 ///
 /// When [baseAddress] is non-zero, it is subtracted from each subprogram's
 /// `DW_AT_low_pc` so returned ranges are image-relative.
@@ -41,6 +54,8 @@ List<SbsymbolsRange> extractDwarfSubprograms({
   Uint8List? debugStr,
   Uint8List? debugStrOffsets,
   Uint8List? debugAddr,
+  Uint8List? debugLine,
+  Uint8List? debugLineStr,
   int baseAddress = 0,
 }) {
   if (debugInfo.isEmpty || debugAbbrev.isEmpty) return const [];
@@ -49,6 +64,8 @@ List<SbsymbolsRange> extractDwarfSubprograms({
     debugStr: debugStr,
     debugStrOffsets: debugStrOffsets,
     debugAddr: debugAddr,
+    debugLine: debugLine,
+    debugLineStr: debugLineStr,
     baseAddress: baseAddress,
   ).parse(debugInfo);
 }
@@ -59,6 +76,8 @@ class _DwarfSubprogramParser {
     required this.debugStr,
     required this.debugStrOffsets,
     required this.debugAddr,
+    required this.debugLine,
+    required this.debugLineStr,
     required this.baseAddress,
   });
 
@@ -66,22 +85,21 @@ class _DwarfSubprogramParser {
   final Uint8List? debugStr;
   final Uint8List? debugStrOffsets;
   final Uint8List? debugAddr;
+  final Uint8List? debugLine;
+  final Uint8List? debugLineStr;
   final int baseAddress;
   final _abbrevCache = <int, Map<int, _Abbrev>>{};
+  final _lineTableCache = <(int, int), _LineFileTable>{};
 
-  /// Names of subprogram DIEs, by their offset in `.debug_info`.
-  final _names = <int, String>{};
+  /// Subprogram DIE metadata keyed by offset in `.debug_info`.
+  final _dies = <int, _SubprogramDie>{};
 
-  /// For a nameless subprogram DIE, the DIE its name comes from.
-  final _origins = <int, int>{};
-
-  /// Ranges whose name is on another DIE (`DW_AT_abstract_origin` or
-  /// `DW_AT_specification`). Dart's gen_snapshot emits every compiled
-  /// function this way: the name on an abstract `DW_INL_inlined` DIE, the
-  /// address range on a concrete DIE that points to it. Resolved once every
-  /// unit is read, since the reference may point forward or into another
-  /// unit.
-  final _pending = <({int start, int size, int origin})>[];
+  /// Concrete ranges referencing another DIE via `DW_AT_abstract_origin` or
+  /// `DW_AT_specification`. Dart's gen_snapshot emits compiled functions with
+  /// name and declaration coordinates on an abstract DIE and address ranges on
+  /// a concrete DIE. Resolved once every unit is read, since references may
+  /// point forward or into another unit.
+  final _pending = <({int start, int size, int dieOffset})>[];
 
   List<SbsymbolsRange> parse(Uint8List debugInfo) {
     final ranges = <SbsymbolsRange>[];
@@ -89,36 +107,12 @@ class _DwarfSubprogramParser {
 
     while (info.remaining >= 4) {
       final unitStart = info.offset;
-      final int unitLength;
-      final bool is64Bit;
-      try {
-        final initialLength = info.readUint32();
-        if (initialLength == 0) break;
-        if (initialLength == 0xffffffff) {
-          is64Bit = true;
-          unitLength = info.readUint64();
-        } else if (initialLength >= 0xfffffff0) {
-          break;
-        } else {
-          is64Bit = false;
-          unitLength = initialLength;
-        }
-      } on _DwarfParseException {
-        break;
-      }
-
-      final unitEnd = info.offset + unitLength;
-      if (unitLength <= 0 ||
-          unitEnd < info.offset ||
-          unitEnd > debugInfo.length) {
-        break;
-      }
-      final cu = _DwarfReader(debugInfo, info.offset, unitEnd);
-      info.offset = unitEnd;
-      _readUnit(cu, unitStart, is64Bit ? 8 : 4, ranges);
+      final unit = _readUnitSlice(info, debugInfo);
+      if (unit == null) break;
+      _readUnit(unit.reader, unitStart, unit.offsetSize, ranges);
     }
     for (final pending in _pending) {
-      final name = _resolveName(pending.origin);
+      final name = _resolveFormattedName(pending.dieOffset);
       if (name != null) {
         ranges.add((start: pending.start, size: pending.size, name: name));
       }
@@ -126,18 +120,34 @@ class _DwarfSubprogramParser {
     return ranges;
   }
 
-  /// The name of the DIE at [offset], following up to 8 nameless
+  /// Resolves the formatted name of the DIE at [offset], following up to 8
   /// `DW_AT_abstract_origin`/`DW_AT_specification` links.
-  String? _resolveName(int offset) {
+  String? _resolveFormattedName(int offset) {
+    String? name;
+    String? file;
+    var foundDeclFile = false;
+    int? line;
     var current = offset;
     for (var hops = 0; hops < 8; hops++) {
-      final name = _names[current];
-      if (name != null) return name;
-      final next = _origins[current];
-      if (next == null) return null;
+      final die = _dies[current];
+      if (die == null) break;
+      name ??= die.name;
+      if (!foundDeclFile) {
+        if (line == null && die.line != null && die.line! > 0) {
+          line = die.line;
+        }
+        if (die.hasDeclFile) {
+          foundDeclFile = true;
+          file = die.file;
+        }
+      }
+      if (name != null && foundDeclFile) break;
+      final next = die.origin;
+      if (next == null) break;
       current = next;
     }
-    return null;
+    if (name == null) return null;
+    return _formatSymbolName(name, file, line);
   }
 
   void _readUnit(
@@ -175,6 +185,7 @@ class _DwarfSubprogramParser {
 
       var strOffsetsBase = 0;
       var addrBase = 0;
+      var lineTable = _emptyLineTable;
 
       while (!cu.isAtEnd) {
         final dieOffset = cu.offset;
@@ -187,11 +198,14 @@ class _DwarfSubprogramParser {
             abbrev.tag == _dwTagCompileUnit || abbrev.tag == _dwTagPartialUnit;
         final isSub = abbrev.tag == _dwTagSubprogram;
 
+        int? stmtList;
         String? name;
         String? linkageName;
         int? origin;
         int? lowPc;
         int? highPc;
+        int? declFile;
+        int? declLine;
         var highPcIsAddress = false;
 
         for (final attr in abbrev.attributes) {
@@ -201,7 +215,8 @@ class _DwarfSubprogramParser {
           }
           final want =
               (isCu &&
-                  (attr.name == _dwAtStrOffsetsBase ||
+                  (attr.name == _dwAtStmtList ||
+                      attr.name == _dwAtStrOffsetsBase ||
                       attr.name == _dwAtAddrBase)) ||
               (isSub &&
                   (attr.name == _dwAtName ||
@@ -210,7 +225,9 @@ class _DwarfSubprogramParser {
                       attr.name == _dwAtAbstractOrigin ||
                       attr.name == _dwAtSpecification ||
                       attr.name == _dwAtLowPc ||
-                      attr.name == _dwAtHighPc));
+                      attr.name == _dwAtHighPc ||
+                      attr.name == _dwAtDeclFile ||
+                      attr.name == _dwAtDeclLine));
 
           final value = _readForm(
             cu,
@@ -225,7 +242,9 @@ class _DwarfSubprogramParser {
           );
           if (!want) continue;
           if (isCu) {
-            if (attr.name == _dwAtStrOffsetsBase && value is int) {
+            if (attr.name == _dwAtStmtList && value is int) {
+              stmtList = value;
+            } else if (attr.name == _dwAtStrOffsetsBase && value is int) {
               strOffsetsBase = value;
             } else if (attr.name == _dwAtAddrBase && value is int) {
               addrBase = value;
@@ -247,19 +266,47 @@ class _DwarfSubprogramParser {
               case _dwAtHighPc when value is int:
                 highPc = value;
                 highPcIsAddress = _isAddressForm(form);
+              case _dwAtDeclFile when value is int:
+                declFile = value;
+              case _dwAtDeclLine when value is int:
+                declLine = value;
             }
           }
         }
 
+        if (isCu) {
+          if (stmtList != null) {
+            lineTable = _lineTableCache.putIfAbsent(
+              (stmtList, strOffsetsBase),
+              () => _parseLineFileTable(stmtList!, strOffsetsBase),
+            );
+          }
+          continue;
+        }
         if (!isSub) continue;
         final ownName = (name != null && name.isNotEmpty) ? name : linkageName;
         final resolvedName = (ownName == null || ownName.isEmpty)
             ? null
             : ownName;
-        if (resolvedName != null) {
-          _names[dieOffset] = resolvedName;
-        } else if (origin != null) {
-          _origins[dieOffset] = origin;
+        // DWARF v2-v4 uses 0 to mean "no file"; DWARF v5 file tables are
+        // 0-indexed where 0 is the primary compilation unit source file.
+        final hasDeclFile =
+            declFile != null && (lineTable.isZeroIndexed || declFile > 0);
+        final file =
+            (hasDeclFile && declFile >= 0 && declFile < lineTable.files.length)
+            ? lineTable.files[declFile]
+            : null;
+        if (resolvedName != null ||
+            origin != null ||
+            hasDeclFile ||
+            (declLine != null && declLine > 0)) {
+          _dies[dieOffset] = (
+            name: resolvedName,
+            file: file,
+            hasDeclFile: hasDeclFile,
+            line: declLine,
+            origin: origin,
+          );
         }
         if (lowPc == null || highPc == null) continue;
         if (resolvedName == null && origin == null) continue;
@@ -269,10 +316,14 @@ class _DwarfSubprogramParser {
             start <= _maxUint32 &&
             size > 0 &&
             size <= _maxUint32) {
-          if (resolvedName != null) {
-            ranges.add((start: start, size: size, name: resolvedName));
+          if (origin == null) {
+            ranges.add((
+              start: start,
+              size: size,
+              name: _formatSymbolName(resolvedName!, file, declLine),
+            ));
           } else {
-            _pending.add((start: start, size: size, origin: origin!));
+            _pending.add((start: start, size: size, dieOffset: dieOffset));
           }
         }
       }
@@ -363,13 +414,251 @@ class _DwarfSubprogramParser {
         cu.readUleb128();
       case _dwFormRefAddr:
         return cu.readOffset(version == 2 ? addressSize : offsetSize);
-      case 0x1d || 0x1f: // strp_sup, line_strp
+      case 0x1d: // strp_sup
         cu.skip(offsetSize);
+      case _dwFormLineStrp:
+        final off = cu.readOffset(offsetSize);
+        return want ? _readCStringAt(debugLineStr, off) : null;
       default:
         throw const _DwarfParseException();
     }
     return null;
   }
+
+  _LineFileTable _parseLineFileTable(int stmtListOffset, int strOffsetsBase) {
+    final section = debugLine;
+    if (section == null ||
+        stmtListOffset < 0 ||
+        stmtListOffset >= section.length) {
+      return _emptyLineTable;
+    }
+    try {
+      final unit = _readUnitSlice(
+        _DwarfReader(section, stmtListOffset),
+        section,
+      );
+      if (unit == null) return _emptyLineTable;
+      final ln = unit.reader;
+      final version = ln.readUint16();
+      if (version < 2 || version > 5) return _emptyLineTable;
+
+      var addressSize = 8;
+      if (version == 5) {
+        addressSize = ln.readUint8();
+        ln.skip(1); // segment_selector_size
+      }
+      final headerLength = ln.readOffset(unit.offsetSize);
+      final headerEnd = ln.offset + headerLength;
+      if (headerLength < 0 || headerEnd < ln.offset || headerEnd > ln.end) {
+        return _emptyLineTable;
+      }
+      final hdr = _DwarfReader(section, ln.offset, headerEnd)
+        ..skip(version >= 4 ? 5 : 4);
+      final opcodeBase = hdr.readUint8();
+      if (opcodeBase > 1) hdr.skip(opcodeBase - 1);
+
+      if (version == 5) {
+        return (
+          isZeroIndexed: true,
+          files: _readV5LineFiles(
+            hdr,
+            addressSize,
+            unit.offsetSize,
+            strOffsetsBase,
+          ),
+        );
+      }
+      final directories = <String>[''];
+      while (!hdr.isAtEnd) {
+        final dir = hdr.readCString();
+        if (dir.isEmpty) break;
+        directories.add(dir);
+      }
+      final files = <String?>[null];
+      while (!hdr.isAtEnd) {
+        final file = hdr.readCString();
+        if (file.isEmpty) break;
+        final dirIndex = hdr.readUleb128();
+        hdr
+          ..readUleb128() // mtime
+          ..readUleb128(); // file_length
+        if (dirIndex < 0 || dirIndex >= directories.length) {
+          files.add(null);
+        } else {
+          files.add(
+            _sanitizeDwarfPath(_joinDwarfPath(directories[dirIndex], file)),
+          );
+        }
+      }
+      return (isZeroIndexed: false, files: files);
+    } on _DwarfParseException {
+      return _emptyLineTable;
+    }
+  }
+
+  List<String?> _readV5LineFiles(
+    _DwarfReader hdr,
+    int addressSize,
+    int offsetSize,
+    int strOffsetsBase,
+  ) {
+    List<({int type, int form})> readFormats() => [
+      for (var i = 0, count = hdr.readUint8(); i < count; i++)
+        (type: hdr.readUleb128(), form: hdr.readUleb128()),
+    ];
+
+    Object? readEntry(int form, bool want) => _readForm(
+      hdr,
+      form,
+      0,
+      5,
+      addressSize,
+      offsetSize,
+      want,
+      strOffsetsBase,
+      0,
+    );
+
+    final dirFormats = readFormats();
+    final dirCount = hdr.readUleb128();
+    if (dirFormats.isEmpty && dirCount > 0) return const [];
+    final directories = <String>[];
+    for (var i = 0; i < dirCount; i++) {
+      var dirPath = '';
+      for (final fmt in dirFormats) {
+        final value = readEntry(fmt.form, fmt.type == _dwLnctPath);
+        if (fmt.type == _dwLnctPath && value is String) dirPath = value;
+      }
+      directories.add(dirPath);
+    }
+
+    final fileFormats = readFormats();
+    final fileCount = hdr.readUleb128();
+    if (fileFormats.isEmpty && fileCount > 0) return const [];
+    final files = <String?>[];
+    for (var i = 0; i < fileCount; i++) {
+      var filePath = '';
+      int? dirIndex;
+      for (final fmt in fileFormats) {
+        final want =
+            fmt.type == _dwLnctPath || fmt.type == _dwLnctDirectoryIndex;
+        final value = readEntry(fmt.form, want);
+        if (fmt.type == _dwLnctPath && value is String) {
+          filePath = value;
+        } else if (fmt.type == _dwLnctDirectoryIndex && value is int) {
+          dirIndex = value;
+        }
+      }
+      if (dirIndex != null &&
+          (dirIndex < 0 || dirIndex >= directories.length)) {
+        files.add(null);
+      } else {
+        final dir = dirIndex == null ? '' : directories[dirIndex];
+        files.add(_sanitizeDwarfPath(_joinDwarfPath(dir, filePath)));
+      }
+    }
+    return files;
+  }
+}
+
+typedef _LineFileTable = ({bool isZeroIndexed, List<String?> files});
+const _LineFileTable _emptyLineTable = (isZeroIndexed: false, files: []);
+
+({int offsetSize, _DwarfReader reader})? _readUnitSlice(
+  _DwarfReader reader,
+  Uint8List section,
+) {
+  final int unitLength;
+  final int offsetSize;
+  try {
+    final initialLength = reader.readUint32();
+    if (initialLength == 0) return null;
+    if (initialLength == 0xffffffff) {
+      offsetSize = 8;
+      unitLength = reader.readUint64();
+    } else if (initialLength >= 0xfffffff0) {
+      return null;
+    } else {
+      offsetSize = 4;
+      unitLength = initialLength;
+    }
+  } on _DwarfParseException {
+    return null;
+  }
+  final unitEnd = reader.offset + unitLength;
+  if (unitLength <= 0 || unitEnd < reader.offset || unitEnd > section.length) {
+    return null;
+  }
+  final slice = _DwarfReader(section, reader.offset, unitEnd);
+  reader.offset = unitEnd;
+  return (offsetSize: offsetSize, reader: slice);
+}
+
+typedef _SubprogramDie = ({
+  String? name,
+  String? file,
+  bool hasDeclFile,
+  int? line,
+  int? origin,
+});
+
+final _windowsDrive = RegExp('^[a-zA-Z]:/');
+final _controlChar = RegExp(r'[\x00-\x1f\x7f]');
+
+String _formatSymbolName(String name, String? file, int? line) {
+  if (file == null) return name;
+  if (line != null && line > 0) return '$name ($file:$line)';
+  return '$name ($file)';
+}
+
+String _joinDwarfPath(String dir, String file) {
+  final normalizedFile = file.replaceAll(r'\', '/');
+  if (normalizedFile.isEmpty ||
+      dir.isEmpty ||
+      normalizedFile.startsWith('/') ||
+      normalizedFile.startsWith('package:') ||
+      normalizedFile.startsWith('dart:') ||
+      _windowsDrive.hasMatch(normalizedFile)) {
+    return normalizedFile;
+  }
+  final normalizedDir = dir.replaceAll(r'\', '/');
+  return normalizedDir.endsWith('/')
+      ? '$normalizedDir$normalizedFile'
+      : '$normalizedDir/$normalizedFile';
+}
+
+/// Returns [rawPath] only when it matches the `package:`, `dart:`, or `lib/`
+/// allowlist with no traversal segments or control characters, so local
+/// filesystem paths never enter symbol tables.
+String? _sanitizeDwarfPath(String rawPath) {
+  var path = rawPath.replaceAll(r'\', '/');
+  while (path.startsWith('./')) {
+    path = path.substring(2);
+  }
+  if (path.isEmpty || _controlChar.hasMatch(path)) return null;
+
+  final String rest;
+  if (path.startsWith('package:')) {
+    rest = path.substring('package:'.length);
+    if (!rest.contains('/')) return null;
+  } else if (path.startsWith('dart:')) {
+    rest = path.substring('dart:'.length);
+  } else if (path.startsWith('lib/')) {
+    rest = path.substring('lib/'.length);
+  } else {
+    return null;
+  }
+
+  if (rest.isEmpty) return null;
+  for (final segment in rest.split('/')) {
+    if (segment.isEmpty ||
+        segment == '.' ||
+        segment == '..' ||
+        segment.contains(':')) {
+      return null;
+    }
+  }
+  return path;
 }
 
 bool _isAddressForm(int form) =>
