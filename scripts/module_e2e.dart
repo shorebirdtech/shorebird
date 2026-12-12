@@ -35,6 +35,19 @@
 // three fields, read from the same config (updater events.rs); the updater's
 // fixtures cover their encoding.
 //
+// Built, never run: between host A downloading the patch and booting it, a
+// launch of A builds a FlutterEngine and never runs it (add-to-app hosts may
+// keep one warm), then the process is killed. That launch loaded the patch,
+// so the updater armed its boot breadcrumb, and building the Shell must clear
+// it: the next launch boots the patch rather than marking it bad. The
+// never-run launch's log must show the updater armed the breadcrumb (launch
+// start) and cleared it (launch paused), and reported no launch success, which
+// would clear it too and hide a missing pause. It also starts no update check,
+// because only a run reports the launch outcome that starts the update thread;
+// an engine that starts one for built, never run engines changes that row.
+// The host versions leg skips this: its older Flutter reports success when
+// the engine is built, so it has no pause to check.
+//
 // Host versions (--host-versions): the module is released as host A's
 // version. A boots the patch; B, a version with no release, keeps running
 // what it shipped, as does A once updated to a version with no release.
@@ -68,6 +81,12 @@ class Host {
 
 const hostA = Host('A', 'com.example.host_a', '3.1.0', 31);
 const hostB = Host('B', 'com.example.host_b', '5.2.0', 52);
+
+/// The host activity that builds a FlutterEngine and never runs it.
+const neverRunActivity = 'com.example.host.NeverRunActivity';
+
+/// What [neverRunActivity] prints once its FlutterEngine is built.
+const neverRunBuilt = 'e2e-never-run: engine built';
 
 /// Host A updated: a new versionName and versionCode, the same app.
 const hostA2 = Host('A updated', 'com.example.host_a', '3.2.0', 32);
@@ -195,6 +214,10 @@ Future<void> run(
     final (:updateLog, bootLog: _, :label) = await updateAndBoot(
       'host ${host.name}',
       launcher(host),
+      // Between downloading the patch and booting it.
+      beforeBoot: host == hostA && !hostVersions
+          ? () => checkBuiltNeverRun(host)
+          : null,
     );
     // With host versions only A's version has the release.
     final gets = !hostVersions || host == hostA;
@@ -231,6 +254,57 @@ Future<void> run(
         : 'Update failed: no update check within $updateTimeout\n$updateLog',
   );
   checkPatchCheck(hostA2, updateLog, releaseVersion, hostVersions);
+}
+
+/// Launches [host]'s [neverRunActivity], which builds a FlutterEngine and
+/// never runs it, and kills the process once the engine is built and a few
+/// seconds have passed. Records, from the launch's log, that the engine was
+/// built, that the updater armed and then cleared the boot breadcrumb
+/// (updater.rs `report_launch_start`, `report_launch_paused`), and that it
+/// reported no launch success and sent no patch check. Whether the patch
+/// survived shows in the next launch's label.
+Future<void> checkBuiltNeverRun(Host host) async {
+  final pid = await startAndroidApp(host.id, activity: neverRunActivity);
+  var log = 'host ${host.name} exited at launch';
+  var built = false;
+  if (pid != null) {
+    try {
+      final logcat = await Process.start('adb', ['logcat', '--pid=$pid']);
+      (built, log) = await watch(
+        logcat,
+        until: RegExp(neverRunBuilt),
+        timeout: bootTimeout,
+      );
+      if (built) {
+        // The rows below check for lines that must not appear: give anything
+        // the built engine starts on its own (an update check) time to log.
+        await Future<void>.delayed(const Duration(seconds: 5));
+        final dump = await Process.run('adb', ['logcat', '-d', '--pid=$pid']);
+        if (dump.exitCode != 0) {
+          throw Exception('adb logcat -d: ${dump.stderr}');
+        }
+        log = dump.stdout as String;
+      }
+    } finally {
+      await stopAndroidApp(host.id);
+    }
+  }
+  final name = 'host ${host.name} engine built, never run';
+  String seen(String line) => log.contains(line) ? 'logged' : 'not logged';
+  check(name, 'built', built ? 'built' : 'not built');
+  check('$name: launch start', 'logged', seen('Reporting launch start'));
+  check('$name: launch paused', 'logged', seen('Reporting launch paused.'));
+  check(
+    '$name: launch success',
+    'not logged',
+    seen('Reporting successful launch'),
+  );
+  check(
+    '$name: patch check',
+    'not logged',
+    seen('Sending patch check request'),
+  );
+  if (failed) print('$name: its output:\n$log');
 }
 
 /// Records whether the update check in [log] finished, rather than failing
@@ -396,6 +470,9 @@ dependencies {
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity
+            android:name="$neverRunActivity"
+            android:exported="true" />
     </application>
 </manifest>
 ''',
@@ -405,6 +482,28 @@ package com.example.host;
 import io.flutter.embedding.android.FlutterActivity;
 
 public class MainActivity extends FlutterActivity {}
+''',
+    'app/src/main/java/com/example/host/NeverRunActivity.java':
+        '''
+package com.example.host;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.util.Log;
+import io.flutter.embedding.engine.FlutterEngine;
+
+// Builds a FlutterEngine, and with it the Shell, and never runs it: no Dart
+// entrypoint.
+public class NeverRunActivity extends Activity {
+    private FlutterEngine engine;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        engine = new FlutterEngine(this);
+        Log.i("e2e", "$neverRunBuilt");
+    }
+}
 ''',
   };
   for (final MapEntry(key: path, value: contents) in files.entries) {
