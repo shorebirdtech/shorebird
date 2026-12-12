@@ -141,6 +141,22 @@ class Apple {
       file.copySync(p.join(destDir.path, destName));
     }
 
+    // Clear stale supplements from prior builds (for example when switching
+    // from a newer Flutter that emits extra .link files to an older one that
+    // does not, where maybeCopy would otherwise leave them behind).
+    void deleteStale(Directory destDir, String name, {String? newBaseName}) {
+      final destName = newBaseName != null
+          ? name.replaceFirst('App', newBaseName)
+          : name;
+      final destFile = File(p.join(destDir.path, destName));
+      if (destFile.existsSync()) {
+        destFile.deleteSync();
+      }
+    }
+
+    for (final name in supplementFileNames) {
+      deleteStale(releaseSnapshotDir, name);
+    }
     final releaseSupplementFiles = supplementFileNames.map(
       (name) => File(p.join(releaseSupplementDir.path, name)),
     );
@@ -148,6 +164,13 @@ class Apple {
       maybeCopy(file, releaseSnapshotDir);
     }
 
+    for (final name in supplementFileNames) {
+      deleteStale(
+        patchSnapshotDir,
+        name,
+        newBaseName: patchSnapshotBaseName,
+      );
+    }
     final patchSupplementFiles = supplementFileNames.map(
       (name) => File(p.join(patchSupplementDir.path, name)),
     );

@@ -213,6 +213,44 @@ Otherwise, to repair macos, run "flutter create . --platforms macos"''',
           );
         });
 
+        test('deletes stale supplement files not present in current build', () {
+          final releaseSupplementDir = Directory.systemTemp.createTempSync();
+          final patchSupplementDir = Directory.systemTemp.createTempSync();
+          File(p.join(releaseSupplementDir.path, 'App.ct.link')).createSync();
+          File(p.join(patchSupplementDir.path, 'App.ct.link')).createSync();
+
+          final releaseSnapshotDir = Directory.systemTemp.createTempSync();
+          final patchSnapshotDir = Directory.systemTemp.createTempSync();
+          File(p.join(releaseSnapshotDir.path, 'App.dd.link')).createSync();
+          File(p.join(patchSnapshotDir.path, 'out.dd.link')).createSync();
+
+          runWithOverrides(
+            () => apple.copySupplementFilesToSnapshotDirs(
+              releaseSupplementDir: releaseSupplementDir,
+              releaseSnapshotDir: releaseSnapshotDir,
+              patchSupplementDir: patchSupplementDir,
+              patchSnapshotDir: patchSnapshotDir,
+            ),
+          );
+
+          expect(
+            File(p.join(releaseSnapshotDir.path, 'App.ct.link')).existsSync(),
+            isTrue,
+          );
+          expect(
+            File(p.join(patchSnapshotDir.path, 'out.ct.link')).existsSync(),
+            isTrue,
+          );
+          expect(
+            File(p.join(releaseSnapshotDir.path, 'App.dd.link')).existsSync(),
+            isFalse,
+          );
+          expect(
+            File(p.join(patchSnapshotDir.path, 'out.dd.link')).existsSync(),
+            isFalse,
+          );
+        });
+
         test('copies only some files next to snapshots', () {
           final names = ['App.class_table.json', 'App.ct.link', 'ignored.txt'];
 

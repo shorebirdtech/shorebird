@@ -362,6 +362,54 @@ void main() {
         ).called(1);
       });
 
+      test('re-probes trace flag when Flutter revision changes', () async {
+        when(
+          () => shorebirdFlutter.resolveFlutterVersion(any()),
+        ).thenAnswer((_) async => Version(3, 41, 7));
+
+        var currentRevision = 'rev-a';
+        when(() => shorebirdEnv.flutterRevision).thenAnswer(
+          (_) => currentRevision,
+        );
+        when(
+          () => shorebirdProcess.run(
+            'flutter',
+            ['build', 'appbundle', '-h', '-v'],
+            runInShell: false,
+          ),
+        ).thenAnswer(
+          (_) async => ShorebirdProcessResult(
+            exitCode: ExitCode.success.code,
+            stdout: currentRevision == 'rev-a' ? '--shorebird-trace' : '',
+            stderr: '',
+          ),
+        );
+
+        await runWithOverrides(() async {
+          await builder.prepareBuildTrace(platform: 'android');
+          await builder.buildAppBundle();
+          currentRevision = 'rev-b';
+          await builder.buildAppBundle();
+        });
+
+        verify(
+          () => shorebirdProcess.run(
+            'flutter',
+            ['build', 'appbundle', '-h', '-v'],
+            runInShell: false,
+          ),
+        ).called(2);
+        verify(
+          () => shorebirdProcess.stream(
+            'flutter',
+            ['build', 'appbundle', '--release'],
+            environment: any(named: 'environment'),
+            runInShell: false,
+            onStart: any(named: 'onStart'),
+          ),
+        ).called(1);
+      });
+
       test(
         'detects --shorebird-trace even though it is hidden from -h',
         () async {

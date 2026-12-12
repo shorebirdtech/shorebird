@@ -92,6 +92,14 @@ void main() {
           equals(flutterRevision),
         );
       });
+
+      test('preserves flutterProjectRootOverride', () {
+        final tempDir = Directory.systemTemp.createTempSync();
+        final env = ShorebirdEnv(flutterProjectRootOverride: tempDir.path);
+        final copied = env.copyWith(flutterRevisionOverride: 'rev-2');
+        expect(copied.flutterRevision, equals('rev-2'));
+        expect(copied.getFlutterProjectRoot()?.path, equals(tempDir.path));
+      });
     });
 
     group('configDirectory', () {
@@ -476,6 +484,18 @@ void main() {
             () => shorebirdEnv.getPubspecYamlFile(cwd: tempDir).path,
           ),
           equals(p.join(tempDir.path, 'pubspec.yaml')),
+        );
+      });
+    });
+
+    group('getPubspecLockFile', () {
+      test('returns correct file', () {
+        final tempDir = Directory.systemTemp.createTempSync();
+        expect(
+          runWithOverrides(
+            () => shorebirdEnv.getPubspecLockFile(cwd: tempDir).path,
+          ),
+          equals(p.join(tempDir.path, 'pubspec.lock')),
         );
       });
     });

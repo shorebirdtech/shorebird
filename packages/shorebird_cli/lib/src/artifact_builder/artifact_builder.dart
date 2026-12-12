@@ -159,14 +159,14 @@ ${link(uri: Uri.parse('https://github.com/shorebirdtech/shorebird/issues/new'))}
   }
 
   /// Cache of `flutter build <command>` help output checks for
-  /// `--shorebird-trace` support. Populated lazily by
-  /// [_supportsTraceFlag].
-  final _traceSupport = <String, bool>{};
+  /// `--shorebird-trace` support, keyed by `(flutterRevision, command)` so
+  /// switching Flutter revisions in one CLI run re-probes.
+  final _traceSupport = <(String, String), bool>{};
 
   /// Returns whether `flutter build <command>` accepts `--shorebird-trace`.
   ///
-  /// Probes the command's help output and caches the result per [command]
-  /// so that subsequent calls for the same command are free.
+  /// Probes the command's help output and caches the result per Flutter
+  /// revision and [command] so subsequent calls for the same pair are free.
   /// Returns `false` if the help check fails for any reason.
   ///
   /// The probe uses verbose help (`-h -v`): `--shorebird-trace` is registered
@@ -176,7 +176,8 @@ ${link(uri: Uri.parse('https://github.com/shorebirdtech/shorebird/issues/new'))}
   /// tracing for everyone. `-h -v` lists hidden options so support is
   /// detected correctly.
   Future<bool> _supportsTraceFlag(String command) async {
-    if (_traceSupport.containsKey(command)) return _traceSupport[command]!;
+    final key = (shorebirdEnv.flutterRevision, command);
+    if (_traceSupport.containsKey(key)) return _traceSupport[key]!;
 
     try {
       final result = await process.run(
@@ -185,10 +186,10 @@ ${link(uri: Uri.parse('https://github.com/shorebirdtech/shorebird/issues/new'))}
         runInShell: false,
       );
       final supported = result.stdout.toString().contains('--shorebird-trace');
-      _traceSupport[command] = supported;
+      _traceSupport[key] = supported;
       return supported;
     } on Exception {
-      _traceSupport[command] = false;
+      _traceSupport[key] = false;
       return false;
     }
   }
