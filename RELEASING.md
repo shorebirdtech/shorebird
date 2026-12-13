@@ -20,10 +20,17 @@ A release runs as `release_cli.yaml` in `shorebirdtech/_build_engine`
 (described in its `release_skill/release-workflow.md`). A Flutter release
 (`release_flutter.yaml`) ships no CLI: it publishes
 `flutter_release/<version>`, which customers reach with
-`flutter_version: <version>`. The CLI's default Flutter moves through the CLI
-release: a shorebird PR moves `bin/internal/flutter.version` to the new
-`flutter_release/<version>`'s head, and it ships with the next
-`release_cli.yaml` run, as any other change on `main` does.
+`flutter_version: <version>` in shorebird.yaml (CLI 1.6.155 and later) or
+`--flutter-version`. Its `pin` job's `release/<version>-rc<n>` branch on
+shorebird is only what its gate tests, and is never merged.
+
+The CLI's default Flutter moves through the CLI release. Once that Flutter
+release's promote has run, open a shorebird PR (by hand; nothing opens it)
+moving `bin/internal/flutter.version` to the head of the new
+`flutter_release/<version>`. Once it lands, the next `release_cli.yaml` run
+ships the new default, as it ships any other change on `main`. That run
+keeps `main`'s pin as it is, and fails at `branch` if no
+`flutter_release/<version>` holds it.
 
 ## 1. Pick the commit
 
@@ -33,7 +40,7 @@ release: a shorebird PR moves `bin/internal/flutter.version` to the new
   platform specific fixes). Those need a manual check before you approve.
 - A new default Flutter ships as the `bin/internal/flutter.version` change
   in that diff. `release_flutter.yaml` publishes the Flutter version but
-  moves no pin and releases no CLI.
+  lands no pin on `main` and releases no CLI.
 
 ## 2. Dispatch the release
 
