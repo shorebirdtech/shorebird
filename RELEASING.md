@@ -18,8 +18,12 @@ from its tag. If you have no local changes on `stable`, reset with
 
 A release runs as `release_cli.yaml` in `shorebirdtech/_build_engine`
 (described in its `release_skill/release-workflow.md`). A Flutter release
-(`release_flutter.yaml`) releases the CLI the same way, with a new Flutter
-pin.
+(`release_flutter.yaml`) ships no CLI: it publishes
+`flutter_release/<version>`, which customers reach with
+`flutter_version: <version>`. The CLI's default Flutter moves through the CLI
+release: a shorebird PR moves `bin/internal/flutter.version` to the new
+`flutter_release/<version>`'s head, and it ships with the next
+`release_cli.yaml` run, as any other change on `main` does.
 
 ## 1. Pick the commit
 
@@ -27,8 +31,9 @@ pin.
   `git log --oneline --no-merges v<last version>..origin/main`
 - Note any change that the gate does not exercise (auth, `--json` output,
   platform specific fixes). Those need a manual check before you approve.
-- A Flutter change ships through `release_flutter.yaml`, which releases the
-  CLI too.
+- A new default Flutter ships as the `bin/internal/flutter.version` change
+  in that diff. `release_flutter.yaml` publishes the Flutter version but
+  moves no pin and releases no CLI.
 
 ## 2. Dispatch the release
 
