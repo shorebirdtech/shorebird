@@ -13,9 +13,6 @@ cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkisha
 - 🐛 `shorebird patch` runs that build with more than one Flutter version build
   each one cleanly and leave `pubspec.lock` unchanged
 - 🐛 Dart functions in iOS and macOS crash reports are named from the dSYM
-- 🔧 `shorebird patch` refuses asset patches that add or change executable code
-  in Flutter assets, such as `.so`, `.dex`, `.jar`, `.dylib` or framework files,
-  and names each file
 
 Flutter 3.50.2 and Dart 3.14.2 are unchanged from 1.6.156.
 
