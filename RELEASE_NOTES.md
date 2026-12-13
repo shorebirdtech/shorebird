@@ -6,16 +6,16 @@ cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkisha
 
 ## 1.6.157 (December 13, 2026)
 
-- ❓ Chore: prepare for release 1.6.156
-- ❓ Ci: drop an internal doc link from publish_cli.yaml's header comment
-- ❓ Feat(shorebird_cli): refuse asset patches that carry executable code
-- ❓ Fix(deps): bump the dart-deps group with 2 updates
-- ❓ Fix(shorebird_cli): check out cached Flutter on local stable branch
-- ❓ Fix(shorebird_cli): isolate multi-Flutter patch builds and dry-run
-- ❓ Fix(shorebird_cli): name Mach-O dSYM subprograms through
-  DW_AT_abstract_origin and DW_AT_specification
-- ❓ Fix(shorebird_ci): test what a push to main changed, and diff merge-queue
-  runs against their base
+- 🐛 Android release builds on Flutter 3.50 no longer turn on HCPP by default,
+  as Shorebird's Flutter now uses stable channel feature defaults
+- 🐛 `shorebird patch --dry-run` checks every platform instead of stopping after
+  the first, and `--json` prints one result at the end
+- 🐛 `shorebird patch` runs that build with more than one Flutter version build
+  each one cleanly and leave `pubspec.lock` unchanged
+- 🐛 Dart functions in iOS and macOS crash reports are named from the dSYM
+- 🔧 `shorebird patch` refuses asset patches that add or change executable code
+  in Flutter assets, such as `.so`, `.dex`, `.jar`, `.dylib` or framework files,
+  and names each file
 
 Flutter 3.50.2 and Dart 3.14.2 are unchanged from 1.6.156.
 
