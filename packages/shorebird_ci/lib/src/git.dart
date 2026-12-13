@@ -30,6 +30,20 @@ class Git {
         .toList();
   }
 
+  /// Returns the commit [ref] names, or null when it names none.
+  String? resolveCommit({
+    required String ref,
+    required String workingDirectory,
+  }) {
+    final result = Process.runSync(
+      'git',
+      ['rev-parse', '--verify', '--quiet', '$ref^{commit}'],
+      workingDirectory: workingDirectory,
+    );
+    if (result.exitCode != 0) return null;
+    return (result.stdout as String).trim();
+  }
+
   /// Returns the paths of all git submodules.
   List<String> submodulePaths({required String workingDirectory}) {
     final result = Process.runSync(

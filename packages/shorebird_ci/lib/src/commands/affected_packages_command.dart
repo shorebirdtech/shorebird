@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:args/command_runner.dart';
 import 'package:shorebird_ci/src/affected_packages.dart';
 import 'package:shorebird_ci/src/commands/repo_root_option.dart';
+import 'package:shorebird_ci/src/git.dart';
 
 /// Lists packages affected by changes between two git refs.
 ///
@@ -59,19 +60,23 @@ class AffectedPackagesCommand extends Command<int> with RepoRootOption {
 
   @override
   Future<int> run() async {
+    final baseRef = argResults!['base'] as String;
+    final headRef = argResults!['head'] as String;
+    final all = argResults!.flag('all');
     final List<Map<String, Object?>> result;
     try {
       result = affectedPackagesMetadata(
         repoRoot: Directory(repoRoot),
-        baseRef: argResults!['base'] as String,
-        headRef: argResults!['head'] as String,
+        baseRef: baseRef,
+        headRef: headRef,
         sdkFilter: argResults!['sdk'] as String?,
-        all: argResults!.flag('all'),
+        all: all,
       );
     } on ProcessException catch (e) {
       stderr.writeln(_friendlyGitError(e));
       return 1;
     }
+    if (!all) _warnIfSameCommit(baseRef: baseRef, headRef: headRef);
 
     if (result.isEmpty) {
       // Distinguish "no packages in repo" from "no affected packages".
@@ -82,6 +87,22 @@ class AffectedPackagesCommand extends Command<int> with RepoRootOption {
 
     stdout.writeln(jsonEncode(result));
     return 0;
+  }
+
+  /// An empty diff because base and head are one commit is almost never
+  /// what the caller meant: on a push to main, origin/main is already
+  /// HEAD, so nothing would be tested. Say so on stderr, where a CI log
+  /// shows it and the JSON on stdout stays clean.
+  void _warnIfSameCommit({required String baseRef, required String headRef}) {
+    const git = Git();
+    final base = git.resolveCommit(ref: baseRef, workingDirectory: repoRoot);
+    final head = git.resolveCommit(ref: headRef, workingDirectory: repoRoot);
+    if (base == null || base != head) return;
+    stderr.writeln(
+      'warning: --base $baseRef and --head $headRef are the same commit '
+      '($base), so no package is affected. On a push, pass --base with '
+      'the commit before the push (github.event.before), or --all.',
+    );
   }
 
   String _friendlyGitError(ProcessException e) {

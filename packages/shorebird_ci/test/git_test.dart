@@ -26,6 +26,21 @@ void main() {
       );
     });
 
+    test('resolveCommit names the commit a ref points at, or null', () {
+      File(p.join(tempDir.path, 'a.txt')).writeAsStringSync('hi');
+      initGitRepo(tempDir);
+      const git = Git();
+      final head = git.resolveCommit(
+        ref: 'HEAD',
+        workingDirectory: tempDir.path,
+      );
+      expect(head, matches(RegExp(r'^[0-9a-f]{40}$')));
+      expect(
+        git.resolveCommit(ref: 'no-such-ref', workingDirectory: tempDir.path),
+        isNull,
+      );
+    });
+
     test('changedFiles lists files changed between two refs', () {
       // initGitRepo makes the initial commit; add another so HEAD~1
       // resolves to the previous commit.

@@ -52,7 +52,7 @@ them by hand:
 ## How the generated workflow works
 
 Two stages. A `setup` job checks out the repo with full history (needed
-for the diff against `origin/main`), installs Dart, `pub global
+for the diff; see [What each event tests](#what-each-event-tests)), installs Dart, `pub global
 activate`s `shorebird_ci`, runs `verify` as a sanity check, then runs
 `affected_packages` to compute which packages the PR touches. A matrix
 job fans out over only those packages, running per entry: checkout,
@@ -90,6 +90,37 @@ an action's repo can move a tag to new code; they can't move a commit.
 Dependabot updates the SHA and the comment together, so action
 versions stay current over time.
 
+### What each event tests
+
+Each event diffs against a different base, so every run tests what that
+event changed and nothing more:
+
+| Event | Diffed against | Catches |
+|---|---|---|
+| `pull_request` | `origin/main` | what the PR breaks on its own |
+| `merge_group` | the queue entry's base commit (`merge_group.base_sha`), which includes the entries queued ahead of it | two PRs that each pass but break `main` together, before they land |
+| `push` to `main` | the commit `main` was at before the push (`github.event.before`) | the same, after they land, in repositories without a merge queue |
+| `workflow_dispatch` | nothing: every package runs | |
+
+A push whose previous commit is all zeros (a new branch), or isn't in
+the clone (a force push that dropped the only copy of the old head),
+runs every package, with a notice. After any other force push the run
+diffs the old tree against the new one, which is still what changed.
+
+Pushes are tested by default. A repository that would rather spend
+those CI minutes elsewhere opts out with `test_pushes: false` (under
+[Configuration](#configuration)); the workflow then has no `push:`
+trigger and a comment saying so, and `verify` reports it. A repository
+with a
+[merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)
+is the usual one to opt out: the queue lands the exact commit its
+`merge_group` run tested, so the push run tests the same packages on
+the same tree again.
+
+Workflows generated before this diffed pushes against `origin/main`,
+which a push has already moved to `HEAD`, so a push to `main` tested
+nothing. `verify` fails on such a workflow; run `generate` again.
+
 ### Manual runs and the empty-diff case
 
 The workflow includes a `workflow_dispatch:` trigger so you can launch
@@ -97,14 +128,14 @@ a run from the **Run workflow** button in the Actions tab. Manual runs
 bypass the affected-packages diff and execute CI against every
 package, which is what you want when:
 
-- You just pushed an initial commit to `main` and the diff vs.
-  `origin/main` is empty.
 - You want to force a full re-check after editing CI configuration.
 - Something looks off and you want a baseline green run.
 
-For normal `push: main` events where the diff is empty, setup emits a
-GitHub notice pointing at the manual button so a green-but-skipped run
-isn't confused for a full pass.
+When a run's diff touches no package, setup emits a GitHub notice
+pointing at the manual button so a green-but-skipped run isn't
+confused for a full pass. `affected_packages` itself warns on stderr
+when `--base` and `--head` are the same commit, since that diff is
+empty by construction.
 
 ### Subpackage double-coverage
 
@@ -247,10 +278,14 @@ shorebird_ci:
   required: true
   fatal_infos: true
   codecov_token_secret: CODECOV_TOKEN
+  test_pushes: false
 ```
 
 Each repository-wide key mirrors the flag of the same name, and a flag
-still wins where both are set.
+still wins where both are set. `test_pushes: false` has no flag: it
+leaves the `push:` trigger out, and `verify` rebuilds workflows from
+this block alone, so a flag typed once would be undone. See [What each
+event tests](#what-each-event-tests).
 
 ## Customization
 

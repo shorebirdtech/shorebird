@@ -61,6 +61,26 @@ void main() {
   test('dynamic workflow → passes even with packages in repo', () async {
     createPackage(tempDir, 'packages/foo', 'foo');
     createPackage(tempDir, 'packages/bar', 'bar');
+    _writeWorkflow(tempDir, 'ci.yaml', r'''
+# shorebird_ci-managed: dynamic
+name: CI
+on: [push]
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shorebird_ci affected_packages --base ${{ github.event.before }} --sdk dart
+''');
+    initGitRepo(tempDir);
+
+    expect(await runVerify(tempDir), 0);
+  });
+
+  test('dynamic workflow whose push diffs against origin/main fails', () async {
+    // Workflows generated before pushes diffed against
+    // github.event.before tested nothing on a push to main.
+    createPackage(tempDir, 'packages/foo', 'foo');
     _writeWorkflow(tempDir, 'ci.yaml', '''
 # shorebird_ci-managed: dynamic
 name: CI
@@ -69,16 +89,91 @@ jobs:
   setup:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
       - run: shorebird_ci affected_packages --sdk dart
 ''');
     initGitRepo(tempDir);
 
-    expect(await runVerify(tempDir), 0);
+    expect(await runVerify(tempDir), 1);
+  });
+
+  group('dynamic workflow on push', () {
+    /// Runs verify on a dynamic workflow whose `on:` and `affected` step
+    /// are [on] and [step], returning its exit code and stdout + stderr.
+    Future<(int?, String)> verifyDynamic({
+      required String on,
+      required String step,
+    }) async {
+      createPackage(tempDir, 'packages/foo', 'foo');
+      _writeWorkflow(tempDir, 'ci.yaml', '''
+# shorebird_ci-managed: dynamic
+name: CI
+$on
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    steps:
+$step
+''');
+      initGitRepo(tempDir);
+      final output = _Captured();
+      final code = await IOOverrides.runZoned(
+        () => runVerify(tempDir),
+        stdout: () => output,
+        stderr: () => output,
+      );
+      return (code, output.text);
+    }
+
+    test('passes when the step reads github.event.before from env', () async {
+      final (code, _) = await verifyDynamic(
+        on: 'on: [push, pull_request]',
+        step: r'''
+      - env:
+          BEFORE: ${{ github.event.before }}
+        run: shorebird_ci affected_packages --base "$BEFORE"''',
+      );
+      expect(code, 0);
+    });
+
+    test('fails when only a comment mentions github.event.before', () async {
+      final (code, output) = await verifyDynamic(
+        on: '# TODO: github.event.before\non: [push]',
+        step: '      - run: shorebird_ci affected_packages --sdk dart',
+      );
+      expect(code, 1);
+      expect(output, contains('STALE push diff'));
+    });
+
+    test('passes with a note when it opts out of push tests', () async {
+      final (code, output) = await verifyDynamic(
+        on: 'on:\n  pull_request:\n  $pushTestsOffMarker',
+        step: '      - run: shorebird_ci affected_packages --sdk dart',
+      );
+      expect(code, 0);
+      expect(output, contains('does not test pushes to main'));
+    });
+
+    test('leaves a workflow that is not YAML to the other checks', () async {
+      final (code, output) = await verifyDynamic(
+        on: 'on: [push',
+        step: '      - run: shorebird_ci affected_packages',
+      );
+      expect(output, isNot(contains('STALE push diff')));
+      expect(code, isNotNull);
+    });
+
+    test('passes with a note when push was removed by hand', () async {
+      final (code, output) = await verifyDynamic(
+        on: 'on:\n  pull_request:\n    branches: [main]',
+        step: '      - run: shorebird_ci affected_packages --sdk dart',
+      );
+      expect(code, 0);
+      expect(output, contains('does not test pushes to main'));
+    });
   });
 
   group('dynamic workflow and bloc_lint', () {
-    const workflow = '''
+    const workflow = r'''
 # shorebird_ci-managed: dynamic
 name: CI
 on: [push]
@@ -87,7 +182,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: shorebird_ci affected_packages --sdk dart
+      - run: shorebird_ci affected_packages --base ${{ github.event.before }} --sdk dart
 ''';
 
     void addBlocLint(String relativePath) {
@@ -601,7 +696,7 @@ jobs:
       createPackage(tempDir, 'packages/foo', 'foo');
       // Dynamic-coverage workflow (so the package check is satisfied)
       // that also has a malformed required job missing the cspell entry.
-      _writeWorkflow(tempDir, 'ci.yaml', '''
+      _writeWorkflow(tempDir, 'ci.yaml', r'''
 # shorebird_ci-managed: dynamic
 name: CI
 on: [push]
@@ -609,7 +704,7 @@ jobs:
   setup:
     runs-on: ubuntu-latest
     steps:
-      - run: shorebird_ci affected_packages
+      - run: shorebird_ci affected_packages --base ${{ github.event.before }}
   cspell:
     runs-on: ubuntu-latest
     steps:
@@ -678,7 +773,7 @@ jobs:
       - run: |
         this: is: not: valid: yaml: [
 ''');
-      _writeWorkflow(tempDir, 'ci.yaml', '''
+      _writeWorkflow(tempDir, 'ci.yaml', r'''
 # shorebird_ci-managed: dynamic
 name: CI
 on: [push]
@@ -686,7 +781,7 @@ jobs:
   setup:
     runs-on: ubuntu-latest
     steps:
-      - run: shorebird_ci affected_packages
+      - run: shorebird_ci affected_packages --base ${{ github.event.before }}
 ''');
       initGitRepo(tempDir);
 
@@ -828,6 +923,29 @@ jobs:
       expect(await runVerify(tempDir), 0);
     });
 
+    test('passes on test_pushes: false, which it reproduces', () async {
+      File(
+        p.join(tempDir.path, 'pubspec.yaml'),
+      ).writeAsStringSync(
+        'shorebird_ci:\n  test_pushes: false\n',
+        mode: FileMode.append,
+      );
+      await runGenerateStatic(tempDir);
+      expect(orchestrator().readAsStringSync(), contains(pushTestsOffMarker));
+
+      expect(await runVerify(tempDir), 0);
+    });
+
+    test('fails on a push trigger removed by hand', () async {
+      await runGenerateStatic(tempDir);
+      final content = orchestrator().readAsStringSync();
+      const push = '  push:\n    branches:\n      - main\n';
+      expect(content, contains(push));
+      orchestrator().writeAsStringSync(content.replaceFirst(push, ''));
+
+      expect(await runVerify(tempDir), 1);
+    });
+
     test('fails on a hand-added min_coverage', () async {
       await runGenerateStatic(tempDir);
       handAddInput('      min_coverage: "90"');
@@ -852,7 +970,7 @@ jobs:
     /// Writes the dynamic-coverage workflow that sits beside the
     /// orchestrator in a repo moving between the two styles.
     void writeDynamicWorkflow() {
-      _writeWorkflow(tempDir, 'main.yaml', '''
+      _writeWorkflow(tempDir, 'main.yaml', r'''
 # shorebird_ci-managed: dynamic
 name: main
 on: [push]
@@ -860,7 +978,7 @@ jobs:
   setup:
     runs-on: ubuntu-latest
     steps:
-      - run: shorebird_ci affected_packages
+      - run: shorebird_ci affected_packages --base ${{ github.event.before }}
 ''');
     }
 
@@ -1104,4 +1222,20 @@ jobs:
       );
     });
   });
+}
+
+/// Collects what's written to stdout or stderr.
+class _Captured implements Stdout {
+  final _buffer = StringBuffer();
+
+  String get text => _buffer.toString();
+
+  @override
+  void write(Object? object) => _buffer.write(object);
+
+  @override
+  void writeln([Object? object = '']) => _buffer.writeln(object);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

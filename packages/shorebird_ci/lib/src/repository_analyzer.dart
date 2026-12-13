@@ -116,6 +116,7 @@ class RepositoryAnalyzer {
       emitRequiredJob: raw['required'] == true,
       fatalInfos: raw['fatal_infos'] == true,
       codecovTokenSecret: secret is String && secret.isNotEmpty ? secret : null,
+      testPushes: raw['test_pushes'] != false,
     );
   }
 

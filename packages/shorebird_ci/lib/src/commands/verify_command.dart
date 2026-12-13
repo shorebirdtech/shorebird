@@ -106,6 +106,12 @@ class VerifyCommand extends Command<int> with RepoRootOption {
           ..sort((a, b) => a.path.compareTo(b.path));
 
     final dynamicWorkflows = <String>[];
+    // Dynamic workflows that run on push but never pass
+    // `github.event.before` to affected_packages: theirs diff against
+    // origin/main, which the push already moved to HEAD.
+    final pushDiffsNothing = <String>[];
+    // Workflows that don't run on push to main.
+    final pushesUntested = <String>{};
     // Workflows `generate --style static` wrote, by file name.
     final generatedStaticWorkflows = <String>[];
     var dynamicRunsBlocLint = false;
@@ -124,6 +130,7 @@ class VerifyCommand extends Command<int> with RepoRootOption {
 
       if (content.contains(staticWorkflowMarker)) {
         generatedStaticWorkflows.add(fileName);
+        if (content.contains(pushTestsOffMarker)) pushesUntested.add(fileName);
       }
 
       // Read from every workflow, dynamic ones included, so a file
@@ -135,6 +142,14 @@ class VerifyCommand extends Command<int> with RepoRootOption {
       if (_usesDynamicCoverage(content)) {
         dynamicWorkflows.add(fileName);
         dynamicRunsBlocLint |= content.contains('bloc lint');
+        switch (_pushTests(content)) {
+          case _PushTests.diffed:
+            break;
+          case _PushTests.untested:
+            pushesUntested.add(fileName);
+          case _PushTests.stale:
+            pushDiffsNothing.add(fileName);
+        }
         continue;
       }
 
@@ -167,6 +182,15 @@ class VerifyCommand extends Command<int> with RepoRootOption {
         'Note: ${unpinned.join(', ')} activates shorebird_ci with no exact '
         'version, so CI runs whatever that resolves to rather than '
         '$packageVersion. `shorebird_ci generate` pins it.',
+      );
+    }
+
+    if (pushesUntested.isNotEmpty) {
+      stdout.writeln(
+        'Note: ${pushesUntested.join(', ')} does not test pushes to main, '
+        'so a merge is tested only if it goes through a merge queue. '
+        'Set `test_pushes: false` in the shorebird_ci block to make that '
+        'the declared choice.',
       );
     }
 
@@ -222,6 +246,14 @@ class VerifyCommand extends Command<int> with RepoRootOption {
           '`bloc lint`. Re-run `shorebird_ci generate` to regenerate.',
         );
       }
+      if (pushDiffsNothing.isNotEmpty) {
+        stderr.writeln(
+          'STALE push diff: ${pushDiffsNothing.join(', ')} never passes '
+          '`github.event.before` to `affected_packages`, so a push to main '
+          'diffs HEAD against itself and tests no package. Re-run '
+          '`shorebird_ci generate` to regenerate.',
+        );
+      }
       if (regenerationDrift.isNotEmpty) {
         _printRegenerationDrift(regenerationDrift);
       }
@@ -229,6 +261,7 @@ class VerifyCommand extends Command<int> with RepoRootOption {
         _printRequiredJobErrors(requiredJobErrors);
       }
       return missingBlocLint ||
+              pushDiffsNothing.isNotEmpty ||
               regenerationDrift.isNotEmpty ||
               requiredJobErrors.isNotEmpty
           ? 1
@@ -378,6 +411,7 @@ class VerifyCommand extends Command<int> with RepoRootOption {
         codecovTokenSecret: repository.ciConfig.codecovTokenSecret,
         emitRequiredJob: repository.ciConfig.emitRequiredJob,
         fatalInfos: repository.ciConfig.fatalInfos,
+        testPushes: repository.ciConfig.testPushes,
         packages: packages,
         slugs: slugs,
       );
@@ -680,4 +714,58 @@ bool _covers(Set<String> patterns, String path, {required bool isDirectory}) {
     if ((isDirectory && path == dir) || path.startsWith('$dir/')) return true;
   }
   return false;
+}
+
+/// What a dynamic workflow does on a push to main.
+enum _PushTests {
+  /// Runs the packages the push changed, diffed against
+  /// `github.event.before`.
+  diffed,
+
+  /// Has no `push:` trigger.
+  untested,
+
+  /// Runs on push but diffs against the default base, origin/main, which
+  /// the push has already moved to HEAD, so it tests nothing.
+  stale,
+}
+
+/// Reads [content]'s triggers, and the steps that call
+/// `affected_packages`, for what a push to main runs.
+_PushTests _pushTests(String content) {
+  final Object? doc;
+  try {
+    doc = loadYaml(content);
+  } on YamlException {
+    // Not ours to report: GitHub rejects the file, and so does the
+    // `required` check above.
+    return _PushTests.diffed;
+  }
+  if (doc is! YamlMap) return _PushTests.diffed;
+  final on = doc['on'];
+  final triggersPush = switch (on) {
+    final String trigger => trigger == 'push',
+    final YamlList triggers => triggers.contains('push'),
+    final YamlMap triggers => triggers.containsKey('push'),
+    _ => false,
+  };
+  if (!triggersPush) return _PushTests.untested;
+  const before = 'github.event.before';
+  final jobs = doc['jobs'];
+  if (jobs is! YamlMap) return _PushTests.stale;
+  for (final job in jobs.values) {
+    if (job is! YamlMap) continue;
+    final steps = job['steps'];
+    if (steps is! YamlList) continue;
+    for (final step in steps) {
+      if (step is! YamlMap) continue;
+      final run = step['run'];
+      if (run is! String || !run.contains('affected_packages')) continue;
+      final env = step['env'];
+      final envPassesBefore =
+          env is YamlMap && env.values.any((v) => '$v'.contains(before));
+      if (run.contains(before) || envPassesBefore) return _PushTests.diffed;
+    }
+  }
+  return _PushTests.stale;
 }
