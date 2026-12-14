@@ -1,7 +1,15 @@
 import 'package:http/http.dart' as http;
 import 'package:mason_logger/mason_logger.dart';
+import 'package:shorebird_cli/src/http_client/retrying_client.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/third_party/flutter_tools/lib/flutter_tools.dart';
+
+/// How long before its expiry an access token is refreshed (or, for OIDC,
+/// exchanged again), so that a request is never sent with a token that may
+/// expire before the server checks it: an upload or a retry can reach the
+/// server minutes after the header was set. Shorebird access tokens last 15
+/// minutes, so this refreshes one about every 10.
+const accessTokenRefreshMargin = Duration(minutes: 5);
 
 /// A way of authenticating requests to the Shorebird API: an API key, a
 /// stored login, and so on.
@@ -152,13 +160,33 @@ class CredentialChain {
 
 /// The HTTP client for authenticated requests to the Shorebird API.
 ///
-/// Sets each request's `Authorization` header to what the [CredentialChain]
-/// resolves, sends it through an ordinary HTTP client, which retries as it
-/// does any request, and lets the source that answered check the response.
+/// Retries as [retryingHttpClient] does, and sets each attempt's
+/// `Authorization` header to what the [CredentialChain] resolves for that
+/// attempt, so that a retry sent after the token was refreshed sends the new
+/// token rather than the one the first attempt did. The source that answered
+/// checks each attempt's response. The `httpClient` it is created with sends
+/// each attempt and must not retry itself.
 class AuthenticatedClient extends http.BaseClient {
   /// Creates an [AuthenticatedClient] that authenticates requests with
-  /// [credentials] and sends them through [httpClient].
+  /// [credentials] and sends each attempt through [httpClient].
   AuthenticatedClient({
+    required CredentialChain credentials,
+    required http.Client httpClient,
+  }) : _retrying = retryingHttpClient(
+         _AuthorizingClient(credentials: credentials, httpClient: httpClient),
+       );
+
+  final http.Client _retrying;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) =>
+      _retrying.send(request);
+}
+
+/// Sends one attempt of a request with the `Authorization` header its
+/// [CredentialChain] resolves now.
+class _AuthorizingClient extends http.BaseClient {
+  _AuthorizingClient({
     required CredentialChain credentials,
     required http.Client httpClient,
   }) : _credentials = credentials,

@@ -253,19 +253,19 @@ void main() {
 
   test('reuses the access token until shortly before it expires', () async {
     await authorization();
-    // 900s token: still more than 60s left at 839s.
-    now = now.add(const Duration(seconds: 839));
+    // 900s token: still more than 5 minutes left at 599s.
+    now = now.add(const Duration(seconds: 599));
     await authorization();
 
     expect(supplier.calls, equals(1));
     expect(subjectTokens(), ['id.token1']);
   });
 
-  test('exchanges a new ID token within 60 seconds of expiry', () async {
+  test('exchanges a new ID token within 5 minutes of expiry', () async {
     expect(await authorization(), 'Bearer $accessToken');
 
     answerExchangesWith([tokenResponse(token: 'sb_access_token2')]);
-    now = now.add(const Duration(seconds: 840));
+    now = now.add(const Duration(seconds: 600));
     expect(await authorization(), 'Bearer sb_access_token2');
 
     expect(supplier.calls, equals(2));

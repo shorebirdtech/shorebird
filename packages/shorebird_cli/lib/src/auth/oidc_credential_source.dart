@@ -26,10 +26,6 @@ const shorebirdProjectIdEnvVar = 'SHOREBIRD_PROJECT_ID';
 /// The RFC 8693 `audience` naming the Shorebird project with [projectId].
 String projectAudience(String projectId) => 'urn:shorebird:project:$projectId';
 
-/// How long before its expiry an access token is exchanged for a new one,
-/// so that a request is never sent with a token about to expire.
-const accessTokenRefreshMargin = Duration(seconds: 60);
-
 /// How long to wait before each retry of an exchange that failed for a
 /// reason that may not recur, as `package:http`'s `RetryClient` waits.
 const exchangeRetryDelays = [

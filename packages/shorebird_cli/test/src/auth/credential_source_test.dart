@@ -328,6 +328,25 @@ void main() {
       expect(source.calls, equals(2));
     });
 
+    test('asks the source again for each retry', () async {
+      final source = _FakeSource('Bearer token');
+      var attempts = 0;
+      when(() => httpClient.send(any())).thenAnswer(
+        (_) async => http.StreamedResponse(
+          const Stream.empty(),
+          attempts++ == 0 ? 503 : 200,
+        ),
+      );
+      final client = clientFor([source]);
+
+      final response = await runWithOverrides(
+        () => client.get(Uri.parse('https://example.com')),
+      );
+
+      expect(response.statusCode, equals(200));
+      expect(source.calls, equals(2));
+    });
+
     test('lets the source that answered check the response', () async {
       final unavailable = _FakeSource('Bearer first', isAvailable: false);
       final source = _FakeSource('Bearer second');

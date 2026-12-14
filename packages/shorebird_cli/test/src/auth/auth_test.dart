@@ -3,6 +3,7 @@ import 'dart:io' as io show Platform;
 import 'dart:io' hide Platform;
 
 import 'package:cli_util/cli_util.dart';
+import 'package:clock/clock.dart';
 import 'package:http/http.dart' as http;
 import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
@@ -51,6 +52,7 @@ void main() {
         values: {
           authRef,
           httpClientRef.overrideWith(MockHttpClient.new),
+          nonRetryingHttpClientRef.overrideWith(MockHttpClient.new),
           platformRef.overrideWith(
             () => TestNativePlatform(environment: environment),
           ),
@@ -84,12 +86,13 @@ void main() {
       jwtIssuer: shorebirdJwtIssuer,
     );
 
-    /// Credentials as the auth service issues them, expiring in ten minutes
-    /// or, when [expired], a minute ago.
+    /// Credentials as the auth service issues them, expiring in
+    /// [expiresIn], ten minutes by default, or, when [expired], a minute ago.
     oauth2.Credentials credentialsWith({
       String accessToken = shorebirdAccessToken,
       String? refreshToken = refreshToken,
       bool expired = false,
+      Duration? expiresIn,
       Uri? tokenEndpoint,
     }) {
       return oauth2.Credentials(
@@ -97,7 +100,9 @@ void main() {
         refreshToken: refreshToken,
         tokenEndpoint: tokenEndpoint ?? _defaultTokenEndpoint,
         scopes: ['api'],
-        expiration: DateTime.now().add(Duration(minutes: expired ? -1 : 10)),
+        expiration: DateTime.now().add(
+          expiresIn ?? Duration(minutes: expired ? -1 : 10),
+        ),
       );
     }
 
@@ -834,6 +839,119 @@ void main() {
 
       test('returns a plain http client when credentials are not present', () {
         expect(auth.client, same(httpClient));
+      });
+
+      group('refreshes within $accessTokenRefreshMargin of expiry', () {
+        const rotatedAccessToken = '$shorebirdAccessToken.rotated';
+
+        Future<void> sendRequest() => runWithOverrides(
+          () => auth.client.get(Uri.parse('https://example.com')),
+        );
+
+        List<String?> sentAuthorizations() =>
+            verify(
+                  () => httpClient.send(captureAny()),
+                ).captured
+                .map((r) => (r as http.BaseRequest).headers['authorization'])
+                .toList();
+
+        void verifyRefreshedOnce() => verify(
+          () => httpClient.post(
+            tokenEndpoint,
+            headers: any(named: 'headers'),
+            body: any(named: 'body'),
+          ),
+        ).called(1);
+
+        setUp(() {
+          answerRefreshWith(tokenResponse(accessToken: rotatedAccessToken));
+          answerApiRequests();
+        });
+
+        test('refreshes a token with 4 minutes left first', () async {
+          storeCredentials(
+            credentialsWith(expiresIn: const Duration(minutes: 4)),
+          );
+          auth = buildAuth();
+
+          await sendRequest();
+
+          verifyRefreshedOnce();
+          expect(sentAuthorizations(), ['Bearer $rotatedAccessToken']);
+        });
+
+        test('sends a token with 6 minutes left as is', () async {
+          storeCredentials(
+            credentialsWith(expiresIn: const Duration(minutes: 6)),
+          );
+          auth = buildAuth();
+
+          await sendRequest();
+
+          verifyNever(
+            () => httpClient.post(
+              any(),
+              headers: any(named: 'headers'),
+              body: any(named: 'body'),
+            ),
+          );
+          expect(sentAuthorizations(), ['Bearer $shorebirdAccessToken']);
+        });
+
+        test(
+          'sends a token with 4 minutes left and no refresh token',
+          () async {
+            storeCredentials(
+              credentialsWith(
+                refreshToken: null,
+                expiresIn: const Duration(minutes: 4),
+              ),
+            );
+            auth = buildAuth();
+
+            await sendRequest();
+
+            expect(sentAuthorizations(), ['Bearer $shorebirdAccessToken']);
+          },
+        );
+
+        test(
+          'a retry after the token aged past it sends a new token',
+          () async {
+            storeCredentials(
+              credentialsWith(expiresIn: const Duration(minutes: 6)),
+            );
+            auth = buildAuth();
+            var now = DateTime.now();
+            var attempts = 0;
+            when(() => httpClient.send(any())).thenAnswer((_) async {
+              if (attempts++ == 0) {
+                // The first attempt takes long enough for the token to come
+                // within the margin, and fails in a way that is retried.
+                now = now.add(const Duration(minutes: 2));
+                return http.StreamedResponse(
+                  const Stream.empty(),
+                  HttpStatus.serviceUnavailable,
+                );
+              }
+              return http.StreamedResponse(const Stream.empty(), HttpStatus.ok);
+            });
+
+            final response = await withClock(
+              Clock(() => now),
+              () => runWithOverrides(
+                () => auth.client.get(Uri.parse('https://example.com')),
+              ),
+            );
+
+            expect(response.statusCode, equals(HttpStatus.ok));
+            verifyRefreshedOnce();
+            expect(sentAuthorizations(), [
+              'Bearer $shorebirdAccessToken',
+              'Bearer $rotatedAccessToken',
+            ]);
+          },
+        );
       });
 
       group('when the stored access token has expired', () {
