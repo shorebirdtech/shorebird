@@ -283,6 +283,16 @@ void main() {
     test('sends the current token until it expires', () async {
       now = now.add(const Duration(seconds: 600));
       expect(await authorization(), 'Bearer $accessToken');
+
+      // It does not exchange again for the same token.
+      expect(await authorization(), 'Bearer $accessToken');
+      expect(subjectTokens(), hasLength(exchangeRetryDelays.length + 2));
+    });
+
+    test('sends the current token when the provider issues none', () async {
+      supplier.failure = const CredentialSourceException('no ID token');
+      now = now.add(const Duration(seconds: 600));
+      expect(await authorization(), 'Bearer $accessToken');
     });
 
     test('fails once the current token has expired', () async {

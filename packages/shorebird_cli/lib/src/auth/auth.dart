@@ -93,11 +93,11 @@ typedef RunProcessSync =
 /// The login `shorebird login` stored, sent as its access token.
 ///
 /// Refreshes the access token first when it expires within
-/// [accessTokenRefreshMargin] (see
-/// `Auth._currentClient`). A refresh the auth service answers with an OAuth
-/// error fails with instructions to log in again; any other failure to
-/// refresh fails as a temporary failure ([ExitCode.tempFail]), leaving the
-/// stored credentials in place.
+/// [accessTokenRefreshMargin] (see `Auth._currentClient`). A refresh the auth
+/// service answers with an OAuth error fails with instructions to log in
+/// again. Any other failure to refresh keeps sending the current access token
+/// while it has not expired, and once it has, fails as a temporary failure
+/// ([ExitCode.tempFail]), leaving the stored credentials in place.
 class StoredLoginSource extends CredentialSource {
   /// Creates a [StoredLoginSource] for the login [currentClient] returns,
   /// refreshed if it needs to be, available while [isLoggedIn].
@@ -462,6 +462,10 @@ class Auth {
     }
     if (!force && !_needsRefresh(client.credentials)) return client;
     final stillValid = !force && !_hasExpired(client.credentials);
+    if (stillValid &&
+        client.credentials.accessToken == _earlyRefreshFailedFor) {
+      return client;
+    }
     if (!client.credentials.canRefresh) {
       // Without a refresh token, send the access token until it expires.
       if (stillValid) return client;
@@ -473,8 +477,10 @@ class Auth {
       rethrow;
     } on Exception catch (error) {
       // An early refresh that could not reach the auth service leaves the
-      // current token in use until it expires; the next request tries again.
+      // current token in use until it expires, without trying again for it:
+      // an unreachable auth service could hold up every request.
       if (!stillValid) rethrow;
+      _earlyRefreshFailedFor = client.credentials.accessToken;
       logger.detail(
         'Could not refresh the access token early ($error); using it until '
         'it expires.',
@@ -636,6 +642,10 @@ class Auth {
   }
 
   oauth2.Client? _oauthClient;
+
+  /// The access token an early refresh failed to replace, which is sent
+  /// until it expires without refreshing again.
+  String? _earlyRefreshFailedFor;
 
   String? _email;
 

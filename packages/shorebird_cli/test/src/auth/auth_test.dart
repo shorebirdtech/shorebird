@@ -838,6 +838,31 @@ void main() {
         expect(response.statusCode, equals(HttpStatus.unauthorized));
       });
 
+      test('sends each attempt through the non-retrying client', () async {
+        final attemptClient = MockHttpClient();
+        when(() => attemptClient.send(any())).thenAnswer(
+          (_) async =>
+              http.StreamedResponse(const Stream.empty(), HttpStatus.ok),
+        );
+        writeCredentials();
+        auth = runScoped(
+          () => Auth(credentialsDir: credentialsDir, httpClient: httpClient),
+          values: {
+            nonRetryingHttpClientRef.overrideWith(() => attemptClient),
+            loggerRef.overrideWith(() => logger),
+            platformRef.overrideWith(() => platform),
+            shorebirdEnvRef.overrideWith(() => shorebirdEnv),
+          },
+        );
+
+        await runWithOverrides(
+          () => auth.client.get(Uri.parse('https://example.com')),
+        );
+
+        verify(() => attemptClient.send(any())).called(1);
+        verifyNever(() => httpClient.send(any()));
+      });
+
       test('returns a plain http client when credentials are not present', () {
         expect(auth.client, same(httpClient));
       });
@@ -934,6 +959,16 @@ void main() {
 
           expect(sentAuthorizations(), ['Bearer $shorebirdAccessToken']);
           expect(readStoredCredentials().refreshToken, equals(refreshToken));
+
+          // It does not try again for the same token.
+          await sendRequest();
+          verify(
+            () => httpClient.post(
+              any(),
+              headers: any(named: 'headers'),
+              body: any(named: 'body'),
+            ),
+          ).called(1);
         });
 
         test('asks the user to log in again when the early refresh is '
