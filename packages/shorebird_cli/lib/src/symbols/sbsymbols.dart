@@ -16,6 +16,9 @@ enum SymbolImage {
 
   /// A patch's compiled code, which a device runs in place of the release's.
   vmcode,
+
+  /// The host app binary, such as the iOS Runner or an Android native `.so`.
+  host,
 }
 
 /// `SBSY`, the version, the flags, the image count, the reserved field, the
