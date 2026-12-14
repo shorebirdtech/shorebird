@@ -1,4 +1,4 @@
-// cspell:words abbrev addrx exprloc sbsymbols strp strx udata uleb
+// cspell:words abbrev addrx exprloc lnct sbsymbols stmt strp strx udata uleb
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -379,7 +379,315 @@ void main() {
         isEmpty,
       );
     });
+
+    test('appends sanitized package, dart, and lib file:line from DWARF v4 '
+        'debug_line and strips local paths', () {
+      const cases = [
+        (
+          'pkgFn',
+          'package:my_app/main.dart',
+          0,
+          42,
+          'pkgFn (package:my_app/main.dart:42)',
+        ),
+        (
+          'dartFn',
+          'dart:core/object.dart',
+          0,
+          7,
+          'dartFn (dart:core/object.dart:7)',
+        ),
+        (
+          'libJoinFn',
+          'widget.dart',
+          1,
+          19,
+          'libJoinFn (lib/src/widget.dart:19)',
+        ),
+        ('winRelFn', r'.\lib\util.dart', 0, 0, 'winRelFn (lib/util.dart)'),
+        (
+          'pkgWithDirFn',
+          'package:my_app/home.dart',
+          2,
+          12,
+          'pkgWithDirFn (package:my_app/home.dart:12)',
+        ),
+        ('posixAbsFn', '/Users/alice/app/lib/secret.dart', 0, 10, 'posixAbsFn'),
+        ('posixDirFn', 'lib/secret.dart', 2, 10, 'posixDirFn'),
+        ('fileUriFn', 'file:///Users/alice/app/lib/a.dart', 0, 10, 'fileUriFn'),
+        ('winAbsFn', r'C:\Users\alice\app\lib\a.dart', 0, 10, 'winAbsFn'),
+        (
+          'traversalFn',
+          'package:my_app/../../secret.dart',
+          0,
+          10,
+          'traversalFn',
+        ),
+        ('pkgSlashFn', 'package:/etc/passwd', 0, 10, 'pkgSlashFn'),
+        ('dartSlashFn', 'dart:/etc/passwd', 0, 10, 'dartSlashFn'),
+        ('libTraversalFn', 'lib/../secret.dart', 0, 10, 'libTraversalFn'),
+        ('bareFn', 'main.dart', 0, 10, 'bareFn'),
+        ('ctrlFn', 'lib/bad\nname.dart', 0, 10, 'ctrlFn'),
+      ];
+
+      final debugLine = _buildV4DebugLine(
+        directories: const ['lib/src', '/Users/alice/app'],
+        files: [for (final c in cases) (name: c.$2, dirIndex: c.$3)],
+      );
+
+      final cuBody = BytesBuilder()
+        ..add(_u16(4))
+        ..add(_u32(0))
+        ..addByte(8)
+        ..addByte(1)
+        ..add(_u32(0)); // stmt_list = 0
+      for (var i = 0; i < cases.length; i++) {
+        final c = cases[i];
+        cuBody
+          ..addByte(2)
+          ..add(utf8.encode(c.$1))
+          ..addByte(0)
+          ..add(_u64(0x100 + i * 0x10))
+          ..add(_u32(0x10))
+          ..add([i + 1, c.$4]);
+      }
+      cuBody.addByte(0);
+
+      final ranges = extractDwarfSubprograms(
+        debugInfo: _wrapCu32(cuBody.takeBytes()),
+        debugAbbrev: _cuAndSubWithDeclAbbrev,
+        debugLine: debugLine,
+      );
+
+      expect(
+        ranges.map((r) => r.name).toList(),
+        equals([for (final c in cases) c.$5]),
+      );
+      for (final range in ranges) {
+        expect(range.name, isNot(contains('alice')));
+        expect(range.name, isNot(contains('secret')));
+        expect(range.name, isNot(contains('passwd')));
+      }
+    });
+
+    test('inherits decl_file and decl_line across DW_AT_abstract_origin', () {
+      final debugLine = _buildV4DebugLine(
+        directories: const [],
+        files: const [
+          (name: 'package:my_app/counter.dart', dirIndex: 0), // 1
+          (name: '/Users/alice/private.dart', dirIndex: 0), // 2 -> rejected
+        ],
+      );
+
+      final abbrev =
+          (BytesBuilder()
+                ..add([1, 0x11, 1, 0x10, 0x06, 0, 0]) // CU: stmt_list(data4)
+                ..add([2, 0x2e, 0, 0x03, 0x08, 0x3a, 0x0b, 0x3b, 0x0b, 0, 0])
+                ..add([3, 0x2e, 0, 0x31, 0x13, 0x11, 0x01, 0x12, 0x06, 0, 0])
+                ..add([
+                  4,
+                  0x2e,
+                  0,
+                  0x31,
+                  0x13,
+                  0x11,
+                  0x01,
+                  0x12,
+                  0x06,
+                  0x3a,
+                  0x0b,
+                  0x3b,
+                  0x0b,
+                  0,
+                  0,
+                ])
+                ..addByte(0))
+              .takeBytes();
+
+      final cuBody = BytesBuilder()
+        ..add(_u16(2)) // DWARF v2 as Dart gen_snapshot emits
+        ..add(_u32(0))
+        ..addByte(8)
+        ..addByte(1)
+        ..add(_u32(0));
+      final abstractOffset = cuBody.length + 4;
+      cuBody
+        ..addByte(2)
+        ..add(utf8.encode('increment'))
+        ..addByte(0)
+        ..add([1, 27]) // package:my_app/counter.dart:27
+        ..addByte(3)
+        ..add(_u32(abstractOffset))
+        ..add(_u64(0x2000))
+        ..add(_u32(0x20))
+        ..addByte(4)
+        ..add(_u32(abstractOffset))
+        ..add(_u64(0x2020))
+        ..add(_u32(0x20))
+        ..add([2, 99]) // /Users/alice/private.dart -> rejected, no fallback
+        ..addByte(0);
+
+      final ranges = extractDwarfSubprograms(
+        debugInfo: _wrapCu32(cuBody.takeBytes()),
+        debugAbbrev: abbrev,
+        debugLine: debugLine,
+      );
+
+      expect(
+        ranges,
+        equals(const [
+          (
+            start: 0x2000,
+            size: 0x20,
+            name: 'increment (package:my_app/counter.dart:27)',
+          ),
+          (start: 0x2020, size: 0x20, name: 'increment'),
+        ]),
+      );
+    });
+
+    test('extracts DWARF v5 0-indexed file:line using debug_line_str', () {
+      final lineStr = _StringTable();
+      final dirOff = lineStr.add('lib');
+      final file0Off = lineStr.add('app.dart');
+      final file1Off = lineStr.add('/Users/alice/native.c');
+
+      final hdr = BytesBuilder()
+        ..add([1, 1, 1, 0, 1, 1]) // header flags, opcode_base=1
+        ..add([1, 1, 0x1f, 1]) // 1 dir: DW_LNCT_path(line_strp)
+        ..add(_u32(dirOff))
+        ..add([2, 1, 0x1f, 2, 0x0b, 2]) // 2 files: path(line_strp), dir(data1)
+        ..add(_u32(file0Off))
+        ..addByte(0)
+        ..add(_u32(file1Off))
+        ..addByte(0);
+      final hdrBytes = hdr.takeBytes();
+      final debugLine = _wrapCu32(
+        (BytesBuilder()
+              ..add(_u16(5))
+              ..add([8, 0])
+              ..add(_u32(hdrBytes.length))
+              ..add(hdrBytes))
+            .takeBytes(),
+      );
+
+      final cuBody = BytesBuilder()
+        ..add(_u16(5))
+        ..add([0x01, 8])
+        ..add(_u32(0))
+        ..addByte(1)
+        ..add(_u32(0))
+        ..addByte(2)
+        ..add(utf8.encode('run'))
+        ..addByte(0)
+        ..add(_u64(0x400))
+        ..add(_u32(0x10))
+        ..add([0, 15]) // v5 0-based index -> lib/app.dart:15
+        ..addByte(2)
+        ..add(utf8.encode('nativeInit'))
+        ..addByte(0)
+        ..add(_u64(0x410))
+        ..add(_u32(0x10))
+        ..add([1, 8]) // /Users/alice/native.c -> rejected
+        ..addByte(0);
+
+      final ranges = extractDwarfSubprograms(
+        debugInfo: _wrapCu32(cuBody.takeBytes()),
+        debugAbbrev: _cuAndSubWithDeclAbbrev,
+        debugLine: debugLine,
+        debugLineStr: lineStr.takeBytes(),
+      );
+
+      expect(
+        ranges,
+        equals(const [
+          (start: 0x400, size: 0x10, name: 'run (lib/app.dart:15)'),
+          (start: 0x410, size: 0x10, name: 'nativeInit'),
+        ]),
+      );
+    });
+
+    test('falls back to plain names when debugLine is truncated', () {
+      final cuBody = BytesBuilder()
+        ..add(_u16(4))
+        ..add(_u32(0))
+        ..addByte(8)
+        ..addByte(1)
+        ..add(_u32(0))
+        ..addByte(2)
+        ..add(utf8.encode('main'))
+        ..addByte(0)
+        ..add(_u64(0x500))
+        ..add(_u32(0x20))
+        ..add([1, 9])
+        ..addByte(0);
+
+      final ranges = extractDwarfSubprograms(
+        debugInfo: _wrapCu32(cuBody.takeBytes()),
+        debugAbbrev: _cuAndSubWithDeclAbbrev,
+        debugLine: Uint8List.fromList([0x64, 0, 0, 0, 4, 0]),
+      );
+
+      expect(
+        ranges,
+        equals(const [(start: 0x500, size: 0x20, name: 'main')]),
+      );
+    });
   });
+}
+
+// [1] CU: stmt_list(sec_offset)
+// [2] subprogram: name(string), low_pc(addr), high_pc(data4),
+//     decl_file(data1), decl_line(data1)
+final _cuAndSubWithDeclAbbrev =
+    (BytesBuilder()
+          ..add([1, 0x11, 1, 0x10, 0x17, 0, 0])
+          ..add([
+            2,
+            0x2e,
+            0,
+            0x03,
+            0x08,
+            0x11,
+            0x01,
+            0x12,
+            0x06,
+            0x3a,
+            0x0b,
+            0x3b,
+            0x0b,
+            0,
+            0,
+          ])
+          ..addByte(0))
+        .takeBytes();
+
+Uint8List _buildV4DebugLine({
+  required List<String> directories,
+  required List<({String name, int dirIndex})> files,
+}) {
+  final hdr = BytesBuilder()..add([1, 1, 1, 0, 1, 1]);
+  for (final dir in directories) {
+    hdr
+      ..add(utf8.encode(dir))
+      ..addByte(0);
+  }
+  hdr.addByte(0);
+  for (final file in files) {
+    hdr
+      ..add(utf8.encode(file.name))
+      ..addByte(0)
+      ..add([file.dirIndex, 0, 0]); // dirIndex, mtime, size
+  }
+  hdr.addByte(0);
+  final hdrBytes = hdr.takeBytes();
+  return _wrapCu32(
+    (BytesBuilder()
+          ..add(_u16(4))
+          ..add(_u32(hdrBytes.length))
+          ..add(hdrBytes))
+        .takeBytes(),
+  );
 }
 
 Uint8List _wrapCu32(Uint8List body) {
