@@ -94,6 +94,14 @@ void main() {
         ).images,
         equals(['vmcode']),
       );
+      expect(
+        _Decoded(
+          encodeSbsymbols({
+            SymbolImage.host: [(start: 0, size: 4, name: 'runnerMain')],
+          }),
+        ).images,
+        equals(['host']),
+      );
     });
 
     test("sorts an image's ranges by start offset", () {
