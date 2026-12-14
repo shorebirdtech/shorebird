@@ -3917,6 +3917,39 @@ Did you mean --release-version=1.0.0+1?''',
     });
 
     group('releaseMetadata', () {
+      test('records the CI provider without a build trace', () async {
+        testPlatform = hostPlatform(environment: {'GITHUB_ACTIONS': 'true'});
+        await runWithOverrides(() => command.releaseMetadata(releaser));
+        verify(
+          () => releaser.updatedReleaseMetadata(
+            any(
+              that: isA<UpdateReleaseMetadata>()
+                  .having((m) => m.buildTraceSummary, 'trace', isNull)
+                  .having(
+                    (m) => m.environment.ciProvider,
+                    'ciProvider',
+                    equals('github'),
+                  ),
+            ),
+          ),
+        ).called(1);
+      });
+
+      test('records no CI provider off CI', () async {
+        await runWithOverrides(() => command.releaseMetadata(releaser));
+        verify(
+          () => releaser.updatedReleaseMetadata(
+            any(
+              that: isA<UpdateReleaseMetadata>().having(
+                (m) => m.environment.ciProvider,
+                'ciProvider',
+                isNull,
+              ),
+            ),
+          ),
+        ).called(1);
+      });
+
       group('when a public key is provided', () {
         setUp(() {
           when(

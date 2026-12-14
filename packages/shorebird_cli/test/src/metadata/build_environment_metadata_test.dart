@@ -15,7 +15,9 @@ void main() {
         shorebirdYaml: ShorebirdYaml(appId: 'app-id'),
         usesShorebirdCodePushPackage: false,
         xcodeVersion: '15.0',
+        ciProvider: 'github',
       );
+      expect(metadata.toJson()['ci_provider'], equals('github'));
       expect(
         BuildEnvironmentMetadata.fromJson(metadata.toJson()).toJson(),
         equals(metadata.toJson()),
@@ -55,6 +57,7 @@ void main() {
           shorebirdYaml: const ShorebirdYaml(appId: 'app-id2'),
           usesShorebirdCodePushPackage: true,
           xcodeVersion: '14.0',
+          ciProvider: 'gitlab',
         );
         expect(
           newMetadata,
@@ -67,6 +70,7 @@ void main() {
               shorebirdYaml: ShorebirdYaml(appId: 'app-id2'),
               usesShorebirdCodePushPackage: true,
               xcodeVersion: '14.0',
+              ciProvider: 'gitlab',
             ),
           ),
         );

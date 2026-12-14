@@ -34,6 +34,7 @@ BuildEnvironmentMetadata _$BuildEnvironmentMetadataFromJson(
         (v) => v as bool,
       ),
       xcodeVersion: $checkedConvert('xcode_version', (v) => v as String?),
+      ciProvider: $checkedConvert('ci_provider', (v) => v as String?),
     );
     return val;
   },
@@ -45,6 +46,7 @@ BuildEnvironmentMetadata _$BuildEnvironmentMetadataFromJson(
     'shorebirdYaml': 'shorebird_yaml',
     'usesShorebirdCodePushPackage': 'uses_shorebird_code_push_package',
     'xcodeVersion': 'xcode_version',
+    'ciProvider': 'ci_provider',
   },
 );
 
@@ -58,4 +60,5 @@ Map<String, dynamic> _$BuildEnvironmentMetadataToJson(
   'shorebird_yaml': instance.shorebirdYaml.toJson(),
   'uses_shorebird_code_push_package': instance.usesShorebirdCodePushPackage,
   'xcode_version': instance.xcodeVersion,
+  'ci_provider': instance.ciProvider,
 };
