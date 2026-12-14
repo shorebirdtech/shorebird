@@ -272,10 +272,11 @@ class Auth {
     Uri? authServiceUri,
     ObtainCredentialsViaLoopbackLogin? obtainCredentialsViaLoopbackLogin,
     ObtainCredentialsViaDeviceLogin? obtainCredentialsViaDeviceLogin,
+    http.Client? attemptHttpClient,
     CodePushClientBuilder? buildCodePushClient,
     RunProcessSync? runProcessSync,
   }) : _httpClient = httpClient ?? _defaultHttpClient,
-       _attemptHttpClient = nonRetryingHttpClient,
+       _attemptHttpClient = attemptHttpClient ?? nonRetryingHttpClient,
        _apiKeySource = ApiKeySource.fromEnvironment(platform.environment),
        _runProcessSync = runProcessSync ?? Process.runSync,
        _credentialsDir = credentialsDir ?? shorebirdEnv.configDirectory.path,
@@ -294,9 +295,10 @@ class Auth {
 
   final http.Client _httpClient;
 
-  /// Sends each attempt of an authenticated request, without retrying:
-  /// [AuthenticatedClient] retries itself, resolving the `Authorization`
-  /// header again for each attempt.
+  /// Sends each attempt of an authenticated request, and the OIDC exchange,
+  /// without retrying: [AuthenticatedClient] retries itself, resolving the
+  /// `Authorization` header again for each attempt. [_httpClient] sends
+  /// everything else: unauthenticated requests and the OAuth flows.
   final http.Client _attemptHttpClient;
   final String _credentialsDir;
   final Uri _authServiceUri;
@@ -459,12 +461,25 @@ class Auth {
       client = _useLogin(stored);
     }
     if (!force && !_needsRefresh(client.credentials)) return client;
+    final stillValid = !force && !_hasExpired(client.credentials);
     if (!client.credentials.canRefresh) {
       // Without a refresh token, send the access token until it expires.
-      if (!force && !client.credentials.isExpired) return client;
+      if (stillValid) return client;
       throw oauth2.ExpirationException(client.credentials);
     }
-    await client.refreshCredentials();
+    try {
+      await client.refreshCredentials();
+    } on oauth2.AuthorizationException {
+      rethrow;
+    } on Exception catch (error) {
+      // An early refresh that could not reach the auth service leaves the
+      // current token in use until it expires; the next request tries again.
+      if (!stillValid) rethrow;
+      logger.detail(
+        'Could not refresh the access token early ($error); using it until '
+        'it expires.',
+      );
+    }
     return client;
   }
 
@@ -475,6 +490,13 @@ class Auth {
     final expiration = credentials.expiration;
     if (expiration == null) return false;
     return !clock.now().isBefore(expiration.subtract(accessTokenRefreshMargin));
+  }
+
+  /// Whether [credentials]' access token has expired, as
+  /// [oauth2.Credentials.isExpired] says but by [clock].
+  static bool _hasExpired(oauth2.Credentials credentials) {
+    final expiration = credentials.expiration;
+    return expiration != null && !clock.now().isBefore(expiration);
   }
 
   /// Makes [login]'s credentials the ones this process sends.

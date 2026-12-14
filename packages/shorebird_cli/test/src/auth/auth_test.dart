@@ -149,6 +149,7 @@ void main() {
         () => Auth(
           credentialsDir: credentialsDir,
           httpClient: httpClient,
+          attemptHttpClient: httpClient,
           runProcessSync: runProcessSync,
           buildCodePushClient: ({Uri? hostedUri, http.Client? httpClient}) {
             return codePushClient;
@@ -914,6 +915,38 @@ void main() {
             expect(sentAuthorizations(), ['Bearer $shorebirdAccessToken']);
           },
         );
+
+        test('sends the current token when the early refresh cannot reach '
+            'the auth service', () async {
+          storeCredentials(
+            credentialsWith(expiresIn: const Duration(minutes: 4)),
+          );
+          when(
+            () => httpClient.post(
+              any(),
+              headers: any(named: 'headers'),
+              body: any(named: 'body'),
+            ),
+          ).thenThrow(const SocketException('no route to host'));
+          auth = buildAuth();
+
+          await sendRequest();
+
+          expect(sentAuthorizations(), ['Bearer $shorebirdAccessToken']);
+          expect(readStoredCredentials().refreshToken, equals(refreshToken));
+        });
+
+        test('asks the user to log in again when the early refresh is '
+            'refused', () async {
+          storeCredentials(
+            credentialsWith(expiresIn: const Duration(minutes: 4)),
+          );
+          answerRefreshWith(oauthErrorResponse('invalid_grant'));
+          auth = buildAuth();
+
+          await expectLater(sendRequest, exitsWithCode(ExitCode.software));
+          verifyNever(() => httpClient.send(any()));
+        });
 
         test(
           'a retry after the token aged past it sends a new token',

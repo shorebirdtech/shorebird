@@ -175,6 +175,17 @@ class OidcCredentialSource extends CredentialSource {
       final token = await pending;
       _accessToken = token;
       return 'Bearer ${token.value}';
+    } on _TransientExchangeFailure catch (failure) {
+      // An early exchange that could not reach the auth service leaves the
+      // current token in use until it expires; the next request tries again.
+      if (current != null && clock.now().isBefore(current.expiresAt)) {
+        logger.detail(
+          '[oidc] ${failure.exception.message} Using the current access '
+          'token until it expires.',
+        );
+        return 'Bearer ${current.value}';
+      }
+      throw failure.exception;
     } finally {
       if (identical(_pendingExchange, pending)) _pendingExchange = null;
     }
@@ -182,7 +193,8 @@ class OidcCredentialSource extends CredentialSource {
 
   /// Gets an ID token and exchanges it, starting over with a new ID token
   /// after a network failure or a 5xx from the auth service, up to
-  /// [exchangeRetryDelays] times.
+  /// [exchangeRetryDelays] times, then throwing the last
+  /// [_TransientExchangeFailure].
   Future<_AccessToken> _exchange() async {
     for (var attempt = 0; ; attempt++) {
       logger.detail('[oidc] Requesting a ${_supplier.name} OIDC token');
@@ -193,7 +205,7 @@ class OidcCredentialSource extends CredentialSource {
         logger.detail('[oidc] Access token expires at ${token.expiresAt}');
         return token;
       } on _TransientExchangeFailure catch (failure) {
-        if (attempt >= exchangeRetryDelays.length) throw failure.exception;
+        if (attempt >= exchangeRetryDelays.length) rethrow;
         logger.detail(
           '[oidc] ${failure.exception.message} Retrying with a new '
           '${_supplier.name} OIDC token.',

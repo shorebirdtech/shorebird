@@ -271,6 +271,32 @@ void main() {
     expect(supplier.calls, equals(2));
   });
 
+  group('when an early exchange cannot reach the auth service', () {
+    setUp(() async {
+      await authorization();
+      answerExchangesWith([
+        for (var i = 0; i <= exchangeRetryDelays.length; i++)
+          http.Response('Unavailable', HttpStatus.serviceUnavailable),
+      ]);
+    });
+
+    test('sends the current token until it expires', () async {
+      now = now.add(const Duration(seconds: 600));
+      expect(await authorization(), 'Bearer $accessToken');
+    });
+
+    test('fails once the current token has expired', () async {
+      now = now.add(const Duration(seconds: 900));
+      await expectLater(
+        authorization(),
+        throwsCredentialSourceException(
+          'The Shorebird auth service could not sign in with Test CI OIDC '
+          '(503).',
+        ),
+      );
+    });
+  });
+
   test('shares one exchange between concurrent requests', () async {
     final exchange = Completer<http.Response>();
     when(
