@@ -177,6 +177,7 @@ jobs:
               - ./.github/workflows/main.yaml
               - pubspec.lock
               - "**/pubspec.yaml"
+              - "**/pubspec_overrides.yaml"
 
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         name: Protocol Codegen Detection
@@ -302,8 +303,9 @@ jobs:
       - name: 🎯 Setup Dart
         uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
 
+      # What scripts/bootstrap.sh runs.
       - name: 📦 Install Dependencies
-        run: dart pub get --no-example
+        run: dart pub get
 
       - name: 🔍 Check pubspec.lock is unchanged
         run: |
@@ -445,7 +447,7 @@ jobs:
           Invoke-Pester -Configuration $config
 
   ci:
-    needs: [actionlint, agent_scripts_test, android_build_e2e, changes, flutter_shim, license_check, prebuilt_cli_ps1, prebuilt_cli_sh, protocol_codegen, verify_packages]
+    needs: [actionlint, agent_scripts_test, android_build_e2e, changes, flutter_shim, license_check, lockfile, prebuilt_cli_ps1, prebuilt_cli_sh, protocol_codegen, verify_packages]
     # Not always(): that keeps this job alive through a run cancellation,
     # so a superseded push would report ci red on the stale commit. A
     # skipped required check reports success, which is the right answer
