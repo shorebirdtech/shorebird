@@ -158,6 +158,10 @@ void main() {
         expect(data['current_version'], equals('1.0.0'));
         expect(data['versions'], equals(['1.0.1', '1.0.0']));
         verifyNever(() => logger.info(any()));
+        verifyInOrder([
+          () => shorebirdFlutter.fetchRemoteRefs(),
+          () => shorebirdFlutter.getVersions(),
+        ]);
       });
 
       test('emits null current_version when getVersionString throws', () async {
