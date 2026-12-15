@@ -71,6 +71,7 @@ jobs:
       needs_verify: ${{ steps.needs_verify.outputs.changes }}
       android_build_e2e: ${{ steps.android_build_e2e.outputs.android }}
       protocol_codegen: ${{ steps.protocol_codegen.outputs.protocol }}
+      lockfile: ${{ steps.lockfile.outputs.lock }}
 
     name: 👀 Detect Changes
 
@@ -166,6 +167,17 @@ jobs:
               - packages/shorebird_code_push_protocol/lib/**
               - pubspec.lock
               - pubspec.yaml
+
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        name: Lockfile Detection
+        id: lockfile
+        with:
+          filters: |
+            lock:
+              - ./.github/workflows/main.yaml
+              - pubspec.lock
+              - "**/pubspec.yaml"
+              - "**/pubspec_overrides.yaml"
 
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         name: Protocol Codegen Detection
@@ -272,6 +284,35 @@ jobs:
         uses: $/.github/actions/verify_version
         with:
           working_directory: packages/${{ matrix.package }}
+
+  # Dependabot updates pubspec.lock without rewriting its sdks line (#4641
+  # left it at >=3.13.0 after very_good_analysis 11.1.0 raised it to 3.14),
+  # so every `pub get` on CI's Dart dirtied every checkout. Resolve with
+  # CI's Dart and fail if the committed lockfile isn't what it writes.
+  lockfile:
+    name: 🔒 Verify pubspec.lock
+    needs: changes
+    if: ${{ needs.changes.outputs.lockfile == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📚 Git Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 🎯 Setup Dart
+        uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+
+      # What scripts/bootstrap.sh runs.
+      - name: 📦 Install Dependencies
+        run: dart pub get
+
+      - name: 🔍 Check pubspec.lock is unchanged
+        run: |
+          if ! git diff --exit-code -- pubspec.lock; then
+            echo "::error::pubspec.lock is out of date. Run scripts/bootstrap.sh and commit pubspec.lock."
+            exit 1
+          fi
 
   protocol_codegen:
     name: 🔄 Verify Protocol Codegen
@@ -406,7 +447,7 @@ jobs:
           Invoke-Pester -Configuration $config
 
   ci:
-    needs: [actionlint, agent_scripts_test, android_build_e2e, changes, flutter_shim, license_check, prebuilt_cli_ps1, prebuilt_cli_sh, protocol_codegen, verify_packages]
+    needs: [actionlint, agent_scripts_test, android_build_e2e, changes, flutter_shim, license_check, lockfile, prebuilt_cli_ps1, prebuilt_cli_sh, protocol_codegen, verify_packages]
     # Not always(): that keeps this job alive through a run cancellation,
     # so a superseded push would report ci red on the stale commit. A
     # skipped required check reports success, which is the right answer
