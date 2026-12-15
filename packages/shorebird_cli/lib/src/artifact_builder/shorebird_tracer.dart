@@ -125,22 +125,24 @@ class ShorebirdTracer {
   /// Append accumulated events to [traceFile] (a Chrome Trace Event
   /// Format JSON array, as written by Flutter). Also emits our
   /// process_name / thread_name metadata so Perfetto labels our rows.
-  /// No-op if the file doesn't exist or isn't a JSON array.
+  /// Creates the file when nothing else wrote to it (a Flutter whose
+  /// tools don't trace). No-op if it exists and isn't a JSON array.
   ///
   /// Merging again replaces what an earlier merge wrote, so the file holds
   /// each of this process's events once.
   void mergeInto(File traceFile) {
-    if (!traceFile.existsSync()) return;
-    final List<Map<String, Object?>> existingEvents;
-    try {
-      final decoded = jsonDecode(traceFile.readAsStringSync());
-      if (decoded is! List) return;
-      existingEvents = decoded
-          .whereType<Map<String, Object?>>()
-          .where((event) => event['pid'] != _pid)
-          .toList();
-    } on FormatException {
-      return;
+    var existingEvents = <Map<String, Object?>>[];
+    if (traceFile.existsSync()) {
+      try {
+        final decoded = jsonDecode(traceFile.readAsStringSync());
+        if (decoded is! List) return;
+        existingEvents = decoded
+            .whereType<Map<String, Object?>>()
+            .where((event) => event['pid'] != _pid)
+            .toList();
+      } on FormatException {
+        return;
+      }
     }
     if (!_labeled) {
       _labeled = true;

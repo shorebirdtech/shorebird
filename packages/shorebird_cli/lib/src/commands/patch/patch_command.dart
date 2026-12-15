@@ -8,7 +8,6 @@ import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
-import 'package:shorebird_cli/src/artifact_builder/build_environment.dart';
 import 'package:shorebird_cli/src/artifact_builder/build_trace_session.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
 import 'package:shorebird_cli/src/asset_patching/asset_extractor.dart';
@@ -1637,9 +1636,9 @@ A patch must be built with the --dart-define values and --target of its release,
     await cache.updateAll();
 
     // Set up build tracing before any flutter build / aot_tools /
-    // gen_snapshot call runs. Version-gated inside prepareBuildTrace —
-    // a no-op on older Flutter pins. Summary is written before the upload
-    // for the patch's metadata, and again after it for build history.
+    // gen_snapshot call runs. On older Flutter pins only shorebird_cli's
+    // own spans are traced. Summary is written before the upload for the
+    // patch's metadata, and again after it for build history.
     await artifactBuilder.prepareBuildTrace(
       platform: patcher.releaseType.releasePlatform.name,
     );
@@ -2130,7 +2129,6 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
         shorebirdVersion: packageVersion,
         shorebirdYaml: shorebirdEnv.getShorebirdYaml()!,
         usesShorebirdCodePushPackage: shorebirdEnv.usesShorebirdCodePushPackage,
-        ciProvider: BuildEnvironment.detectCiProvider(platform.environment),
       ),
       // Attach the build-trace summary if the build produced one.
       // Null for older Flutter pins without the --shorebird-trace

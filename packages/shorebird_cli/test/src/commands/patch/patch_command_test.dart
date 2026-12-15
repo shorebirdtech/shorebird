@@ -11,7 +11,6 @@ import 'package:equatable/equatable.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as p;
-import 'package:platform/testing.dart';
 import 'package:pub_semver/pub_semver.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/api_error_exit.dart';
@@ -39,7 +38,6 @@ import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/patch_diff_checker.dart';
-import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/rollout_percentage.dart';
@@ -3106,45 +3104,6 @@ A patch cannot change the Flutter version a release was built with. To fix this,
         );
         final runSummary = sentRun().metadata!['build_trace_summary'] as Json;
         expect(runSummary['platform'], equals('after upload'));
-      });
-
-      group('records the CI provider', () {
-        Future<CreatePatchMetadata> metadataOn(Map<String, String> env) async {
-          when(
-            () => patcher.updatedCreatePatchMetadata(any()),
-          ).thenAnswer(
-            (invocation) async =>
-                invocation.positionalArguments.single as CreatePatchMetadata,
-          );
-          final hostOperatingSystem = platform.operatingSystem;
-          await runScoped(
-            () => runWithOverrides(command.run),
-            values: {
-              platformRef.overrideWith(
-                () => TestNativePlatform(
-                  operatingSystem: hostOperatingSystem,
-                  operatingSystemVersion: 'test',
-                  environment: env,
-                ),
-              ),
-            },
-          );
-          return verify(
-                () => patcher.updatedCreatePatchMetadata(captureAny()),
-              ).captured.single
-              as CreatePatchMetadata;
-        }
-
-        test('without a build trace', () async {
-          final metadata = await metadataOn({'CM_BUILD_ID': '1'});
-          expect(metadata.buildTraceSummary, isNull);
-          expect(metadata.environment.ciProvider, equals('codemagic'));
-        });
-
-        test('as null off CI', () async {
-          final metadata = await metadataOn({});
-          expect(metadata.environment.ciProvider, isNull);
-        });
       });
 
       test(

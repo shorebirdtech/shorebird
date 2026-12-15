@@ -26,12 +26,19 @@ class BuildTraceSession {
 
   /// The Chrome Trace Event Format JSON file that producers
   /// (`flutter build --shorebird-trace`, `aot_tools --trace`, and
-  /// shorebird_cli's own spans) append to. Null when tracing is not
-  /// supported on the pinned Flutter or hasn't been set up yet.
+  /// shorebird_cli's own spans) append to. Null until tracing is set up.
+  /// Set on every Flutter: on one whose tools can't trace
+  /// ([flutterTraces] false), it holds only shorebird_cli's spans.
   ///
   /// Set once by `ArtifactBuilder.prepareBuildTrace`; read by build
   /// methods, `AotTools._exec`, and `ArtifactBuilder.writeBuildTraceSummary`.
   File? traceFile;
+
+  /// Whether the pinned Flutter's tools (`flutter build`, `aot_tools`)
+  /// write their own spans into [traceFile]. False on Flutter pins older
+  /// than `buildTraceSupportConstraint`, whose tools don't take the trace
+  /// flags; the trace and its summary then hold only shorebird_cli's side.
+  bool flutterTraces = false;
 
   /// Platform identifier ("android", "ios", "linux", "macos", "windows")
   /// used to name the trace and summary files and to pick

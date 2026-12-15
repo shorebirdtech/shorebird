@@ -895,7 +895,7 @@ void main() {
                 jsonDecode(summaryFile.readAsStringSync())
                     as Map<String, Object?>;
             expect(summary['platform'], 'android');
-            expect(summary['version'], 12);
+            expect(summary['version'], 13);
             // 500ms kernel + 200ms aot
             expect((summary['dart']! as Map)['totalMs'], 700);
             // The flutter process span, not the 3s umbrella the fake
@@ -3330,13 +3330,14 @@ Reason: Exited with code 70.'''),
 
     group('prepareBuildTrace', () {
       test(
-        'leaves traceFile null when Flutter pin does not support tracing',
+        "traces only shorebird_cli's side when the Flutter pin can't trace",
         () async {
           // shorebirdFlutter.resolveFlutterVersion default in setUp is 3.0.0,
           // which is below buildTraceSupportConstraint.minVersion.
           await runWithOverrides(() async {
             await builder.prepareBuildTrace(platform: 'android');
-            expect(buildTraceSession.traceFile, isNull);
+            expect(buildTraceSession.traceFile, isNotNull);
+            expect(buildTraceSession.flutterTraces, isFalse);
             expect(buildTraceSession.platform, 'android');
           });
         },
@@ -3350,6 +3351,7 @@ Reason: Exited with code 70.'''),
         await runWithOverrides(() async {
           await builder.prepareBuildTrace(platform: 'android');
           expect(buildTraceSession.traceFile, isNotNull);
+          expect(buildTraceSession.flutterTraces, isTrue);
         });
       });
 
@@ -3424,27 +3426,38 @@ Reason: Exited with code 70.'''),
     });
 
     group('writeBuildTraceSummary', () {
-      test('logs detail and returns when trace file is missing', () async {
+      test("summarizes shorebird_cli's own spans when Flutter wrote no "
+          'trace', () async {
         when(
           () => shorebirdFlutter.resolveFlutterVersion(any()),
         ).thenAnswer((_) async => Version(3, 41, 7));
 
         await runWithOverrides(() async {
           await builder.prepareBuildTrace(platform: 'android');
-          // Simulate a build that never produced a trace file (e.g. an
-          // older Flutter that accepts --shorebird-trace but silently
-          // drops the flag, or a build that failed before writing).
+          // A build whose Flutter wrote nothing (one that accepts
+          // --shorebird-trace but drops it, or a build that failed first).
           expect(buildTraceSession.traceFile!.existsSync(), isFalse);
           builder.writeBuildTraceSummary();
-          expect(buildTraceSession.summary, isNull);
+          final summary = buildTraceSession.summary!;
+          expect(summary.flutterTraced, isTrue);
+          expect(summary.environment, isNotNull);
         });
-
-        verify(
-          () => logger.detail(
-            any(that: contains('Skipping build trace summary')),
-          ),
-        ).called(1);
       });
+
+      test(
+        "marks the summary not Flutter-traced when the Flutter pin can't "
+        'trace',
+        () async {
+          // setUp's Flutter (3.0.0) is too old to trace.
+          await runWithOverrides(() async {
+            await builder.prepareBuildTrace(platform: 'android');
+            builder.writeBuildTraceSummary();
+            final json = buildTraceSession.summary!.toJson();
+            expect(json['flutterTraced'], isFalse);
+            expect(json['environment'], isNotNull);
+          });
+        },
+      );
     });
   });
 }

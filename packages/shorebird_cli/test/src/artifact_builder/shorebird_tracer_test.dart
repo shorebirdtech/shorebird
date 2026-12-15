@@ -172,7 +172,7 @@ void main() {
         );
       });
 
-      test('no-op when the trace file does not exist', () {
+      test('writes its own events when no trace file exists', () {
         tracer
           ..addNetworkEvent(
             name: 'x',
@@ -180,7 +180,9 @@ void main() {
             duration: const Duration(microseconds: 1),
           )
           ..mergeInto(traceFile);
-        expect(traceFile.existsSync(), isFalse);
+        final events = (jsonDecode(traceFile.readAsStringSync()) as List)
+            .cast<Map<String, Object?>>();
+        expect(events.where((e) => e['name'] == 'x'), hasLength(1));
       });
 
       test('no-op when existing file is not a JSON array', () {

@@ -199,7 +199,9 @@ ${link(uri: Uri.parse('https://github.com/shorebirdtech/shorebird/issues/new'))}
   /// supports it, or an empty list otherwise.
   Future<List<String>> _traceArgs(String command) async {
     final traceFile = buildTraceSession.traceFile;
-    if (traceFile == null) return const [];
+    if (traceFile == null || !buildTraceSession.flutterTraces) {
+      return const [];
+    }
     if (!await _supportsTraceFlag(command)) return const [];
     return ['--shorebird-trace=${traceFile.path}'];
   }
@@ -671,8 +673,11 @@ Reason: Exited with code $exitCode.''',
   /// the `shorebirdEnv` override is active so the version gate checks the
   /// correct revision.
   ///
-  /// No-op on older Flutter pins that don't support `--shorebird-trace`
-  /// (leaves session fields null → builders emit no tracing args).
+  /// On older Flutter pins that don't support `--shorebird-trace`, the
+  /// trace still holds shorebird_cli's own spans (the flutter process,
+  /// network, aot_tools runs) and the summary its environment; only the
+  /// spans from inside Flutter and aot_tools are missing
+  /// ([BuildTraceSession.flutterTraces] is false).
   Future<void> prepareBuildTrace({required String platform}) async {
     buildTraceSession.platform = platform;
     final revision = shorebirdEnv.flutterRevision;
@@ -685,10 +690,7 @@ Reason: Exited with code $exitCode.''',
       version: flutterVersion ?? buildTraceSupportConstraint.minVersion,
       revision: revision,
     );
-    if (!supportsTrace) {
-      buildTraceSession.traceFile = null;
-      return;
-    }
+    buildTraceSession.flutterTraces = supportsTrace;
 
     final traceFile = File(
       p.join(
@@ -823,6 +825,7 @@ Reason: Exited with code $exitCode.''',
           ? Duration.zero
           : shorebirdOverhead,
       environment: environment,
+      flutterTraced: buildTraceSession.flutterTraces,
     );
 
     // Cache for the release/patch metadata uploader to read without

@@ -192,7 +192,8 @@ class AotTools {
     // because --trace is global (must precede the subcommand).
     final traceFile = buildTraceSession.traceFile;
     final tracedCommand = <String>[
-      if (traceFile != null) '--trace=${traceFile.path}',
+      if (traceFile != null && buildTraceSession.flutterTraces)
+        '--trace=${traceFile.path}',
       ...command,
     ];
 

@@ -37,8 +37,8 @@ class BuildEnvironment {
     Directory? homeDir,
     Directory? projectRoot,
   }) {
-    final ciProvider = detectCiProvider(environment);
-    // `detectCiProvider` already falls through to 'other' when CI=true
+    final ciProvider = _detectCiProvider(environment);
+    // `_detectCiProvider` already falls through to 'other' when CI=true
     // without a more specific provider match, so provider ⇒ isCi covers it.
     final isCi = ciProvider != null;
 
@@ -199,9 +199,7 @@ class BuildEnvironment {
     ('CI', 'other'),
   ];
 
-  /// The CI provider [env] says the process runs on, `other` for a CI that
-  /// sets only the generic `CI` variable, or null when not on CI.
-  static String? detectCiProvider(Map<String, String> env) {
+  static String? _detectCiProvider(Map<String, String> env) {
     // Woodpecker sets no variable of its own, only generic names with
     // its name as the value, so it is matched by value.
     // https://woodpecker-ci.org/docs/usage/environment

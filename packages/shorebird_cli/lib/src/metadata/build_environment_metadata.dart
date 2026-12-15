@@ -25,7 +25,6 @@ class BuildEnvironmentMetadata extends Equatable {
     required this.shorebirdYaml,
     required this.usesShorebirdCodePushPackage,
     this.xcodeVersion,
-    this.ciProvider,
   });
 
   /// coverage:ignore-start
@@ -39,7 +38,6 @@ class BuildEnvironmentMetadata extends Equatable {
     ShorebirdYaml shorebirdYaml = const ShorebirdYaml(appId: '123'),
     bool usesShorebirdCodePushPackage = false,
     String? xcodeVersion = '15.0',
-    String? ciProvider,
   }) => BuildEnvironmentMetadata(
     flutterRevision: flutterRevision,
     shorebirdVersion: shorebirdVersion,
@@ -48,7 +46,6 @@ class BuildEnvironmentMetadata extends Equatable {
     shorebirdYaml: shorebirdYaml,
     usesShorebirdCodePushPackage: usesShorebirdCodePushPackage,
     xcodeVersion: xcodeVersion,
-    ciProvider: ciProvider,
   );
   // coverage:ignore-end
 
@@ -69,7 +66,6 @@ class BuildEnvironmentMetadata extends Equatable {
     ShorebirdYaml? shorebirdYaml,
     bool? usesShorebirdCodePushPackage,
     String? xcodeVersion,
-    String? ciProvider,
   }) => BuildEnvironmentMetadata(
     flutterRevision: flutterRevision ?? this.flutterRevision,
     shorebirdVersion: shorebirdVersion ?? this.shorebirdVersion,
@@ -80,7 +76,6 @@ class BuildEnvironmentMetadata extends Equatable {
     usesShorebirdCodePushPackage:
         usesShorebirdCodePushPackage ?? this.usesShorebirdCodePushPackage,
     xcodeVersion: xcodeVersion ?? this.xcodeVersion,
-    ciProvider: ciProvider ?? this.ciProvider,
   );
 
   /// The revision of Flutter used to run the command.
@@ -123,16 +118,6 @@ class BuildEnvironmentMetadata extends Equatable {
   /// `shorebird preview` mechanism changed entirely between Xcode 14 and 15.
   final String? xcodeVersion;
 
-  /// The CI provider the command ran on (such as `github` or `codemagic`),
-  /// `other` for an unrecognized CI that sets `CI`, or null when not on CI.
-  /// Only the categorical name is sent, never a variable's value.
-  ///
-  /// Reason: the build trace summary carries this too, but only when the
-  /// build wrote a trace (Flutter 3.41.7 or newer, mobile or macOS). This
-  /// lets Shorebird support customers on every Flutter version and platform
-  /// with problems specific to their CI.
-  final String? ciProvider;
-
   @override
   List<Object?> get props => [
     flutterRevision,
@@ -142,6 +127,5 @@ class BuildEnvironmentMetadata extends Equatable {
     shorebirdYaml,
     usesShorebirdCodePushPackage,
     xcodeVersion,
-    ciProvider,
   ];
 }

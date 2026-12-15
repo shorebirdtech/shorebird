@@ -6,7 +6,6 @@ import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
-import 'package:shorebird_cli/src/artifact_builder/build_environment.dart';
 import 'package:shorebird_cli/src/artifact_builder/build_trace_session.dart';
 import 'package:shorebird_cli/src/build_history.dart';
 import 'package:shorebird_cli/src/cache.dart';
@@ -1005,8 +1004,8 @@ Flutter, it must equal the version of the app that embeds the module.''',
     await _assertPatchVerificationChecksSignatures();
 
     // Set up build tracing for this platform before any flutter build /
-    // aot_tools / gen_snapshot call runs. Version-gated inside
-    // prepareBuildTrace — a no-op on older Flutter pins. Finalized when the
+    // aot_tools / gen_snapshot call runs. On older Flutter pins only
+    // shorebird_cli's own spans are traced. Finalized when the
     // release is activated, so it covers the upload, or, with --no-upload,
     // when the manifest's metadata is written, so it covers the build.
     await artifactBuilder.prepareBuildTrace(
@@ -1873,7 +1872,6 @@ ${summary.join('\n')}
         shorebirdVersion: packageVersion,
         shorebirdYaml: shorebirdEnv.getShorebirdYaml()!,
         usesShorebirdCodePushPackage: shorebirdEnv.usesShorebirdCodePushPackage,
-        ciProvider: BuildEnvironment.detectCiProvider(platform.environment),
       ),
       // Attach the build-trace summary if the build produced one.
       // Null for older Flutter pins without the --shorebird-trace flag
