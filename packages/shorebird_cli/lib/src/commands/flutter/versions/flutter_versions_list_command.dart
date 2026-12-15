@@ -39,6 +39,10 @@ class FlutterVersionsListCommand extends ShorebirdCommand {
 
     final List<String> versions;
     try {
+      // The versions are the clone's remote flutter_release/* branches, so
+      // fetch first: a version published since the clone last fetched is
+      // otherwise missing until another command fetches.
+      await shorebirdFlutter.fetchRemoteRefs();
       versions = await shorebirdFlutter.getVersions();
       progress?.complete();
     } on Exception catch (error) {
