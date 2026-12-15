@@ -401,7 +401,7 @@ void main() {
 
         auth = buildAuth();
         await runWithOverrides(
-          () => auth.client.get(Uri.parse('https://example.com')),
+          () => auth.client.get(Uri.parse('https://api.shorebird.dev')),
         );
 
         final captured = verify(
@@ -665,15 +665,60 @@ void main() {
     });
 
     group('client', () {
+      group('sends credentials only to Shorebird services', () {
+        Future<Map<String, String>> headersFor(String url) async {
+          answerApiRequests();
+          writeCredentials();
+          auth = buildAuth();
+          await runWithOverrides(
+            () => auth.client.get(Uri.parse(url)),
+          );
+          final request =
+              verify(() => httpClient.send(captureAny())).captured.last
+                  as http.BaseRequest;
+          return request.headers;
+        }
+
+        setUp(() {
+          when(
+            () => shorebirdEnv.hostedUri,
+          ).thenReturn(Uri.parse('http://localhost:8080'));
+        });
+
+        test('to SHOREBIRD_HOSTED_URL', () async {
+          final headers = await headersFor('http://localhost:8080/api/v1/apps');
+          expect(headers['authorization'], 'Bearer $shorebirdAccessToken');
+        });
+
+        test('to the auth service', () async {
+          final headers = await headersFor(
+            'https://auth.shorebird.dev/api/sessions',
+          );
+          expect(headers['authorization'], 'Bearer $shorebirdAccessToken');
+        });
+
+        test('not to the production API when hosted elsewhere', () async {
+          final headers = await headersFor('https://api.shorebird.dev/');
+          expect(headers, isNot(contains('authorization')));
+        });
+
+        test('not to a signed storage URL', () async {
+          final headers = await headersFor(
+            'https://storage.googleapis.com/bucket/object?sig=a',
+          );
+          expect(headers, isNot(contains('authorization')));
+        });
+      });
+
       test('sends the stored access token while it is current', () async {
         answerApiRequests();
         writeCredentials();
         auth = buildAuth();
 
-        final client = auth.client;
+        final client = runWithOverrides(() => auth.client);
         expect(client, isA<AuthenticatedClient>());
         await runWithOverrides(
-          () => client.get(Uri.parse('https://example.com')),
+          () => client.get(Uri.parse('https://api.shorebird.dev')),
         );
 
         final captured = verify(() => httpClient.send(captureAny())).captured;
@@ -712,7 +757,7 @@ void main() {
         }
 
         Future<http.Response> sendRequest() => runWithOverrides(
-          () => auth.client.get(Uri.parse('https://example.com')),
+          () => auth.client.get(Uri.parse('https://api.shorebird.dev')),
         );
 
         setUp(() {
@@ -833,7 +878,7 @@ void main() {
         auth = buildAuth();
 
         final response = await runWithOverrides(
-          () => auth.client.get(Uri.parse('https://example.com')),
+          () => auth.client.get(Uri.parse('https://api.shorebird.dev')),
         );
         expect(response.statusCode, equals(HttpStatus.unauthorized));
       });
@@ -856,7 +901,7 @@ void main() {
         );
 
         await runWithOverrides(
-          () => auth.client.get(Uri.parse('https://example.com')),
+          () => auth.client.get(Uri.parse('https://api.shorebird.dev')),
         );
 
         verify(() => attemptClient.send(any())).called(1);
@@ -871,7 +916,7 @@ void main() {
         const rotatedAccessToken = '$shorebirdAccessToken.rotated';
 
         Future<void> sendRequest() => runWithOverrides(
-          () => auth.client.get(Uri.parse('https://example.com')),
+          () => auth.client.get(Uri.parse('https://api.shorebird.dev')),
         );
 
         List<String?> sentAuthorizations() =>
@@ -1008,7 +1053,7 @@ void main() {
             final response = await withClock(
               Clock(() => now),
               () => runWithOverrides(
-                () => auth.client.get(Uri.parse('https://example.com')),
+                () => auth.client.get(Uri.parse('https://api.shorebird.dev')),
               ),
             );
 
@@ -1029,7 +1074,7 @@ void main() {
         });
 
         Future<void> sendRequest() => runWithOverrides(
-          () => auth.client.get(Uri.parse('https://example.com')),
+          () => auth.client.get(Uri.parse('https://api.shorebird.dev')),
         );
 
         test('refreshes as shorebird-cli and sends the new token', () async {
@@ -1236,11 +1281,11 @@ void main() {
         test('sends the API key as the bearer token', () async {
           answerApiRequests();
           auth = buildAuth();
-          final client = auth.client;
+          final client = runWithOverrides(() => auth.client);
           expect(client, isA<AuthenticatedClient>());
 
           await runWithOverrides(
-            () => client.get(Uri.parse('https://example.com')),
+            () => client.get(Uri.parse('https://api.shorebird.dev')),
           );
 
           final captured = verify(() => httpClient.send(captureAny())).captured;
@@ -1260,7 +1305,7 @@ void main() {
           expect(auth.email, isNull);
 
           await runWithOverrides(
-            () => auth.client.get(Uri.parse('https://example.com')),
+            () => auth.client.get(Uri.parse('https://api.shorebird.dev')),
           );
 
           final captured = verify(() => httpClient.send(captureAny())).captured;
@@ -1404,7 +1449,7 @@ void main() {
         ).called(1);
         expect(auth.isUsingApiKey, isFalse);
         expect(auth.email, isNull);
-        expect(auth.client, isA<AuthenticatedClient>());
+        expect(runWithOverrides(() => auth.client), isA<AuthenticatedClient>());
       });
 
       test('sends the exchanged access token', () async {
@@ -2066,7 +2111,7 @@ void main() {
       });
 
       Future<void> sendRequest(Auth auth) => runWithOverrides(
-        () => auth.client.get(Uri.parse('https://example.com')),
+        () => auth.client.get(Uri.parse('https://api.shorebird.dev')),
       );
 
       test('a second process uses the credentials the first refreshed, '

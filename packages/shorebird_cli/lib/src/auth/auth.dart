@@ -387,12 +387,17 @@ class Auth {
 
   /// The HTTP client for requests to the Shorebird API: an
   /// [AuthenticatedClient] when there are credentials to send, and the plain
-  /// HTTP client otherwise.
+  /// HTTP client otherwise. It sends credentials only to the origins of the
+  /// Shorebird API and the auth service (which `shorebird account` reads).
   http.Client get client {
     if (!_credentials.isAvailable) return _httpClient;
     return AuthenticatedClient(
       credentials: _credentials,
       httpClient: _attemptHttpClient,
+      trustedUris: [
+        shorebirdEnv.hostedUri ?? Uri.parse(productionEnvironment.hostedUrl),
+        _authServiceUri,
+      ],
     );
   }
 

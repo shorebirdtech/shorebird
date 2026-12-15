@@ -167,13 +167,19 @@ class CredentialChain {
 /// checks each attempt's response. The `httpClient` it is created with sends
 /// each attempt and must not retry itself.
 class AuthenticatedClient extends http.BaseClient {
-  /// Creates an [AuthenticatedClient] that authenticates requests with
-  /// [credentials] and sends each attempt through [httpClient].
+  /// Creates an [AuthenticatedClient] that authenticates requests to the
+  /// origins of [trustedUris] with [credentials] and sends each attempt
+  /// through [httpClient].
   AuthenticatedClient({
     required CredentialChain credentials,
     required http.Client httpClient,
+    required Iterable<Uri> trustedUris,
   }) : _retrying = retryingHttpClient(
-         _AuthorizingClient(credentials: credentials, httpClient: httpClient),
+         _AuthorizingClient(
+           credentials: credentials,
+           httpClient: httpClient,
+           trustedUris: trustedUris,
+         ),
        );
 
   final http.Client _retrying;
@@ -183,20 +189,37 @@ class AuthenticatedClient extends http.BaseClient {
       _retrying.send(request);
 }
 
-/// Sends one attempt of a request with the `Authorization` header its
-/// [CredentialChain] resolves now.
+/// Sends one attempt of a request, with the `Authorization` header its
+/// [CredentialChain] resolves now when the request is for a trusted origin.
 class _AuthorizingClient extends http.BaseClient {
   _AuthorizingClient({
     required CredentialChain credentials,
     required http.Client httpClient,
+    required Iterable<Uri> trustedUris,
   }) : _credentials = credentials,
-       _httpClient = httpClient;
+       _httpClient = httpClient,
+       _trustedUris = trustedUris.toList();
 
   final CredentialChain _credentials;
   final http.Client _httpClient;
+  final List<Uri> _trustedUris;
+
+  /// Whether [url] is on the origin (scheme, host and port) of one of
+  /// [_trustedUris], the only places the user's credentials may go.
+  /// `Uri.parse` lowercases the scheme and host and fills in default ports,
+  /// so differently spelled URLs for one origin compare equal.
+  bool _isTrusted(Uri url) => _trustedUris.any(
+    (trusted) =>
+        url.scheme == trusted.scheme &&
+        url.host == trusted.host &&
+        url.port == trusted.port,
+  );
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    // Credentials go only to Shorebird's own services. Anything else, such
+    // as the signed storage URLs artifacts upload to, is sent without them.
+    if (!_isTrusted(request.url)) return _httpClient.send(request);
     final (:source, :authorization) = await _credentials.resolve();
     request.headers['Authorization'] = authorization;
     final response = await _httpClient.send(request);
