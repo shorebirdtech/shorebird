@@ -38,6 +38,7 @@ void main() {
       command = runWithOverrides(FlutterVersionsListCommand.new);
 
       when(() => logger.progress(any())).thenReturn(progress);
+      when(() => shorebirdFlutter.fetchRemoteRefs()).thenAnswer((_) async {});
     });
 
     test('has correct name and description', () {
@@ -61,6 +62,7 @@ void main() {
         verifyInOrder([
           () => logger.progress('Fetching Flutter versions'),
           () => shorebirdFlutter.getVersionString(),
+          () => shorebirdFlutter.fetchRemoteRefs(),
           () => shorebirdFlutter.getVersions(),
           () => progress.fail('Failed to fetch Flutter versions.'),
           () => logger.err('Exception: error'),
@@ -85,6 +87,7 @@ void main() {
         verifyInOrder([
           () => logger.progress('Fetching Flutter versions'),
           () => shorebirdFlutter.getVersionString(),
+          () => shorebirdFlutter.fetchRemoteRefs(),
           () => shorebirdFlutter.getVersions(),
           () => progress.complete(),
           () => logger.info('📦 Flutter Versions'),
@@ -111,6 +114,7 @@ void main() {
       verifyInOrder([
         () => logger.progress('Fetching Flutter versions'),
         () => shorebirdFlutter.getVersionString(),
+        () => shorebirdFlutter.fetchRemoteRefs(),
         () => shorebirdFlutter.getVersions(),
         () => progress.complete(),
         () => logger.info('📦 Flutter Versions'),
@@ -154,6 +158,10 @@ void main() {
         expect(data['current_version'], equals('1.0.0'));
         expect(data['versions'], equals(['1.0.1', '1.0.0']));
         verifyNever(() => logger.info(any()));
+        verifyInOrder([
+          () => shorebirdFlutter.fetchRemoteRefs(),
+          () => shorebirdFlutter.getVersions(),
+        ]);
       });
 
       test('emits null current_version when getVersionString throws', () async {
