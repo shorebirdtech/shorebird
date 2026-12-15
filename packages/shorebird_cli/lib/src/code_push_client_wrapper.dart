@@ -1949,16 +1949,16 @@ $name artifact already exists, continuing...''');
       );
       progress.complete();
     } on CodePushException catch (error) {
-      if (error.statusCode == HttpStatus.requestEntityTooLarge ||
-          error.code == patchAssetLimitExceededCode) {
+      if (error.code == patchAssetLimitExceededCode) {
         progress.fail(
           formatAssetLimitExceededMessage(
             totalBytes: assetPlan.totalBytes,
             maxBytes: assetPlan.maxBytes,
           ),
         );
-        logger.info(assetLimitExceededHint);
-        if (error.code case final apiCode?) logger.info('Error code: $apiCode');
+        logger
+          ..info(assetLimitExceededHint)
+          ..info('Error code: ${error.code}');
         throw ApiErrorExit(error, ExitCode.software.code);
       }
       _handleErrorAndExit(error, progress: progress);
