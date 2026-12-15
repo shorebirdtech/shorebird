@@ -258,11 +258,39 @@ void main() {
       });
 
       final exits = <String, (Exception, BuildRunFailureReason)>{
-        'an API 413 asset limit error': (
+        'an API 413 without patch_asset_limit_exceeded code': (
           ApiErrorExit(
             const CodePushException(
               message: 'too large',
               statusCode: HttpStatus.requestEntityTooLarge,
+            ),
+            ExitCode.software.code,
+          ),
+          BuildRunFailureReason.serverRejected,
+        ),
+        'an API 413 with a different error code': (
+          ApiErrorExit(
+            const CodePushException(
+              message: 'too large',
+              statusCode: HttpStatus.requestEntityTooLarge,
+              response: ErrorResponse(
+                code: 'payload_too_large',
+                message: 'too large',
+              ),
+            ),
+            ExitCode.software.code,
+          ),
+          BuildRunFailureReason.serverRejected,
+        ),
+        'an API 413 with patch_asset_limit_exceeded error code': (
+          ApiErrorExit(
+            const CodePushException(
+              message: 'too large',
+              statusCode: HttpStatus.requestEntityTooLarge,
+              response: ErrorResponse(
+                code: patchAssetLimitExceededCode,
+                message: 'too large',
+              ),
             ),
             ExitCode.software.code,
           ),

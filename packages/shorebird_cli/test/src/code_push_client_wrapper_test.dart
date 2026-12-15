@@ -5398,6 +5398,49 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
         );
 
         test(
+          'does not treat bare HTTP 413 without patch_asset_limit_exceeded '
+          'as an asset limit error',
+          () async {
+            final assetPlan = const AssetPatchPlanner().plan(
+              releaseAssets: const {},
+              patchAssets: {'assets/a.bin': Uint8List(4)},
+            );
+            when(
+              () => codePushClient.createPatchAssetUploads(
+                appId: any(named: 'appId'),
+                patchId: any(named: 'patchId'),
+                blobs: any(named: 'blobs'),
+              ),
+            ).thenThrow(
+              const CodePushException(
+                message: '413 Request Entity Too Large',
+                statusCode: HttpStatus.requestEntityTooLarge,
+              ),
+            );
+
+            await expectLater(
+              () => runWithOverrides(
+                () => codePushClientWrapper.publishPatch(
+                  appId: appId,
+                  releaseId: releaseId,
+                  platform: releasePlatform,
+                  track: track,
+                  patchArtifactBundles: patchArtifactBundles,
+                  metadata: {'foo': 'bar'},
+                  assetPlan: assetPlan,
+                ),
+              ),
+              exitsWithCode(ExitCode.software),
+            );
+
+            verify(
+              () => progress.fail('413 Request Entity Too Large'),
+            ).called(1);
+            verifyNever(() => logger.info(assetLimitExceededHint));
+          },
+        );
+
+        test(
           'handles non-413 CodePushException and generic errors during asset '
           'upload',
           () async {
