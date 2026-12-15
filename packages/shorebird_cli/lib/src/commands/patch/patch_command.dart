@@ -1008,7 +1008,10 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
     }
 
     try {
-      await shorebirdFlutter.installRevision(revision: release.flutterRevision);
+      await shorebirdFlutter.installRevisionForBuild(
+        revision: release.flutterRevision,
+        releaseType: patcher.releaseType,
+      );
     } on Exception {
       throw ProcessExit(ExitCode.software.code);
     }
@@ -1301,15 +1304,16 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
           'when running non-interactively.',
         );
       }
-      // The guessing build uses the pinned Flutter, which nothing has
-      // installed yet (see ShorebirdCommand.usesPinnedFlutter).
-      final pinnedRevision = shorebirdEnv.flutterRevision;
-      if (!shorebirdFlutter.isInstalled(revision: pinnedRevision)) {
-        try {
-          await shorebirdFlutter.installRevision(revision: pinnedRevision);
-        } on Exception {
-          throw ProcessExit(ExitCode.software.code);
-        }
+      // The guessing build uses the pinned Flutter, which nothing may have
+      // installed yet (see ShorebirdCommand.usesPinnedFlutter), or installed
+      // without this platform's artifacts.
+      try {
+        await shorebirdFlutter.installRevisionForBuild(
+          revision: shorebirdEnv.flutterRevision,
+          releaseType: patcher.releaseType,
+        );
+      } on Exception {
+        throw ProcessExit(ExitCode.software.code);
       }
       final flutterVersionString = await shorebirdFlutter
           .getVersionAndRevision();

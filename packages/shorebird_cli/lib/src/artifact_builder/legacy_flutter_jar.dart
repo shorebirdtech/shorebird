@@ -7,12 +7,15 @@ import 'package:path/path.dart' as p;
 /// Flutter engine artifact.
 ///
 /// `flutter.jar` lived at `bin/cache/artifacts/engine/android-arm/flutter.jar`
-/// in the Flutter v1 Android embedding and was removed in Flutter 1.12. Modern
-/// Flutter ships the Android engine as Maven artifacts, so the file never
-/// exists in a current cache. A plugin whose `android/build.gradle` still
-/// declares a file dependency on it (an outdated `huawei_location`, for
-/// example) fails with an opaque Gradle error like
-/// "File/directory does not exist ... /android-arm/flutter.jar".
+/// in the Flutter v1 Android embedding. Modern Flutter ships the Android
+/// engine as Maven artifacts, and the file exists in a current cache only
+/// once `flutter precache --android` has fetched Flutter's internal-build
+/// artifacts, which a normal build never does. A plugin whose
+/// `android/build.gradle` still declares a file dependency on it (an outdated
+/// `huawei_location`, for example) fails without them with an opaque Gradle
+/// error like "File/directory does not exist ... /android-arm/flutter.jar",
+/// so Shorebird fetches them for such an app
+/// (`ShorebirdFlutter.installRevisionForBuild`).
 ///
 /// Shorebird builds every ABI (including 32-bit `android-arm`) by default, so
 /// this can surface under `shorebird release` even when a developer's own
