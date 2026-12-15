@@ -1,4 +1,4 @@
-// cspell:words precaching refspec
+// cspell:words precached precaching refspec
 import 'dart:convert';
 import 'dart:io';
 
