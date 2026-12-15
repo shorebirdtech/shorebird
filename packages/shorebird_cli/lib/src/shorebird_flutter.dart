@@ -690,8 +690,8 @@ class ShorebirdFlutter {
   /// [FlutterArtifacts.androidLegacyFlutterJar], without which its Gradle
   /// build fails. That is decided before the build: the plugin list comes
   /// from `.flutter-plugins-dependencies`, which `flutter pub get` writes,
-  /// so a checkout without one (a fresh CI clone) runs `flutter pub get`
-  /// first, as the build would.
+  /// so a project pub get never ran in (a fresh CI clone) runs
+  /// `flutter pub get` first, as the build would.
   Future<void> installRevisionForBuild({
     required String revision,
     required ReleaseType releaseType,
@@ -721,8 +721,8 @@ class ShorebirdFlutter {
   }
 
   /// The current project's Android plugins that reference `flutter.jar`,
-  /// running `flutter pub get` with [revision] first if the project has no
-  /// plugin list yet. Never throws: a failed `pub get` is the build's to
+  /// running `flutter pub get` with [revision] first if pub get never ran in
+  /// the project. Never throws: a failed `pub get` is the build's to
   /// report.
   Future<List<String>> _pluginsReferencingFlutterJar({
     required String revision,
@@ -732,18 +732,23 @@ class ShorebirdFlutter {
     final pluginList = File(
       p.join(projectRoot.path, '.flutter-plugins-dependencies'),
     );
-    if (!pluginList.existsSync()) {
+    // Flutter deletes the plugin list of an app with no plugins, so only a
+    // project pub get never ran in (no package config) needs one first.
+    final packageConfig = File(
+      p.join(projectRoot.path, '.dart_tool', 'package_config.json'),
+    );
+    if (!pluginList.existsSync() && !packageConfig.existsSync()) {
+      // Read outside the override: inside it, shorebirdEnv is the override.
+      final targetEnv = shorebirdEnv.copyWith(
+        flutterRevisionOverride: revision,
+      );
       try {
         final result = await runScoped(
           () => process.run(executable, [
             'pub',
             'get',
           ], workingDirectory: projectRoot.path),
-          values: {
-            shorebirdEnvRef.overrideWith(
-              () => shorebirdEnv.copyWith(flutterRevisionOverride: revision),
-            ),
-          },
+          values: {shorebirdEnvRef.overrideWith(() => targetEnv)},
         );
         if (result.exitCode != ExitCode.success.code) {
           logger.detail('flutter pub get failed: ${result.stderr}');

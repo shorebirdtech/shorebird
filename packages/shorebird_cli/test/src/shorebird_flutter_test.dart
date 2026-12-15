@@ -2737,6 +2737,7 @@ origin/flutter_release/3.47.9''';
 
       group('with per-platform artifacts', () {
         late Directory projectRoot;
+        ShorebirdEnv? envDuringPubGet;
 
         /// The `flutter precache` arguments of every precache run.
         List<List<String>> precacheRuns() => verify(
@@ -2765,6 +2766,7 @@ origin/flutter_release/3.47.9''';
               workingDirectory: any(named: 'workingDirectory'),
             ),
           ).thenAnswer((_) async {
+            envDuringPubGet = read(shorebirdEnvRef);
             File(
               p.join(projectRoot.path, '.flutter-plugins-dependencies'),
             ).writeAsStringSync('{"plugins": {"android": []}}');
@@ -2913,6 +2915,33 @@ origin/flutter_release/3.47.9''';
                 'get',
               ], workingDirectory: projectRoot.path),
             ).called(1);
+            // pub get runs with the Flutter being installed.
+            expect(envDuringPubGet, same(targetShorebirdEnv));
+            expect(envDuringPubGet!.flutterRevision, revision);
+          });
+
+          test('skips pub get for an app with no plugins', () async {
+            // Flutter deletes the plugin list when there are no plugins.
+            File(
+              p.join(projectRoot.path, '.dart_tool', 'package_config.json'),
+            ).createSync(recursive: true);
+
+            await runWithOverrides(
+              () => shorebirdFlutter.installRevisionForBuild(
+                revision: revision,
+                releaseType: ReleaseType.android,
+              ),
+            );
+
+            verifyNever(
+              () => process.run('flutter', [
+                'pub',
+                'get',
+              ], workingDirectory: any(named: 'workingDirectory')),
+            );
+            expect(precacheRuns(), [
+              ['precache', '--universal'],
+            ]);
           });
 
           test('fetches them for an app with a plugin that references '
