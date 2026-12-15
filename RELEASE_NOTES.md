@@ -17,8 +17,6 @@ cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkisha
   longer reuses build state between them
 - 🐛 Long builds and retried requests no longer fail on an access token that
   expired mid-command
-- 🐛 Artifact uploads no longer send your Shorebird credentials to the storage
-  host
 - 🐛 `shorebird flutter versions list` shows Flutter versions published since
   your last fetch
 - 🐛 Devices re-download a cached patch whose file was cut short instead of
