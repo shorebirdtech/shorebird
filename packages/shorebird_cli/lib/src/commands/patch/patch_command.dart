@@ -1636,9 +1636,9 @@ A patch must be built with the --dart-define values and --target of its release,
     await cache.updateAll();
 
     // Set up build tracing before any flutter build / aot_tools /
-    // gen_snapshot call runs. Version-gated inside prepareBuildTrace —
-    // a no-op on older Flutter pins. Summary is written before the upload
-    // for the patch's metadata, and again after it for build history.
+    // gen_snapshot call runs. On older Flutter pins only shorebird_cli's
+    // own spans are traced. Summary is written before the upload for the
+    // patch's metadata, and again after it for build history.
     await artifactBuilder.prepareBuildTrace(
       platform: patcher.releaseType.releasePlatform.name,
     );

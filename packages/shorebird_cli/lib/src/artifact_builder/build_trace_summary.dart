@@ -34,6 +34,7 @@ class BuildTraceSummary {
     this.android,
     this.ios,
     this.environment,
+    this.flutterTraced = true,
   });
 
   /// Build a summary from the raw list of trace events written by Flutter
@@ -50,6 +51,7 @@ class BuildTraceSummary {
     required String platform,
     Duration? shorebirdOverhead,
     BuildEnvironment? environment,
+    bool flutterTraced = true,
   }) {
     final acc = _Accumulator();
     for (final e in events) {
@@ -64,6 +66,7 @@ class BuildTraceSummary {
       platform: platform,
       shorebirdOverhead: shorebirdOverhead,
       environment: environment,
+      flutterTraced: flutterTraced,
     );
   }
 
@@ -72,6 +75,7 @@ class BuildTraceSummary {
   factory BuildTraceSummary._fromAccumulator(
     _Accumulator acc, {
     required String platform,
+    required bool flutterTraced,
     Duration? shorebirdOverhead,
     BuildEnvironment? environment,
   }) {
@@ -105,6 +109,7 @@ class BuildTraceSummary {
       android: platform == 'android' ? _androidStats(acc) : null,
       ios: xcodePlatforms.contains(platform) ? _iosStats(acc) : null,
       environment: environment,
+      flutterTraced: flutterTraced,
     );
   }
 
@@ -454,6 +459,12 @@ class BuildTraceSummary {
   /// "slow despite caching being on" in field data.
   final BuildEnvironment? environment;
 
+  /// Whether Flutter and aot_tools wrote their own spans into the trace.
+  /// False on a Flutter too old to trace: the summary then holds only
+  /// shorebird_cli's side, and the buckets from inside Flutter are zeros
+  /// that mean "not traced".
+  final bool flutterTraced;
+
   /// Shorebird CLI's wall-clock time around Flutter less its own network
   /// time ([NetworkStats.shorebird]). Null when [shorebirdOverhead] is
   /// null.
@@ -510,8 +521,15 @@ class BuildTraceSummary {
       // shorebirdOverheadMs into it; macOS's compile_macos_framework counts
       // as dart.genSnapshotMs (it was assemble "other"); totalMs and
       // shorebirdLocalMs are computed from the rounded milliseconds.
-      'version': 12,
+      // 13: written on every Flutter; flutterTraced says whether Flutter
+      // and aot_tools traced. When false, only shorebird_cli's spans are in
+      // it: totalMs, flutterBuildMs, shorebirdOverheadMs, network and
+      // environment are real, and the buckets from inside Flutter (dart,
+      // flutterAssemble, native, setup downloads, android, ios) are zeros
+      // that mean "not traced", not "took no time".
+      'version': 13,
       'platform': platform,
+      'flutterTraced': flutterTraced,
       'totalMs': flutterBuildMs + (overheadMs ?? 0),
       'flutterBuildMs': flutterBuildMs,
       'shorebirdOverheadMs': overheadMs,

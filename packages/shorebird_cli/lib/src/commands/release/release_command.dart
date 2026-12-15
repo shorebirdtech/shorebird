@@ -1004,8 +1004,8 @@ Flutter, it must equal the version of the app that embeds the module.''',
     await _assertPatchVerificationChecksSignatures();
 
     // Set up build tracing for this platform before any flutter build /
-    // aot_tools / gen_snapshot call runs. Version-gated inside
-    // prepareBuildTrace — a no-op on older Flutter pins. Finalized when the
+    // aot_tools / gen_snapshot call runs. On older Flutter pins only
+    // shorebird_cli's own spans are traced. Finalized when the
     // release is activated, so it covers the upload, or, with --no-upload,
     // when the manifest's metadata is written, so it covers the build.
     await artifactBuilder.prepareBuildTrace(

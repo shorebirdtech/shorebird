@@ -206,6 +206,7 @@ class BuildHistory {
     _startedPlatform = true;
     buildTraceSession
       ..traceFile = null
+      ..flutterTraces = false
       ..platform = null
       ..summary = null;
     return BuildRun(
