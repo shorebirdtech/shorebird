@@ -2800,7 +2800,7 @@ origin/flutter_release/3.47.9''';
         /// A package directory, with an Android Gradle file that references
         /// `flutter.jar` if [legacy].
         Directory createPackage(String name, {bool legacy = false}) {
-          final package = Directory(p.join(projectRoot.path, 'pkgs', name))
+          final package = Directory(p.join(projectRoot.path, 'packages', name))
             ..createSync(recursive: true);
           File(p.join(package.path, 'android', 'build.gradle'))
             ..createSync(recursive: true)
