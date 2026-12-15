@@ -8,6 +8,7 @@ export 'cache/cache.dart';
 export 'channels/channels.dart';
 export 'confirm_delete.dart';
 export 'console_page_command.dart';
+export 'crashes/crashes.dart';
 export 'create_command.dart';
 export 'doctor_command.dart';
 export 'enterprises/enterprises.dart';

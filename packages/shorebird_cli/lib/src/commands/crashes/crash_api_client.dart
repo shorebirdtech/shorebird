@@ -2,9 +2,16 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
+import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/commands/crashes/crash_models.dart';
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
+
+/// A reference to a [CrashApiClient] instance.
+final crashApiClientRef = create(CrashApiClient.new);
+
+/// The [CrashApiClient] instance available in the current zone.
+CrashApiClient get crashApiClient => read(crashApiClientRef);
 
 /// Client for Shorebird's crash reporting API endpoints.
 class CrashApiClient {
