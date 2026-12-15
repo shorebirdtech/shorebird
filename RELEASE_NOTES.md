@@ -4,6 +4,26 @@
 cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkishan appbundle proto tlsv kingdomseed Peetee Aditya serde bipatch GLES lipo impellerc cmdline symbolicate VoiceOver OverlayPortal Reorderable XCUITest rustls webpki xcconfig boringssl NSURLSession HttpURLConnection DWARF dSYM notarization ContextMenuButtonKind monorepos symlinked GHSA
  -->
 
+## 1.6.157 (December 15, 2026)
+
+- ✨ Crash reports show source file and line for Dart frames, and name more
+  frames from iOS and macOS dSYMs, including Dart stubs and host app code
+- ✨ Native crashes are reported with the crashed thread's stack instead of being
+  dropped
+- 🐛 Android release builds on Flutter 3.50.x no longer turn on HCPP by default,
+  matching stock Flutter stable
+- 🐛 `shorebird patch --dry-run` checks every target instead of stopping after
+  the first, and patching releases on different Flutter versions in one run no
+  longer reuses build state between them
+- 🐛 Long builds and retried requests no longer fail on an access token that
+  expired mid-command
+- 🐛 `shorebird flutter versions list` shows Flutter versions published since
+  your last fetch
+- 🐛 Devices re-download a cached patch whose file was cut short instead of
+  marking the patch bad
+
+Flutter 3.50.3 and Dart 3.14.3.
+
 ## 1.6.156 (December 8, 2026)
 
 - ✨ When asset patching is enabled, asset patches can carry up to 100 MiB of
