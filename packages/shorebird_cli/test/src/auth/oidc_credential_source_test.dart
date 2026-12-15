@@ -253,22 +253,58 @@ void main() {
 
   test('reuses the access token until shortly before it expires', () async {
     await authorization();
-    // 900s token: still more than 60s left at 839s.
-    now = now.add(const Duration(seconds: 839));
+    // 900s token: still more than 5 minutes left at 599s.
+    now = now.add(const Duration(seconds: 599));
     await authorization();
 
     expect(supplier.calls, equals(1));
     expect(subjectTokens(), ['id.token1']);
   });
 
-  test('exchanges a new ID token within 60 seconds of expiry', () async {
+  test('exchanges a new ID token within 5 minutes of expiry', () async {
     expect(await authorization(), 'Bearer $accessToken');
 
     answerExchangesWith([tokenResponse(token: 'sb_access_token2')]);
-    now = now.add(const Duration(seconds: 840));
+    now = now.add(const Duration(seconds: 600));
     expect(await authorization(), 'Bearer sb_access_token2');
 
     expect(supplier.calls, equals(2));
+  });
+
+  group('when an early exchange cannot reach the auth service', () {
+    setUp(() async {
+      await authorization();
+      answerExchangesWith([
+        for (var i = 0; i <= exchangeRetryDelays.length; i++)
+          http.Response('Unavailable', HttpStatus.serviceUnavailable),
+      ]);
+    });
+
+    test('sends the current token until it expires', () async {
+      now = now.add(const Duration(seconds: 600));
+      expect(await authorization(), 'Bearer $accessToken');
+
+      // It does not exchange again for the same token.
+      expect(await authorization(), 'Bearer $accessToken');
+      expect(subjectTokens(), hasLength(exchangeRetryDelays.length + 2));
+    });
+
+    test('sends the current token when the provider issues none', () async {
+      supplier.failure = const CredentialSourceException('no ID token');
+      now = now.add(const Duration(seconds: 600));
+      expect(await authorization(), 'Bearer $accessToken');
+    });
+
+    test('fails once the current token has expired', () async {
+      now = now.add(const Duration(seconds: 900));
+      await expectLater(
+        authorization(),
+        throwsCredentialSourceException(
+          'The Shorebird auth service could not sign in with Test CI OIDC '
+          '(503).',
+        ),
+      );
+    });
   });
 
   test('shares one exchange between concurrent requests', () async {

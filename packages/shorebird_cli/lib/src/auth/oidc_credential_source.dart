@@ -26,10 +26,6 @@ const shorebirdProjectIdEnvVar = 'SHOREBIRD_PROJECT_ID';
 /// The RFC 8693 `audience` naming the Shorebird project with [projectId].
 String projectAudience(String projectId) => 'urn:shorebird:project:$projectId';
 
-/// How long before its expiry an access token is exchanged for a new one,
-/// so that a request is never sent with a token about to expire.
-const accessTokenRefreshMargin = Duration(seconds: 60);
-
 /// How long to wait before each retry of an exchange that failed for a
 /// reason that may not recur, as `package:http`'s `RetryClient` waits.
 const exchangeRetryDelays = [
@@ -148,6 +144,10 @@ class OidcCredentialSource extends CredentialSource {
   _AccessToken? _accessToken;
   Future<_AccessToken>? _pendingExchange;
 
+  /// The access token an early exchange failed to replace, which is used
+  /// until it expires without exchanging again.
+  _AccessToken? _earlyExchangeFailedFor;
+
   /// The CI provider this source signs in with, as messages name it.
   String get providerName => _supplier.name;
 
@@ -168,9 +168,11 @@ class OidcCredentialSource extends CredentialSource {
   Future<String> authorization() async {
     final current = _accessToken;
     if (current != null &&
-        clock.now().isBefore(
-          current.expiresAt.subtract(accessTokenRefreshMargin),
-        )) {
+        (clock.now().isBefore(
+              current.expiresAt.subtract(accessTokenRefreshMargin),
+            ) ||
+            (identical(current, _earlyExchangeFailedFor) &&
+                clock.now().isBefore(current.expiresAt)))) {
       return 'Bearer ${current.value}';
     }
 
@@ -179,6 +181,20 @@ class OidcCredentialSource extends CredentialSource {
       final token = await pending;
       _accessToken = token;
       return 'Bearer ${token.value}';
+    } on _TransientExchangeFailure catch (failure) {
+      // An early exchange that could not get an ID token, or reach the auth
+      // service, leaves the current token in use until it expires, without
+      // trying again for it. An auth service refusal is not caught here, and
+      // fails.
+      if (current != null && clock.now().isBefore(current.expiresAt)) {
+        _earlyExchangeFailedFor = current;
+        logger.detail(
+          '[oidc] ${failure.exception.message} Using the current access token '
+          'until it expires.',
+        );
+        return 'Bearer ${current.value}';
+      }
+      throw failure.exception;
     } finally {
       if (identical(_pendingExchange, pending)) _pendingExchange = null;
     }
@@ -187,17 +203,27 @@ class OidcCredentialSource extends CredentialSource {
   /// Gets an ID token and exchanges it, starting over with a new ID token
   /// after a network failure or a 5xx from the auth service, up to
   /// [exchangeRetryDelays] times.
+  ///
+  /// Throws [_TransientExchangeFailure] when the provider issues no ID token
+  /// or the auth service could not be reached, and a
+  /// [CredentialSourceException] when the auth service refused the exchange.
   Future<_AccessToken> _exchange() async {
     for (var attempt = 0; ; attempt++) {
       logger.detail('[oidc] Requesting a ${_supplier.name} OIDC token');
-      final idToken = await _supplier.subjectToken();
+      final String idToken;
+      try {
+        idToken = await _supplier.subjectToken();
+      } on CredentialSourceException catch (e) {
+        // Not retried: the provider was asked once and said why it failed.
+        throw _TransientExchangeFailure(e);
+      }
       logger.detail('[oidc] Exchanging it for a Shorebird access token');
       try {
         final token = await _exchangeIdToken(idToken);
         logger.detail('[oidc] Access token expires at ${token.expiresAt}');
         return token;
       } on _TransientExchangeFailure catch (failure) {
-        if (attempt >= exchangeRetryDelays.length) throw failure.exception;
+        if (attempt >= exchangeRetryDelays.length) rethrow;
         logger.detail(
           '[oidc] ${failure.exception.message} Retrying with a new '
           '${_supplier.name} OIDC token.',
