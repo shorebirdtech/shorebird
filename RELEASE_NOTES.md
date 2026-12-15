@@ -6,63 +6,23 @@ cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkisha
 
 ## 1.6.157 (December 15, 2026)
 
-- ❓ Chore: prepare for release 1.6.156
-- ❓ Ci: drop an internal doc link from publish_cli.yaml's header comment
-- ❓ Feat(shorebird_cli): refuse asset patches that carry executable code
-- ❓ Fix(deps): bump the dart-deps group with 2 updates
-- ❓ Fix(shorebird_cli): check out cached Flutter on local stable branch
-- ❓ Fix(shorebird_cli): isolate multi-Flutter patch builds and dry-run
-- ❓ Fix(shorebird_cli): name Mach-O dSYM subprograms through
-  DW_AT_abstract_origin and DW_AT_specification
-- ❓ Fix(shorebird_ci): test what a push to main changed, and diff merge-queue
-  runs against their base
-- ❓ Docs(releasing): a Flutter release ships no CLI; a pin PR moves the default
-- ❓ Fix(shorebird_cli): remove the asset-type refusal added in #4639
-- ❓ Feat(shorebird_cli): append sanitized DWARF file:line to subprograms
-- ❓ Feat(shorebird_cli): add LC_SYMTAB fallback and SymbolImage.host
-- ❓ Feat(shorebird_cli): add CrashApiClient and crash report models
-- ❓ Chore: commit the resolved root pubspec.lock and check it in CI
-- ❓ Fix(shorebird_cli): refresh access tokens 5 minutes before expiry, and on
-  each retry
-- ❓ Fix(shorebird_cli): send credentials only to the Shorebird API origin
-- ❓ Feat(cli): always send the CLI's build trace and metadata; Flutter's spans
-  are the optional layer
-- ❓ Chore: make Flutter 3.50.3 the CLI's default Flutter
-- ❓ Fix(shorebird_cli): flutter versions list fetches before listing
-- ❓ Feat(shorebird_cli): add shorebird crashes list and view commands
-- ❓ Ci: run Mac jobs only where a Mac is what's tested
-- ❓ Chore: bump Dart to 98f81e0
-- ❓ Chore: bump Dart to c1d0b5a
-- ❓ Ci(shorebird): scan the repo's lockfiles, excluding upstream's demo apps
-- ❓ Shorebird/ci: publish FlutterMacOS.framework.zip and each arch's release
-  artifacts.zip
-- ❓ Chore: bump Dart to cf1c191
-- ❓ Chore: pin engine c18c60e (3.50.2's) until the 3.50.3 release builds its own
-- ❓ Chore: bump Dart SDK to 880888a (carries dart-sdk#1034)
-- ❓ Chore: roll updater to 0a70954
-- ❓ Chore: roll updater to 182f234 (native crash stack capture)
-- ❓ Ci(shorebird): scan the shipped DEPS entries scan_deps.py skipped
-- ❓ Chore: DEPS pins Dart cae5f44's published prebuilts
-- ❓ Docs: how the engine builds the updater, and how patch downloads behave
-- ❓ Docs: no Shorebird-owned HTTP parser; README builds the updater through GN
-- ❓ Chore(deps): bump serde_json 1.0.149 -> 1.0.157
-- ❓ Fix(updater): re-download a cached patch whose file is short
-- ❓ Chore(deps): bump block-buffer, tokio and rustix past OSV advisories
-- ❓ Chore(deps): bump EmbarkStudios/cargo-deny-action from 2.1.4 to 2.1.5 in the
-  gh-deps group across 1 directory
-- ❓ Feat(updater): walk the crashed thread's stack in the signal handler
-- ❓ Fix(updater): keep an arm64 return address only after a call
-- ❓ Ci(baseline): mark web_socket_compression_test and
-  many_pending_secure_sockets_test flaky
-- ❓ Ci: build the Linux x64 cells with --rbe against rbe.shorebird.work
-- ❓ Docs: run_vm_tests name filters; concurrent test.py runs
-- ❓ Docs: fold agent notes on landing, testing, RBE and linking into the docs
-- ❓ Ci: Mac jobs off day-to-day (release only)
-- ❓ Ci: product ffi and DD-table shorebird on Linux arm64 every PR
-- ❓ Ci: roll branches stage in their own bucket and commit no caches
-- ❓ Test(io): bring in upstream's loopback fix for web_socket_compression_test;
-  drop its flaky.json entries
-- ❓ Ci: a roll's release runs stay in the roll lane
+- ✨ Crash reports show source file and line for Dart frames, and name more
+  frames from iOS and macOS dSYMs, including Dart stubs and host app code
+- ✨ Native crashes are reported with the crashed thread's stack instead of being
+  dropped
+- 🐛 Android release builds on Flutter 3.50.x no longer turn on HCPP by default,
+  matching stock Flutter stable
+- 🐛 `shorebird patch --dry-run` checks every target instead of stopping after
+  the first, and patching releases on different Flutter versions in one run no
+  longer reuses build state between them
+- 🐛 Long builds and retried requests no longer fail on an access token that
+  expired mid-command
+- 🐛 Artifact uploads no longer send your Shorebird credentials to the storage
+  host
+- 🐛 `shorebird flutter versions list` shows Flutter versions published since
+  your last fetch
+- 🐛 Devices re-download a cached patch whose file was cut short instead of
+  marking the patch bad
 
 Flutter 3.50.3 and Dart 3.14.3.
 
