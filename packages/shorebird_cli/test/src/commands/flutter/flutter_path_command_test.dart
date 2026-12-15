@@ -370,6 +370,12 @@ flutter_version: $value
             revision: any(named: 'revision'),
           ),
         ).thenAnswer((_) async {});
+        when(
+          () => shorebirdFlutter.ensureLegacyFlutterJarArtifacts(
+            revision: any(named: 'revision'),
+            runPubGet: any(named: 'runPubGet'),
+          ),
+        ).thenAnswer((_) async {});
         when(() => shorebirdFlutter.fetchRemoteRefs()).thenAnswer((_) async {});
         when(
           () => shorebirdFlutter.resolveFlutterRevision(any()),
@@ -380,9 +386,15 @@ flutter_version: $value
         final result = await runCommand();
         expect(result.exitCode, equals(ExitCode.success.code));
         expect(result.stdout, equals([pinnedPath]));
-        verify(
+        verifyInOrder([
           () => shorebirdFlutter.installRevision(revision: pinnedRevision),
-        ).called(1);
+          // What the shim's own build of an app with a legacy plugin needs,
+          // without a pub get ahead of the user's command.
+          () => shorebirdFlutter.ensureLegacyFlutterJarArtifacts(
+            revision: pinnedRevision,
+            runPubGet: false,
+          ),
+        ]);
         verifyNever(() => shorebirdFlutter.fetchRemoteRefs());
       });
 

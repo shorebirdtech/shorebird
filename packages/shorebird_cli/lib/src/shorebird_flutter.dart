@@ -668,7 +668,12 @@ class ShorebirdFlutter {
         ...?_readPrecacheStamp(precacheStamp),
         ...wantedEntries,
       }.toList()..sort();
-      precacheStamp.writeAsStringSync('${entries.join('\n')}\n');
+      // Published by rename: an empty stamp reads as an older CLI's, which
+      // fetched everything, so a reader must never see this one half
+      // written.
+      File('${precacheStamp.path}.$pid.tmp')
+        ..writeAsStringSync('${entries.join('\n')}\n')
+        ..renameSync(precacheStamp.path);
     } on FileSystemException catch (error) {
       precacheProgress.fail('Failed to precache Flutter $version');
       final exception = CacheCorruptedException(
@@ -683,23 +688,34 @@ class ShorebirdFlutter {
   }
 
   /// Installs Flutter [revision] with what a [releaseType] build of the
-  /// current project needs up front (see [FlutterArtifacts.forReleaseType]).
-  ///
-  /// An Android build of an app with a plugin that references `flutter.jar`
-  /// (see [LegacyFlutterJarReference]) also gets
-  /// [FlutterArtifacts.androidLegacyFlutterJar], without which its Gradle
-  /// build fails. That is decided before the build: the plugin list comes
-  /// from `.flutter-plugins-dependencies`, which `flutter pub get` writes,
-  /// so a project pub get never ran in (a fresh CI clone) runs
-  /// `flutter pub get` first, as the build would.
+  /// current project needs up front (see [FlutterArtifacts.forReleaseType]),
+  /// including [ensureLegacyFlutterJarArtifacts] for an Android build.
   Future<void> installRevisionForBuild({
     required String revision,
     required ReleaseType releaseType,
   }) async {
     final artifacts = FlutterArtifacts.forReleaseType(releaseType);
     await installRevision(revision: revision, artifacts: artifacts);
-    if (!artifacts.contains(FlutterArtifacts.android)) return;
+    if (artifacts.contains(FlutterArtifacts.android)) {
+      await ensureLegacyFlutterJarArtifacts(revision: revision);
+    }
+  }
 
+  /// Fetches [FlutterArtifacts.androidLegacyFlutterJar] for installed
+  /// Flutter [revision] if a package of the current project references
+  /// `flutter.jar` (see [LegacyFlutterJarReference]), without which its
+  /// Gradle build fails.
+  ///
+  /// That is decided before the build, from the packages pub get resolved.
+  /// When nothing is resolved yet (a fresh CI clone), [runPubGet] runs
+  /// `flutter pub get` first, as the build would; otherwise the check is
+  /// skipped. A failed pub get is the build's to report.
+  Future<void> ensureLegacyFlutterJarArtifacts({
+    required String revision,
+    bool runPubGet = true,
+  }) async {
+    final projectRoot = shorebirdEnv.getShorebirdProjectRoot();
+    if (projectRoot == null) return;
     final stamp = File(
       p.join(_workingDirectory(revision: revision), precacheStampName),
     );
@@ -707,8 +723,12 @@ class ShorebirdFlutter {
     if (precached.contains(FlutterArtifacts.androidLegacyFlutterJar.name)) {
       return;
     }
-    final plugins = await _pluginsReferencingFlutterJar(revision: revision);
-    if (plugins.isEmpty) return;
+    var plugins = LegacyFlutterJarReference.findInPackageConfig(projectRoot);
+    if (plugins == null && runPubGet) {
+      await _pubGet(revision: revision, projectRoot: projectRoot);
+      plugins = LegacyFlutterJarReference.findInPackageConfig(projectRoot);
+    }
+    if (plugins == null || plugins.isEmpty) return;
     final verb = plugins.length == 1 ? 'references' : 'reference';
     logger.info(
       "${plugins.join(', ')} $verb flutter.jar, so Flutter's internal "
@@ -716,48 +736,42 @@ class ShorebirdFlutter {
     );
     await installRevision(
       revision: revision,
-      artifacts: {...artifacts, FlutterArtifacts.androidLegacyFlutterJar},
+      artifacts: {
+        FlutterArtifacts.android,
+        FlutterArtifacts.androidLegacyFlutterJar,
+      },
     );
   }
 
-  /// The current project's Android plugins that reference `flutter.jar`,
-  /// running `flutter pub get` with [revision] first if pub get never ran in
-  /// the project. Never throws: a failed `pub get` is the build's to
-  /// report.
-  Future<List<String>> _pluginsReferencingFlutterJar({
+  /// Runs `flutter pub get` with Flutter [revision] in [projectRoot]. Never
+  /// throws.
+  Future<void> _pubGet({
     required String revision,
+    required Directory projectRoot,
   }) async {
-    final projectRoot = shorebirdEnv.getShorebirdProjectRoot();
-    if (projectRoot == null) return const [];
-    final pluginList = File(
-      p.join(projectRoot.path, '.flutter-plugins-dependencies'),
+    // Read outside the override: inside it, shorebirdEnv is the override.
+    final targetEnv = shorebirdEnv.copyWith(flutterRevisionOverride: revision);
+    final progress = logger.progress(
+      'Running ${lightCyan.wrap('flutter pub get')}',
     );
-    // Flutter deletes the plugin list of an app with no plugins, so only a
-    // project pub get never ran in (no package config) needs one first.
-    final packageConfig = File(
-      p.join(projectRoot.path, '.dart_tool', 'package_config.json'),
-    );
-    if (!pluginList.existsSync() && !packageConfig.existsSync()) {
-      // Read outside the override: inside it, shorebirdEnv is the override.
-      final targetEnv = shorebirdEnv.copyWith(
-        flutterRevisionOverride: revision,
+    try {
+      final result = await runScoped(
+        () => process.run(executable, [
+          'pub',
+          'get',
+        ], workingDirectory: projectRoot.path),
+        values: {shorebirdEnvRef.overrideWith(() => targetEnv)},
       );
-      try {
-        final result = await runScoped(
-          () => process.run(executable, [
-            'pub',
-            'get',
-          ], workingDirectory: projectRoot.path),
-          values: {shorebirdEnvRef.overrideWith(() => targetEnv)},
-        );
-        if (result.exitCode != ExitCode.success.code) {
-          logger.detail('flutter pub get failed: ${result.stderr}');
-        }
-      } on Exception catch (error) {
-        logger.detail('flutter pub get failed: $error');
+      if (result.exitCode == ExitCode.success.code) {
+        progress.complete();
+      } else {
+        progress.fail('flutter pub get failed');
+        logger.detail('${result.stderr}');
       }
+    } on Exception catch (error) {
+      progress.fail('flutter pub get failed');
+      logger.detail('$error');
     }
-    return LegacyFlutterJarReference.findInProject(projectRoot);
   }
 
   /// A new temp directory named after [prefix], or null if one can't be

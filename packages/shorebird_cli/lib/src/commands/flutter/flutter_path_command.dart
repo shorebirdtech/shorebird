@@ -218,6 +218,13 @@ shorebird.yaml, then the version this Shorebird uses when building with
     if (install) {
       try {
         await shorebirdFlutter.installRevision(revision: revision);
+        // The shim's `flutter build apk` of an app with a plugin that
+        // references flutter.jar needs it. No pub get: the shim runs before
+        // whatever command the user asked for.
+        await shorebirdFlutter.ensureLegacyFlutterJarArtifacts(
+          revision: revision,
+          runPubGet: false,
+        );
       } on Exception {
         // installRevision has already said what failed.
         return ExitCode.software.code;

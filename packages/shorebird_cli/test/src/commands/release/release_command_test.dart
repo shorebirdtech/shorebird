@@ -118,7 +118,6 @@ void main() {
     setUpAll(() {
       registerFallbackValue(FakeCreateBuildRunRequest());
       registerFallbackValue(Directory(''));
-      registerFallbackValue(ReleaseType.android);
       registerFallbackValue(release);
       registerFallbackValue(ReleasePlatform.android);
       registerFallbackValue(ReleaseStatus.draft);
@@ -550,6 +549,17 @@ void main() {
               platform: any(named: 'platform'),
             ),
           ).thenAnswer((_) async => null);
+        });
+
+        test("installs Flutter with the release type's artifacts", () async {
+          await runWithOverrides(command.run);
+
+          verify(
+            () => shorebirdFlutter.installRevisionForBuild(
+              revision: any(named: 'revision'),
+              releaseType: ReleaseType.windows,
+            ),
+          ).called(1);
         });
 
         test('uploads to it without making it a draft', () async {

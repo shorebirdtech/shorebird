@@ -1,4 +1,5 @@
 // cspell:words revis precaches ENOTEMPTY refspec
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:clock/clock.dart';
@@ -2737,6 +2738,7 @@ origin/flutter_release/3.47.9''';
 
       group('with per-platform artifacts', () {
         late Directory projectRoot;
+        late ShorebirdProcessResult pubGetResult;
         ShorebirdEnv? envDuringPubGet;
 
         /// The `flutter precache` arguments of every precache run.
@@ -2749,13 +2751,83 @@ origin/flutter_release/3.47.9''';
           ),
         ).captured.cast<List<String>>();
 
+        void verifyNoPrecache() => verifyNever(
+          () => process.run(
+            'flutter',
+            any(that: contains('precache')),
+            workingDirectory: any(named: 'workingDirectory'),
+            environment: any(named: 'environment'),
+          ),
+        );
+
+        void verifyNoPubGet() => verifyNever(
+          () => process.run('flutter', [
+            'pub',
+            'get',
+          ], workingDirectory: any(named: 'workingDirectory')),
+        );
+
         void writeStamp(String contents) {
           createCheckout();
           precacheStamp.writeAsStringSync(contents);
         }
 
+        /// Writes the package config pub get leaves in [directory], listing
+        /// [packages] (name to directory).
+        void writePackageConfig(
+          Map<String, Directory> packages, {
+          Directory? directory,
+        }) {
+          File(
+              p.join(
+                (directory ?? projectRoot).path,
+                '.dart_tool',
+                'package_config.json',
+              ),
+            )
+            ..createSync(recursive: true)
+            ..writeAsStringSync(
+              jsonEncode({
+                'configVersion': 2,
+                'packages': [
+                  for (final MapEntry(:key, :value) in packages.entries)
+                    {'name': key, 'rootUri': value.uri.toString()},
+                ],
+              }),
+            );
+        }
+
+        /// A package directory, with an Android Gradle file that references
+        /// `flutter.jar` if [legacy].
+        Directory createPackage(String name, {bool legacy = false}) {
+          final package = Directory(p.join(projectRoot.path, 'pkgs', name))
+            ..createSync(recursive: true);
+          File(p.join(package.path, 'android', 'build.gradle'))
+            ..createSync(recursive: true)
+            ..writeAsStringSync(
+              legacy
+                  ? r"compileOnly files('$flutterRoot/bin/cache/artifacts/engine/android-arm/flutter.jar')"
+                  : "implementation 'io.flutter:flutter_embedding_release'",
+            );
+          return package;
+        }
+
+        Future<void> installForBuild(ReleaseType releaseType) =>
+            runWithOverrides(
+              () => shorebirdFlutter.installRevisionForBuild(
+                revision: revision,
+                releaseType: releaseType,
+              ),
+            );
+
         setUp(() {
-          projectRoot = Directory.systemTemp.createTempSync();
+          envDuringPubGet = null;
+          projectRoot = Directory(
+            p.join(Directory.systemTemp.createTempSync().path, 'app'),
+          )..createSync();
+          pubGetResult = MockShorebirdProcessResult();
+          when(() => pubGetResult.exitCode).thenReturn(ExitCode.success.code);
+          when(() => pubGetResult.stderr).thenReturn('');
           when(
             () => shorebirdEnv.getShorebirdProjectRoot(),
           ).thenReturn(projectRoot);
@@ -2767,29 +2839,10 @@ origin/flutter_release/3.47.9''';
             ),
           ).thenAnswer((_) async {
             envDuringPubGet = read(shorebirdEnvRef);
-            File(
-              p.join(projectRoot.path, '.flutter-plugins-dependencies'),
-            ).writeAsStringSync('{"plugins": {"android": []}}');
-            return precacheProcessResult;
+            writePackageConfig({'plain': createPackage('plain')});
+            return pubGetResult;
           });
         });
-
-        /// Adds an Android plugin to the project whose Gradle file
-        /// references `flutter.jar`.
-        void addLegacyPlugin() {
-          final plugin = Directory(p.join(projectRoot.path, 'legacy_plugin'));
-          File(p.join(plugin.path, 'android', 'build.gradle'))
-            ..createSync(recursive: true)
-            ..writeAsStringSync(
-              r"compileOnly files('$flutterRoot/bin/cache/artifacts/engine/android-arm/flutter.jar')",
-            );
-          File(
-            p.join(projectRoot.path, '.flutter-plugins-dependencies'),
-          ).writeAsStringSync(
-            '{"plugins": {"android": [{"name": "legacy_plugin", '
-            '"path": "${plugin.path}"}]}}',
-          );
-        }
 
         test('records what it fetched in the stamp', () async {
           await runWithOverrides(
@@ -2803,6 +2856,38 @@ origin/flutter_release/3.47.9''';
             ['precache', '--universal'],
           ]);
           expect(precacheStamp.readAsLinesSync(), ['android', 'universal']);
+          // Published by rename, so nothing is left beside it.
+          expect(
+            targetDirectory.listSync().map((e) => p.basename(e.path)),
+            isNot(contains(endsWith('.tmp'))),
+          );
+        });
+
+        test('keeps what a concurrent install recorded meanwhile', () async {
+          when(
+            () => process.run(
+              'flutter',
+              any(that: contains('precache')),
+              workingDirectory: any(named: 'workingDirectory'),
+              environment: any(named: 'environment'),
+            ),
+          ).thenAnswer((_) async {
+            precacheStamp.writeAsStringSync('ios\nuniversal\n');
+            return precacheProcessResult;
+          });
+
+          await runWithOverrides(
+            () => shorebirdFlutter.installRevision(
+              revision: revision,
+              artifacts: {FlutterArtifacts.android},
+            ),
+          );
+
+          expect(precacheStamp.readAsLinesSync(), [
+            'android',
+            'ios',
+            'universal',
+          ]);
         });
 
         test('never fetches iOS off macOS', () async {
@@ -2817,6 +2902,20 @@ origin/flutter_release/3.47.9''';
             ['precache', '--universal'],
           ]);
           expect(precacheStamp.readAsLinesSync(), ['universal']);
+        });
+
+        test('takes an empty stamp from an older CLI as the Android '
+            'artifacts it fetched', () async {
+          writeStamp('');
+
+          await runWithOverrides(
+            () => shorebirdFlutter.installRevision(
+              revision: revision,
+              artifacts: {FlutterArtifacts.androidLegacyFlutterJar},
+            ),
+          );
+
+          verifyNoPrecache();
         });
 
         group('on macOS', () {
@@ -2861,14 +2960,7 @@ origin/flutter_release/3.47.9''';
               () => shorebirdFlutter.installRevision(revision: revision),
             );
 
-            verifyNever(
-              () => process.run(
-                'flutter',
-                any(that: contains('precache')),
-                workingDirectory: any(named: 'workingDirectory'),
-                environment: any(named: 'environment'),
-              ),
-            );
+            verifyNoPrecache();
           });
 
           test('takes an empty stamp from an older CLI as everything it '
@@ -2885,26 +2977,14 @@ origin/flutter_release/3.47.9''';
               ),
             );
 
-            verifyNever(
-              () => process.run(
-                'flutter',
-                any(that: contains('precache')),
-                workingDirectory: any(named: 'workingDirectory'),
-                environment: any(named: 'environment'),
-              ),
-            );
+            verifyNoPrecache();
           });
         });
 
         group('installRevisionForBuild', () {
-          test('fetches no internal Android artifacts for a normal app, '
-              'running pub get when the project has no plugin list', () async {
-            await runWithOverrides(
-              () => shorebirdFlutter.installRevisionForBuild(
-                revision: revision,
-                releaseType: ReleaseType.android,
-              ),
-            );
+          test('runs pub get with this Flutter when nothing is resolved yet, '
+              'and fetches no internal Android artifacts', () async {
+            await installForBuild(ReleaseType.android);
 
             expect(precacheRuns(), [
               ['precache', '--universal'],
@@ -2915,45 +2995,56 @@ origin/flutter_release/3.47.9''';
                 'get',
               ], workingDirectory: projectRoot.path),
             ).called(1);
-            // pub get runs with the Flutter being installed.
+            verify(
+              () => logger.progress(any(that: contains('flutter pub get'))),
+            ).called(1);
             expect(envDuringPubGet, same(targetShorebirdEnv));
             expect(envDuringPubGet!.flutterRevision, revision);
           });
 
           test('skips pub get for an app with no plugins', () async {
-            // Flutter deletes the plugin list when there are no plugins.
-            File(
-              p.join(projectRoot.path, '.dart_tool', 'package_config.json'),
-            ).createSync(recursive: true);
+            // Flutter deletes .flutter-plugins-dependencies then.
+            writePackageConfig({});
 
-            await runWithOverrides(
-              () => shorebirdFlutter.installRevisionForBuild(
-                revision: revision,
-                releaseType: ReleaseType.android,
-              ),
-            );
+            await installForBuild(ReleaseType.android);
 
-            verifyNever(
-              () => process.run('flutter', [
-                'pub',
-                'get',
-              ], workingDirectory: any(named: 'workingDirectory')),
-            );
+            verifyNoPubGet();
             expect(precacheRuns(), [
               ['precache', '--universal'],
             ]);
           });
 
-          test('fetches them for an app with a plugin that references '
-              'flutter.jar', () async {
-            addLegacyPlugin();
+          test('finds the package config of a pub workspace', () async {
+            writePackageConfig({}, directory: projectRoot.parent);
 
-            await runWithOverrides(
-              () => shorebirdFlutter.installRevisionForBuild(
-                revision: revision,
-                releaseType: ReleaseType.android,
-              ),
-            );
+            await installForBuild(ReleaseType.android);
+
+            verifyNoPubGet();
+          });
+
+          test('runs pub get when a resolved package is missing', () async {
+            writePackageConfig({
+              'gone': Directory(p.join(projectRoot.path, 'gone')),
+            });
+
+            await installForBuild(ReleaseType.android);
+
+            verify(
+              () => process.run('flutter', [
+                'pub',
+                'get',
+              ], workingDirectory: projectRoot.path),
+            ).called(1);
+          });
+
+          test('fetches them for an app with a package that references '
+              'flutter.jar', () async {
+            writePackageConfig({
+              'plain': createPackage('plain'),
+              'legacy_plugin': createPackage('legacy_plugin', legacy: true),
+            });
+
+            await installForBuild(ReleaseType.android);
 
             expect(precacheRuns(), [
               ['precache', '--universal'],
@@ -2965,60 +3056,33 @@ origin/flutter_release/3.47.9''';
                 'Android artifacts are downloaded too.',
               ),
             ).called(1);
-            verifyNever(
-              () => process.run('flutter', [
-                'pub',
-                'get',
-              ], workingDirectory: any(named: 'workingDirectory')),
-            );
-            expect(
-              precacheStamp.readAsLinesSync(),
-              containsAll(['android', 'androidLegacyFlutterJar']),
-            );
+            verifyNoPubGet();
+            expect(precacheStamp.readAsLinesSync(), [
+              'android',
+              'androidLegacyFlutterJar',
+              'universal',
+            ]);
           });
 
-          test('does not look at plugins once they are fetched', () async {
+          test('does not look at packages once they are fetched', () async {
             writeStamp('android\nandroidLegacyFlutterJar\nuniversal\n');
 
-            await runWithOverrides(
-              () => shorebirdFlutter.installRevisionForBuild(
-                revision: revision,
-                releaseType: ReleaseType.android,
-              ),
-            );
+            await installForBuild(ReleaseType.android);
 
-            verifyNever(
-              () => process.run(
-                'flutter',
-                any(),
-                workingDirectory: any(named: 'workingDirectory'),
-                environment: any(named: 'environment'),
-              ),
-            );
-            verifyNever(
-              () => process.run('flutter', [
-                'pub',
-                'get',
-              ], workingDirectory: any(named: 'workingDirectory')),
-            );
+            verifyNoPrecache();
+            verifyNoPubGet();
           });
 
-          test('does not look at plugins for an iOS build', () async {
-            addLegacyPlugin();
-
-            await runWithOverrides(
-              () => shorebirdFlutter.installRevisionForBuild(
-                revision: revision,
-                releaseType: ReleaseType.ios,
-              ),
-            );
+          test('does not look at packages for an iOS build', () async {
+            await installForBuild(ReleaseType.ios);
 
             expect(precacheRuns(), [
               ['precache', '--universal'],
             ]);
+            verifyNoPubGet();
           });
 
-          test('goes on to the build when pub get fails', () async {
+          test('goes on to the build when pub get throws', () async {
             when(
               () => process.run(
                 'flutter',
@@ -3027,15 +3091,55 @@ origin/flutter_release/3.47.9''';
               ),
             ).thenThrow(const ProcessException('flutter', ['pub', 'get']));
 
-            await expectLater(
-              runWithOverrides(
-                () => shorebirdFlutter.installRevisionForBuild(
-                  revision: revision,
-                  releaseType: ReleaseType.android,
-                ),
+            await expectLater(installForBuild(ReleaseType.android), completes);
+            verify(() => progress.fail('flutter pub get failed')).called(1);
+          });
+
+          test('goes on to the build when pub get fails', () async {
+            when(() => pubGetResult.exitCode).thenReturn(1);
+            when(
+              () => process.run(
+                'flutter',
+                ['pub', 'get'],
+                workingDirectory: any(named: 'workingDirectory'),
               ),
-              completes,
+            ).thenAnswer((_) async => pubGetResult);
+
+            await expectLater(installForBuild(ReleaseType.android), completes);
+            verify(() => progress.fail('flutter pub get failed')).called(1);
+            expect(precacheRuns(), [
+              ['precache', '--universal'],
+            ]);
+          });
+        });
+
+        group('ensureLegacyFlutterJarArtifacts', () {
+          test('without runPubGet, skips the check when nothing is '
+              'resolved', () async {
+            writeStamp('android\nuniversal\n');
+
+            await runWithOverrides(
+              () => shorebirdFlutter.ensureLegacyFlutterJarArtifacts(
+                revision: revision,
+                runPubGet: false,
+              ),
             );
+
+            verifyNoPubGet();
+            verifyNoPrecache();
+          });
+
+          test('does nothing outside a project', () async {
+            when(() => shorebirdEnv.getShorebirdProjectRoot()).thenReturn(null);
+
+            await runWithOverrides(
+              () => shorebirdFlutter.ensureLegacyFlutterJarArtifacts(
+                revision: revision,
+              ),
+            );
+
+            verifyNoPubGet();
+            verifyNoPrecache();
           });
         });
       });
