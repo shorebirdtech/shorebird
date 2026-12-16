@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:collection/collection.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/archive_analysis/android_archive_differ.dart';
@@ -99,6 +100,7 @@ class DiffStatus {
     required this.hasAssetChanges,
     required this.hasNativeChanges,
     this.nativeDiffSummary,
+    this.nativeFileSetDiff,
   });
 
   /// Whether the patch contains asset changes.
@@ -110,7 +112,79 @@ class DiffStatus {
   /// Privacy-safe aggregate summary of Apple Mach-O native differences, or
   /// `null` when no Mach-O diffs were present.
   final Json? nativeDiffSummary;
+
+  /// Native files that changed since the base release and will be skipped by
+  /// this patch, or `null` when no native changes were detected.
+  final FileSetDiff? nativeFileSetDiff;
 }
+
+/// Formats a compact count summary of native files in [nativeDiff]
+/// (e.g. `2 files (1 added, 1 changed)`).
+String formatNativeDiffCount(FileSetDiff nativeDiff) {
+  final total =
+      nativeDiff.addedPaths.length +
+      nativeDiff.changedPaths.length +
+      nativeDiff.removedPaths.length;
+  final noun = total == 1 ? 'file' : 'files';
+  final parts = [
+    if (nativeDiff.addedPaths.isNotEmpty)
+      '${nativeDiff.addedPaths.length} added',
+    if (nativeDiff.changedPaths.isNotEmpty)
+      '${nativeDiff.changedPaths.length} changed',
+    if (nativeDiff.removedPaths.isNotEmpty)
+      '${nativeDiff.removedPaths.length} removed',
+  ];
+  return parts.isEmpty ? '$total $noun' : '$total $noun (${parts.join(', ')})';
+}
+
+/// Formats up to [maxPaths] individual native file change lines (`Added`,
+/// `Changed`, `Removed`) for display in pre-patch summaries.
+List<String> formatNativeDiffLines(
+  FileSetDiff nativeDiff, {
+  int maxPaths = 10,
+  String indent = '  ',
+}) {
+  final allLines = <String>[
+    for (final path in nativeDiff.addedPaths.sorted()) '${indent}Added: $path',
+    for (final path in nativeDiff.changedPaths.sorted())
+      '${indent}Changed: $path',
+    for (final path in nativeDiff.removedPaths.sorted())
+      '${indent}Removed: $path',
+  ];
+  if (allLines.length <= maxPaths) return allLines;
+  return [
+    ...allLines.take(maxPaths),
+    '$indent... and ${allLines.length - maxPaths} more',
+  ];
+}
+
+/// Formats a readable pre-patch summary of native files that changed since
+/// the base release and will be skipped by this patch (waiting for the next
+/// store build). Returns an empty string when [nativeDiff] is empty.
+String formatPrePatchNativeDiffSummary(
+  FileSetDiff nativeDiff, {
+  int maxPaths = 10,
+  String indent = '  ',
+}) {
+  if (nativeDiff.isEmpty) return '';
+  final header =
+      'Skipped native files (${formatNativeDiffCount(nativeDiff)}, '
+      'waiting for next store build):';
+  final lines = formatNativeDiffLines(
+    nativeDiff,
+    maxPaths: maxPaths,
+    indent: indent,
+  );
+  return [header, ...lines].join('\n');
+}
+
+/// Structured JSON representation of skipped native files for
+/// `--dry-run --json`.
+Map<String, List<String>> skippedNativeFilesToJson(FileSetDiff nativeDiff) => {
+  'added': nativeDiff.addedPaths.sorted(),
+  'changed': nativeDiff.changedPaths.sorted(),
+  'removed': nativeDiff.removedPaths.sorted(),
+};
 
 /// A kind of change a patch can't carry.
 enum UnpatchableChange {
@@ -205,7 +279,7 @@ class PatchDiffChecker {
     // patch, so its message is an error, not a warning.
     final canPrompt = shorebirdEnv.canAcceptUserInput;
     final needNativeDiff =
-        (hasNativeChanges && confirmNativeChanges) ||
+        hasNativeChanges ||
         (contentDiffs is AppleFileSetDiff &&
             contentDiffs.machODiffResults.isNotEmpty);
     final nativeDiff = needNativeDiff
@@ -229,6 +303,7 @@ class PatchDiffChecker {
       hasAssetChanges: hasAssetChanges,
       hasNativeChanges: hasNativeChanges,
       nativeDiffSummary: nativeDiffSummary,
+      nativeFileSetDiff: hasNativeChanges ? nativeDiff : null,
     );
     final hasUnpatchableAssetChanges = bundleAssets
         ? archiveDiffer.containsPotentiallyBreakingAssetDiffs(
