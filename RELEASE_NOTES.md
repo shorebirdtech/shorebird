@@ -16,8 +16,8 @@ cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkisha
   unlocks
 - 🐛 Patched iOS and macOS apps no longer hang or slow down when patch code
   calls unchanged Dart functions
-- 🐛 Patched iOS and macOS apps no longer crash when an error unwinds out of an
-  FFI call
+- 🐛 Fixed a crash, sometimes at launch, in iOS apps when an error unwinds out of
+  an FFI call, even with no patch installed (#4549)
 - 🐛 Asset patches no longer fail when Flutter regenerates
   `NativeAssetsManifest.json`
 - 🐛 Uploads rejected with a generic HTTP 413 show the server's error instead of
