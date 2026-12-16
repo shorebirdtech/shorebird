@@ -40,6 +40,7 @@ class Browser {
       _ when platform.isMacOS => ('open', [url.toString()]),
       // `start` is a cmd builtin that treats `&` as a command separator, so
       // hand the URL to the shell's protocol handler directly instead.
+      // rundll32.exe is on PATH, so it runs without cmd (see runInShell).
       _ when platform.isWindows => (
         'rundll32',
         ['url.dll,FileProtocolHandler', url.toString()],
@@ -47,7 +48,14 @@ class Browser {
       _ => ('xdg-open', [url.toString()]),
     };
     try {
-      final result = await process.run(executable, arguments);
+      // Never through `cmd /c`: cmd cuts the URL at its first `&`, so the
+      // browser would get only the first query parameter. Bare names run
+      // through cmd on Windows by default (ShorebirdProcess).
+      final result = await process.run(
+        executable,
+        arguments,
+        runInShell: false,
+      );
       if (result.exitCode != 0) {
         logger.detail('$executable exited with code ${result.exitCode}');
         return false;
