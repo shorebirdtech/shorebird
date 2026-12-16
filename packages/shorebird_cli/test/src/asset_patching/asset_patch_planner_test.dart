@@ -27,6 +27,7 @@ void main() {
         'AssetManifest.bin.json',
         'FontManifest.json',
         'NOTICES.Z',
+        'NativeAssetsManifest.json',
       });
     });
 
@@ -45,7 +46,7 @@ void main() {
     });
 
     group('when poison keys and patchable assets change', () {
-      test('splits the 5 poison keys from content-addressed entries', () {
+      test('splits the 6 poison keys from content-addressed entries', () {
         final plan = planner.plan(
           releaseAssets: {'AssetManifest.json': bytesOf('a1')},
           patchAssets: {
@@ -57,6 +58,34 @@ void main() {
         expect(plan.entries.keys, ['assets/Nested/NOTICES.Z']);
         expect(plan.totalBytes, 2);
       });
+
+      test(
+        'skips changed NativeAssetsManifest.json while keeping patchable '
+        'assets',
+        () {
+          final plan = planner.plan(
+            releaseAssets: {
+              'NativeAssetsManifest.json': bytesOf('{"format-version":[1]}'),
+              'assets/logo.png': bytesOf('old-logo'),
+            },
+            patchAssets: {
+              'NativeAssetsManifest.json': bytesOf('{"format-version":[2]}'),
+              'assets/NativeAssetsManifest.json': bytesOf('app-asset'),
+              'assets/logo.png': bytesOf('new-logo'),
+            },
+          );
+          expect(plan.poisonKeys, {'NativeAssetsManifest.json'});
+          expect(plan.entries.keys, [
+            'assets/NativeAssetsManifest.json',
+            'assets/logo.png',
+          ]);
+          expect(
+            plan.entries.containsKey('NativeAssetsManifest.json'),
+            isFalse,
+          );
+          expect(plan.blobs, hasLength(2));
+        },
+      );
 
       test('never uploads the bundled shorebird.yaml', () {
         final plan = planner.plan(

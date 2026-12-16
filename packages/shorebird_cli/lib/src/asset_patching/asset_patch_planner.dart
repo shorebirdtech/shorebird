@@ -15,6 +15,7 @@ const Set<String> poisonAssetKeys = {
   'AssetManifest.bin.json',
   'FontManifest.json',
   'NOTICES.Z',
+  'NativeAssetsManifest.json',
 };
 
 /// The compiled `shorebird.yaml` (app_id, base_url, patch_public_key). It
