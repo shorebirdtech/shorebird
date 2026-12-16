@@ -71,7 +71,7 @@ Defaults to the version this Shorebird uses when building with
         await shorebirdFlutter.getVersionForRevision(
           flutterRevision: revision,
         ) ??
-        shorebirdFlutter.shortRevisionString(revision);
+        'revision ${shorebirdFlutter.shortRevisionString(revision)}';
     logger.info('✅ Flutter $version is installed and ready to build with.');
     return ExitCode.success.code;
   }
