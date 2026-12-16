@@ -1436,5 +1436,139 @@ Remove these lines before your next release'''),
         );
       });
     });
+
+    group('pre-patch native-diff summary', () {
+      test(
+        'attaches nativeFileSetDiff to DiffStatus when native changes exist',
+        () async {
+          const expectedNativeDiff = FileSetDiff(
+            addedPaths: {'base/dex/classes2.dex'},
+            changedPaths: {'base/dex/classes.dex'},
+            removedPaths: {'base/lib/arm64-v8a/libnative.so'},
+          );
+          when(
+            () => archiveDiffer.containsPotentiallyBreakingNativeDiffs(any()),
+          ).thenReturn(true);
+          when(
+            () => archiveDiffer.nativeFileSetDiff(any()),
+          ).thenReturn(expectedNativeDiff);
+
+          final status = await runWithOverrides(
+            () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+              localArchive: localArtifact,
+              releaseArchive: releaseArtifact,
+              archiveDiffer: archiveDiffer,
+              allowAssetChanges: true,
+              allowNativeChanges: true,
+            ),
+          );
+
+          expect(status.hasNativeChanges, isTrue);
+          expect(status.nativeFileSetDiff, equals(expectedNativeDiff));
+        },
+      );
+
+      test(
+        'attaches nativeFileSetDiff even when confirmNativeChanges is false',
+        () async {
+          const expectedNativeDiff = FileSetDiff(
+            addedPaths: {},
+            changedPaths: {'base/dex/classes.dex'},
+            removedPaths: {},
+          );
+          when(
+            () => archiveDiffer.containsPotentiallyBreakingNativeDiffs(any()),
+          ).thenReturn(true);
+          when(
+            () => archiveDiffer.nativeFileSetDiff(any()),
+          ).thenReturn(expectedNativeDiff);
+
+          final status = await runWithOverrides(
+            () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+              localArchive: localArtifact,
+              releaseArchive: releaseArtifact,
+              archiveDiffer: archiveDiffer,
+              allowAssetChanges: true,
+              allowNativeChanges: true,
+              confirmNativeChanges: false,
+            ),
+          );
+
+          expect(status.hasNativeChanges, isTrue);
+          expect(status.nativeFileSetDiff, equals(expectedNativeDiff));
+        },
+      );
+
+      test(
+        'leaves nativeFileSetDiff null when no native changes exist',
+        () async {
+          final status = await runWithOverrides(
+            () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+              localArchive: localArtifact,
+              releaseArchive: releaseArtifact,
+              archiveDiffer: archiveDiffer,
+              allowAssetChanges: true,
+              allowNativeChanges: true,
+            ),
+          );
+
+          expect(status.hasNativeChanges, isFalse);
+          expect(status.nativeFileSetDiff, isNull);
+        },
+      );
+
+      test('formats singular, empty, and combined native diff counts', () {
+        expect(formatNativeDiffCount(FileSetDiff.empty()), equals('0 files'));
+        expect(
+          formatNativeDiffCount(
+            const FileSetDiff(
+              addedPaths: {},
+              changedPaths: {'base/dex/classes.dex'},
+              removedPaths: {},
+            ),
+          ),
+          equals('1 file (1 changed)'),
+        );
+      });
+
+      test('formats Added, Changed, and Removed native files as skipped', () {
+        const diff = FileSetDiff(
+          addedPaths: {'base/dex/classes2.dex'},
+          changedPaths: {'base/dex/classes.dex'},
+          removedPaths: {'base/lib/arm64-v8a/libnative.so'},
+        );
+
+        expect(
+          formatPrePatchNativeDiffSummary(diff),
+          equals(
+            'Skipped native files (3 files (1 added, 1 changed, 1 removed), '
+            'waiting for next store build):\n'
+            '  Added: base/dex/classes2.dex\n'
+            '  Changed: base/dex/classes.dex\n'
+            '  Removed: base/lib/arm64-v8a/libnative.so',
+          ),
+        );
+        expect(
+          skippedNativeFilesToJson(diff),
+          equals({
+            'added': ['base/dex/classes2.dex'],
+            'changed': ['base/dex/classes.dex'],
+            'removed': ['base/lib/arm64-v8a/libnative.so'],
+          }),
+        );
+        expect(formatPrePatchNativeDiffSummary(FileSetDiff.empty()), isEmpty);
+      });
+
+      test('truncates native file list after maxPaths', () {
+        final diff = FileSetDiff(
+          addedPaths: {for (var i = 0; i < 12; i++) 'base/lib/lib$i.so'},
+          changedPaths: const {},
+          removedPaths: const {},
+        );
+        final lines = formatNativeDiffLines(diff);
+        expect(lines, hasLength(11));
+        expect(lines.last, equals('  ... and 2 more'));
+      });
+    });
   });
 }
