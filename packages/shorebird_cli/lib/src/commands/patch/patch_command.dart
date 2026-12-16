@@ -848,6 +848,9 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
   /// Total unique changed asset bytes planned for this patch, if any.
   int? _attemptedAssetBytes;
 
+  /// Changed assets skipped via `assets.ignore` in `shorebird.yaml`.
+  List<IgnoredAssetEntry> _ignoredAssets = const [];
+
   /// [shorebirdEnv] with the Flutter of the release being patched, once it
   /// is known.
   ShorebirdEnv? _releaseShorebirdEnv;
@@ -926,6 +929,7 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
     _inferredReleaseVersion = false;
     _diffStatus = null;
     _attemptedAssetBytes = null;
+    _ignoredAssets = const [];
     _releaseShorebirdEnv = null;
     final run = _buildRun =
         buildHistory.start(
@@ -1689,6 +1693,7 @@ Building patch with Flutter $flutterVersionString
       );
     }
 
+    _ignoredAssets = const [];
     final assetPlan = shouldBundleAssets
         ? await _planAssets(
             patcher: patcher,
@@ -1746,10 +1751,13 @@ Building patch with Flutter $flutterVersionString
       );
     }
 
+    _assertAssetSizeGuardrails(assetPlan);
+
     if (_handleDryRun(
       patcher: patcher,
       release: release,
       assetPlan: assetPlan,
+      diffStatus: diffStatus,
     )) {
       return null;
     }
@@ -1760,6 +1768,7 @@ Building patch with Flutter $flutterVersionString
       patcher: patcher,
       patchArtifactBundles: patchArtifactBundles,
       assetPlan: assetPlan,
+      diffStatus: diffStatus,
     );
 
     // Write the build-trace summary after all compile/link work has
@@ -2051,23 +2060,80 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
       archive: patchArchive,
       releaseType: patcher.releaseType,
     );
+    final ignorePatterns =
+        shorebirdEnv.getShorebirdYaml()?.assets?.ignore ?? const <String>[];
     final plan = assetPatchPlanner.plan(
       releaseAssets: releaseAssets,
       patchAssets: patchAssets,
+      ignorePatterns: ignorePatterns,
     );
+    _ignoredAssets = plan.ignoredEntries;
     if (plan.poisonKeys.isNotEmpty) {
       logger.warn(
         'Skipping ${plan.poisonKeys.length} asset registry file(s) that '
         'cannot be patched over the air: ${plan.poisonKeys.join(', ')}.',
       );
     }
+    if (plan.ignoredEntries.isNotEmpty) {
+      logger.info(formatIgnoredAssetsSummary(plan.ignoredEntries));
+    }
     return plan.entries.isEmpty ? null : plan;
+  }
+
+  /// Enforces local asset size guardrails from `shorebird.yaml`
+  /// (`assets.max_size_bytes` and `assets.warn_size_bytes`) before publishing.
+  void _assertAssetSizeGuardrails(AssetPatchPlan? assetPlan) {
+    if (assetPlan == null) return;
+    final assetsConfig = shorebirdEnv.getShorebirdYaml()?.assets;
+    final maxSizeBytes = assetsConfig?.maxSizeBytes;
+    final warnSizeBytes =
+        assetsConfig?.warnSizeBytes ?? defaultAssetWarnSizeBytes;
+    final largestLines = formatAssetDiffLines(
+      assetPlan.diffEntries,
+      maxEntries: 5,
+    );
+    final largestSection = largestLines.isEmpty
+        ? ''
+        : '\nLargest changed assets:\n${largestLines.join('\n')}';
+
+    if (maxSizeBytes != null && assetPlan.totalBytes > maxSizeBytes) {
+      _buildRun?.failWith(BuildRunFailureReason.assetLimitExceeded);
+      throw CommandError(
+        message:
+            'Patched Flutter assets are ${formatBytes(assetPlan.totalBytes)} '
+            '(${assetPlan.totalBytes} bytes), which exceeds the configured '
+            'assets.max_size_bytes limit of ${formatBytes(maxSizeBytes)} '
+            '($maxSizeBytes bytes) in shorebird.yaml.$largestSection',
+        hint:
+            'To exclude large assets from patches, add them to '
+            '`assets.ignore` in shorebird.yaml, or raise '
+            '`assets.max_size_bytes`.',
+        exitCode: ExitCode.software,
+      );
+    }
+
+    if (!assetPlan.exceedsMaxBytes && assetPlan.totalBytes > warnSizeBytes) {
+      logger.warn(
+        'Patched Flutter assets total ${formatBytes(assetPlan.totalBytes)}, '
+        'which exceeds the ${formatBytes(warnSizeBytes)} warning '
+        'threshold.$largestSection\n'
+        'To exclude large assets from patches, add them to `assets.ignore` '
+        'in shorebird.yaml.',
+      );
+      if (results['dry-run'] != true && shorebirdEnv.canAcceptUserInput) {
+        if (!logger.confirm('Continue with this patch?')) {
+          logger.err('Aborting.');
+          throw PromptDeclinedExit();
+        }
+      }
+    }
   }
 
   bool _handleDryRun({
     required Patcher patcher,
     required Release release,
     AssetPatchPlan? assetPlan,
+    DiffStatus? diffStatus,
   }) {
     if (results['dry-run'] != true) return false;
 
@@ -2083,6 +2149,9 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
       );
     }
 
+    final nativeDiff = diffStatus?.nativeFileSetDiff;
+    final hasSkippedNativeFiles = nativeDiff != null && nativeDiff.isNotEmpty;
+
     if (isJsonMode) {
       _dryRunResults.add({
         'platform': patcher.releaseType.releasePlatform.name,
@@ -2092,15 +2161,40 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
         if (assetPlan != null) ...{
           'asset_count': assetPlan.entries.length,
           'asset_bytes': assetPlan.totalBytes,
+          'asset_net_delta_bytes': assetPlanNetDeltaBytes(assetPlan),
+          'assets': [
+            for (final entry in assetPlan.diffEntries)
+              {
+                'key': entry.key,
+                'change': entry.changeKind.name,
+                'size': entry.patchSize,
+                'release_size': entry.releaseSize,
+                'size_delta': entry.sizeDelta,
+              },
+          ],
         },
+        if (_ignoredAssets.isNotEmpty)
+          'ignored_assets': [
+            for (final entry in _ignoredAssets)
+              {'key': entry.key, 'size': entry.size},
+          ],
+        if (hasSkippedNativeFiles)
+          'skipped_native_files': skippedNativeFilesToJson(nativeDiff),
       });
     } else {
       if (assetPlan != null) {
-        logger.info(
-          'Assets: ${assetPlan.entries.length} changed '
-          '(${formatBytes(assetPlan.totalBytes)} / '
-          '${formatBytes(assetPlan.maxBytes)}).',
-        );
+        final netDelta = assetPlanNetDeltaBytes(assetPlan);
+        final diffLines = formatAssetDiffLines(assetPlan.diffEntries);
+        final assetHeader =
+            'Assets: ${assetPlan.entries.length} changed '
+            '(${formatBytes(assetPlan.totalBytes)} / '
+            '${formatBytes(assetPlan.maxBytes)}, '
+            '${formatSignedBytes(netDelta)} net).';
+        final assetReport = [assetHeader, ...diffLines].join('\n');
+        logger.info(assetReport);
+      }
+      if (hasSkippedNativeFiles) {
+        logger.info(formatPrePatchNativeDiffSummary(nativeDiff));
       }
       logger
         ..info('No issues detected.')
@@ -2366,6 +2460,7 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
     required Patcher patcher,
     required Map<Arch, PatchArtifactBundle> patchArtifactBundles,
     AssetPatchPlan? assetPlan,
+    DiffStatus? diffStatus,
   }) async {
     final archMetadata = patchArtifactBundles.keys.map((arch) {
       final size = formatBytes(patchArtifactBundles[arch]!.size);
@@ -2392,13 +2487,23 @@ To have signatures checked, remove `patch_verification` from shorebird.yaml (or 
     final assetSummary = assetPlan == null
         ? null
         : '${assetPlan.entries.length} changed '
-              '(${formatBytes(assetPlan.totalBytes)})';
+              '(${formatBytes(assetPlan.totalBytes)}), '
+              '${formatSignedBytes(assetPlanNetDeltaBytes(assetPlan))} net';
+    final assetDiffLines = assetPlan == null
+        ? const <String>[]
+        : formatAssetDiffLines(assetPlan.diffEntries, indent: '     ');
+    final nativeDiff = diffStatus?.nativeFileSetDiff;
     final summary = [
       '''📱 App: ${lightCyan.wrap(app.displayName)} ${lightCyan.wrap('(${app.appId})')}''',
       if (flavor != null) '🍧 Flavor: ${lightCyan.wrap(flavor)}',
       '📦 Release Version: ${lightCyan.wrap(releaseVersion)}',
       '''🕹️  Platform: ${lightCyan.wrap(patcher.releaseType.releasePlatform.displayName)} ${lightCyan.wrap('[${archMetadata.join(', ')}]')}''',
       if (assetSummary != null) '🖼️  Assets: ${lightCyan.wrap(assetSummary)}',
+      ...assetDiffLines,
+      if (nativeDiff != null && nativeDiff.isNotEmpty) ...[
+        '''⏭️  Native (skipped, waiting for next store build): ${yellow.wrap(formatNativeDiffCount(nativeDiff))}''',
+        ...formatNativeDiffLines(nativeDiff, indent: '     '),
+      ],
       '$trackSummary$rollout',
       if (linkPercentage != null &&
           linkPercentage < Patcher.linkPercentageWarningThreshold)

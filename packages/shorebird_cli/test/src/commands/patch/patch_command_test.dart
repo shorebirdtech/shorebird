@@ -6500,6 +6500,303 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
           );
         },
       );
+
+      test(
+        'applies assets.ignore and prints asset diff summary in publish and '
+        '--dry-run (text and json)',
+        () async {
+          stubRelease(releaseWithAssets(platform: ReleasePlatform.android));
+          when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(
+            const ShorebirdYaml(
+              appId: appId,
+              assets: AssetsConfig(ignore: ['assets/maps/**']),
+            ),
+          );
+          void stubAssetFixture() => stubAssets(
+            releaseAssets: {'assets/logo.png': Uint8List(100)},
+            patchAssets: {
+              'assets/logo.png': Uint8List(250),
+              'assets/new.png': Uint8List(500),
+              'assets/maps/world.map': Uint8List(2048),
+            },
+          );
+
+          stubAssetFixture();
+          expect(await runWithOverrides(command.run), ExitCode.success.code);
+          verify(
+            () => logger.info(
+              'Skipped 1 ignored asset (2 KB): assets/maps/world.map',
+            ),
+          ).called(1);
+          verify(
+            () => logger.info(
+              any(
+                that: allOf(
+                  contains('2 changed (750 B), +650 B net'),
+                  contains('+ assets/new.png (500 B, +500 B)'),
+                  contains('~ assets/logo.png (250 B, +150 B)'),
+                ),
+              ),
+            ),
+          ).called(1);
+          final capturedPlan =
+              verify(
+                    () => patcher.uploadPatchArtifacts(
+                      appId: appId,
+                      releaseId: release.id,
+                      track: any(named: 'track'),
+                      artifacts: patchArtifactBundles,
+                      assetPlan: captureAny(named: 'assetPlan'),
+                      metadata: any(named: 'metadata'),
+                      rolloutPercentage: any(named: 'rolloutPercentage'),
+                      rolloutSchedule: any(named: 'rolloutSchedule'),
+                      linkKey: any(named: 'linkKey'),
+                      gitSha: any(named: 'gitSha'),
+                      gitDirty: any(named: 'gitDirty'),
+                    ),
+                  ).captured.single
+                  as AssetPatchPlan;
+          expect(
+            capturedPlan.entries.keys,
+            ['assets/logo.png', 'assets/new.png'],
+          );
+
+          when(() => argResults['dry-run']).thenReturn(true);
+          stubAssetFixture();
+          expect(await runWithOverrides(command.run), ExitCode.success.code);
+          verify(
+            () => logger.info(
+              any(
+                that: allOf(
+                  contains('Assets: 2 changed'),
+                  contains('+650 B net'),
+                  contains('+ assets/new.png (500 B, +500 B)'),
+                ),
+              ),
+            ),
+          ).called(1);
+
+          stubAssetFixture();
+          final captured = <String>[];
+          final jsonExitCode = await captureStdout(
+            () => runScoped(
+              () => runWithOverrides(command.run),
+              values: {isJsonModeRef.overrideWith(() => true)},
+            ),
+            captured: captured,
+          );
+          expect(jsonExitCode, ExitCode.success.code);
+          final data =
+              (jsonDecode(captured.single) as Map<String, dynamic>)['data']
+                  as Map<String, dynamic>;
+          expect(data['asset_net_delta_bytes'], 650);
+          expect(data['assets'], [
+            {
+              'key': 'assets/new.png',
+              'change': 'added',
+              'size': 500,
+              'release_size': null,
+              'size_delta': 500,
+            },
+            {
+              'key': 'assets/logo.png',
+              'change': 'modified',
+              'size': 250,
+              'release_size': 100,
+              'size_delta': 150,
+            },
+          ]);
+          expect(data['ignored_assets'], [
+            {'key': 'assets/maps/world.map', 'size': 2048},
+          ]);
+        },
+      );
+
+      test(
+        'hard-stops before uploading when assets exceed assets.max_size_bytes',
+        () async {
+          stubRelease(releaseWithAssets(platform: ReleasePlatform.android));
+          when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(
+            const ShorebirdYaml(
+              appId: appId,
+              assets: AssetsConfig(maxSizeBytes: 500),
+            ),
+          );
+          stubAssets(
+            releaseAssets: const {},
+            patchAssets: {'assets/huge.db': Uint8List(1024)},
+          );
+
+          await expectLater(
+            () => runWithOverrides(command.run),
+            throwsA(
+              isA<CommandError>()
+                  .having((e) => e.exitCode, 'exitCode', ExitCode.software.code)
+                  .having(
+                    (e) => e.message,
+                    'message',
+                    allOf(
+                      contains('assets.max_size_bytes'),
+                      contains('assets/huge.db'),
+                    ),
+                  )
+                  .having((e) => e.hint, 'hint', contains('assets.ignore')),
+            ),
+          );
+          verifyNever(
+            () => patcher.uploadPatchArtifacts(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              track: any(named: 'track'),
+              artifacts: any(named: 'artifacts'),
+              assetPlan: any(named: 'assetPlan'),
+              metadata: any(named: 'metadata'),
+              rolloutPercentage: any(named: 'rolloutPercentage'),
+              rolloutSchedule: any(named: 'rolloutSchedule'),
+              linkKey: any(named: 'linkKey'),
+              gitSha: any(named: 'gitSha'),
+              gitDirty: any(named: 'gitDirty'),
+            ),
+          );
+        },
+      );
+
+      test(
+        'warns on warn_size_bytes: aborts if declined interactively, '
+        'publishes without prompting when non-interactive or dry-run',
+        () async {
+          stubRelease(releaseWithAssets(platform: ReleasePlatform.android));
+          when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(
+            const ShorebirdYaml(
+              appId: appId,
+              assets: AssetsConfig(warnSizeBytes: 500),
+            ),
+          );
+          void stubLarge() => stubAssets(
+            releaseAssets: const {},
+            patchAssets: {'assets/large.bin': Uint8List(1024)},
+          );
+
+          // Interactive decline aborts before upload.
+          when(() => shorebirdEnv.canAcceptUserInput).thenReturn(true);
+          when(() => logger.confirm(any())).thenReturn(false);
+          stubLarge();
+          await expectLater(
+            () => runWithOverrides(command.run),
+            throwsA(isA<PromptDeclinedExit>()),
+          );
+          verify(
+            () => logger.warn(
+              any(
+                that: allOf(
+                  contains('warning threshold'),
+                  contains('assets/large.bin'),
+                  contains('assets.ignore'),
+                ),
+              ),
+            ),
+          ).called(1);
+
+          // Dry-run warns without prompting even when interactive.
+          when(() => argResults['dry-run']).thenReturn(true);
+          stubLarge();
+          expect(await runWithOverrides(command.run), ExitCode.success.code);
+          verify(() => logger.confirm(any())).called(1);
+
+          // Non-interactive (CI / no-TTY / --json) warns and publishes.
+          when(() => argResults['dry-run']).thenReturn(false);
+          when(() => shorebirdEnv.canAcceptUserInput).thenReturn(false);
+          stubLarge();
+          expect(await runWithOverrides(command.run), ExitCode.success.code);
+          verifyNever(() => logger.confirm(any()));
+          verify(
+            () => patcher.uploadPatchArtifacts(
+              appId: any(named: 'appId'),
+              releaseId: any(named: 'releaseId'),
+              track: any(named: 'track'),
+              artifacts: any(named: 'artifacts'),
+              assetPlan: any(named: 'assetPlan'),
+              metadata: any(named: 'metadata'),
+              rolloutPercentage: any(named: 'rolloutPercentage'),
+              rolloutSchedule: any(named: 'rolloutSchedule'),
+              linkKey: any(named: 'linkKey'),
+              gitSha: any(named: 'gitSha'),
+              gitDirty: any(named: 'gitDirty'),
+            ),
+          ).called(1);
+        },
+      );
+
+      test(
+        'surfaces skipped native files in publish and --dry-run '
+        '(text and json)',
+        () async {
+          const nativeDiff = FileSetDiff(
+            addedPaths: {'base/dex/classes2.dex'},
+            changedPaths: {'base/dex/classes.dex'},
+            removedPaths: {'base/lib/arm64-v8a/libapp.so'},
+          );
+          when(
+            () => patcher.assertUnpatchableDiffs(
+              releaseArtifact: any(named: 'releaseArtifact'),
+              releaseArchive: any(named: 'releaseArchive'),
+              patchArchive: any(named: 'patchArchive'),
+            ),
+          ).thenAnswer(
+            (_) async => const DiffStatus(
+              hasAssetChanges: false,
+              hasNativeChanges: true,
+              nativeFileSetDiff: nativeDiff,
+            ),
+          );
+
+          expect(await runWithOverrides(command.run), ExitCode.success.code);
+          verify(
+            () => logger.info(
+              any(
+                that: allOf(
+                  contains('Native (skipped, waiting for next store build)'),
+                  contains('Added: base/dex/classes2.dex'),
+                  contains('Changed: base/dex/classes.dex'),
+                  contains('Removed: base/lib/arm64-v8a/libapp.so'),
+                ),
+              ),
+            ),
+          ).called(1);
+
+          when(() => argResults['dry-run']).thenReturn(true);
+          expect(await runWithOverrides(command.run), ExitCode.success.code);
+          verify(
+            () => logger.info(
+              any(
+                that: allOf(
+                  contains('Skipped native files'),
+                  contains('waiting for next store build'),
+                  contains('Changed: base/dex/classes.dex'),
+                ),
+              ),
+            ),
+          ).called(1);
+
+          final captured = <String>[];
+          final jsonExitCode = await captureStdout(
+            () => runScoped(
+              () => runWithOverrides(command.run),
+              values: {isJsonModeRef.overrideWith(() => true)},
+            ),
+            captured: captured,
+          );
+          expect(jsonExitCode, ExitCode.success.code);
+          final data =
+              (jsonDecode(captured.single) as Map<String, dynamic>)['data']
+                  as Map<String, dynamic>;
+          expect(data['skipped_native_files'], {
+            'added': ['base/dex/classes2.dex'],
+            'changed': ['base/dex/classes.dex'],
+            'removed': ['base/lib/arm64-v8a/libapp.so'],
+          });
+        },
+      );
     });
 
     group('multi-Flutter build isolation', () {
