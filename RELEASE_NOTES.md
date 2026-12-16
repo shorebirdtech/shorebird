@@ -4,6 +4,30 @@
 cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkishan appbundle proto tlsv kingdomseed Peetee Aditya serde bipatch GLES lipo impellerc cmdline symbolicate VoiceOver OverlayPortal Reorderable XCUITest rustls webpki xcconfig boringssl NSURLSession HttpURLConnection DWARF dSYM notarization ContextMenuButtonKind monorepos symlinked GHSA
  -->
 
+## 1.6.158 (December 16, 2026)
+
+- ❓ Fix(shorebird_cli): match asset limit failures by error code
+- ❓ Chore: prepare for release 1.6.157
+- ❓ Feat(shorebird_cli): precache only the platform being built, without
+  Flutter's internal Android artifacts
+- ❓ Fix(deps): bump the dart-deps group with 4 updates
+- ❓ Fix(shorebird_cli): skip NativeAssetsManifest.json in asset patches
+- ❓ Feat(shorebird_cli): add optional assets config to shorebird.yaml
+- ❓ Feat(shorebird_cli): expose skipped native file list on DiffStatus
+- ❓ Chore: make Flutter 3.50.3 the CLI's default Flutter
+- ❓ Feat(shorebird_cli): add asset ignore globs and per-file size deltas
+- ❓ Chore: release Flutter 3.50.3-rc5
+- ❓ Ci(shorebird): release PRs always run the engine unit tests
+- ❓ Feat(shorebird): 64 crash frames, bg isolate and FlutterError hooks
+- ❓ Shorebird: publish the Dart SDK also as .tar.xz and fetch it first
+- ❓ Chore: bump Dart to 9bd1383
+- ❓ Feat(updater): 64 crash frames, host image kind, and unlock arming
+- ❓ Feat(vm): add Dart_SetUnhandledExceptionCallback for isolates
+- ❓ Fix(vm): transition sim->CPU on direct BL to linked Dart functions
+- ❓ Fix(vm): fix mixed-mode FFI safepoint leak and EnterSafepoint stub
+
+Flutter 3.50.3 and Dart 3.14.3.
+
 ## 1.6.157 (December 15, 2026)
 
 - ✨ Crash reports show source file and line for Dart frames, and name more
