@@ -55,7 +55,9 @@ jobs:
       # over every run: script. The image bundles shellcheck; config is in
       # .github/actionlint.yaml. Pulled through mirror.gcr.io, Google's Docker
       # Hub cache: anonymous Docker Hub pulls from shared runner IPs hit its
-      # rate limit (429). The digest pins the same image either way.
+      # rate limit (429). The digest pins the same image either way; a bumped
+      # digest must resolve on mirror.gcr.io too, which caches only images
+      # people pull.
       - name: 🔍 Run actionlint
         run: docker run --rm -v "${GITHUB_WORKSPACE}:/repo" --workdir /repo mirror.gcr.io/rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color # 1.7.12
 
