@@ -349,8 +349,10 @@ void main() {
             '(${invocation.namedArguments[#revision]})',
       );
       when(
-        () =>
-            shorebirdFlutter.installRevision(revision: any(named: 'revision')),
+        () => shorebirdFlutter.installRevisionForBuild(
+          revision: any(named: 'revision'),
+          releaseType: any(named: 'releaseType'),
+        ),
       ).thenAnswer((_) async => {});
       when(
         () => shorebirdFlutter.fetchRemoteRefs(),
@@ -547,6 +549,17 @@ void main() {
               platform: any(named: 'platform'),
             ),
           ).thenAnswer((_) async => null);
+        });
+
+        test("installs Flutter with the release type's artifacts", () async {
+          await runWithOverrides(command.run);
+
+          verify(
+            () => shorebirdFlutter.installRevisionForBuild(
+              revision: any(named: 'revision'),
+              releaseType: ReleaseType.windows,
+            ),
+          ).called(1);
         });
 
         test('uploads to it without making it a draft', () async {
@@ -888,8 +901,9 @@ void main() {
           ),
         );
         verifyNever(
-          () => shorebirdFlutter.installRevision(
+          () => shorebirdFlutter.installRevisionForBuild(
             revision: any(named: 'revision'),
+            releaseType: any(named: 'releaseType'),
           ),
         );
         verifyNever(() => releaser.buildReleaseArtifacts());
@@ -2729,15 +2743,19 @@ void main() {
           await runWithOverrides(command.run);
 
           verify(
-            () => shorebirdFlutter.installRevision(revision: revision),
+            () => shorebirdFlutter.installRevisionForBuild(
+              revision: revision,
+              releaseType: any(named: 'releaseType'),
+            ),
           ).called(1);
         });
 
         group('when flutter version install fails', () {
           setUp(() {
             when(
-              () => shorebirdFlutter.installRevision(
+              () => shorebirdFlutter.installRevisionForBuild(
                 revision: any(named: 'revision'),
+                releaseType: any(named: 'releaseType'),
               ),
             ).thenThrow(Exception('oops'));
           });
@@ -2748,7 +2766,10 @@ void main() {
               exitsWithCode(ExitCode.software),
             );
             verify(
-              () => shorebirdFlutter.installRevision(revision: revision),
+              () => shorebirdFlutter.installRevisionForBuild(
+                revision: revision,
+                releaseType: any(named: 'releaseType'),
+              ),
             ).called(1);
           });
         });
@@ -2783,7 +2804,10 @@ void main() {
           () => shorebirdFlutter.resolveFlutterRevision('3.16.3'),
         ).called(1);
         verify(
-          () => shorebirdFlutter.installRevision(revision: revision),
+          () => shorebirdFlutter.installRevisionForBuild(
+            revision: revision,
+            releaseType: any(named: 'releaseType'),
+          ),
         ).called(1);
         verify(
           () => logger.info(
@@ -2989,7 +3013,10 @@ void main() {
         await runWithOverrides(command.run);
 
         verify(
-          () => shorebirdFlutter.installRevision(revision: flutterRevision),
+          () => shorebirdFlutter.installRevisionForBuild(
+            revision: flutterRevision,
+            releaseType: any(named: 'releaseType'),
+          ),
         ).called(1);
         verify(
           () => logger.info(
@@ -3209,7 +3236,10 @@ void main() {
             () => shorebirdFlutter.resolveFlutterRevision(reportedVersion),
           ).called(1);
           verify(
-            () => shorebirdFlutter.installRevision(revision: revision),
+            () => shorebirdFlutter.installRevisionForBuild(
+              revision: revision,
+              releaseType: any(named: 'releaseType'),
+            ),
           ).called(1);
           verify(
             () => logger.info(

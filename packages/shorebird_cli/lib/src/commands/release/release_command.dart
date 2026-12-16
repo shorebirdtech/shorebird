@@ -917,7 +917,7 @@ Flutter, it must equal the version of the app that embeds the module.''',
       ?..appId = appId
       ..buildFlags = buildHistory.buildFlags(results, target: target);
     _assertSigningAllowedByPolicy(app);
-    final targetFlutterRevision = await _installTargetFlutter();
+    final targetFlutterRevision = await _installTargetFlutter(releaser);
     await _ensureRequestedVersionIsReleasable(
       releaser: releaser,
       flutterRevision: targetFlutterRevision,
@@ -966,12 +966,15 @@ Flutter, it must equal the version of the app that embeds the module.''',
     }
   }
 
-  /// Resolves the Flutter revision to release with, installs it, and returns
-  /// it.
-  Future<String> _installTargetFlutter() async {
+  /// Resolves the Flutter revision to release with, installs it with what
+  /// [releaser]'s build needs, and returns it.
+  Future<String> _installTargetFlutter(Releaser releaser) async {
     final targetFlutterRevision = await resolveTargetFlutterRevision();
     try {
-      await shorebirdFlutter.installRevision(revision: targetFlutterRevision);
+      await shorebirdFlutter.installRevisionForBuild(
+        revision: targetFlutterRevision,
+        releaseType: releaser.releaseType,
+      );
     } on Exception {
       throw ProcessExit(ExitCode.software.code);
     }

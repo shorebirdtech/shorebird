@@ -1,4 +1,5 @@
 // cspell:words revis precaches ENOTEMPTY refspec
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:clock/clock.dart';
@@ -13,6 +14,7 @@ import 'package:shorebird_cli/src/cache_pruning.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform.dart';
+import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
 import 'package:shorebird_cli/src/shorebird_process.dart';
@@ -154,30 +156,71 @@ void main() {
     });
 
     group('precacheArgs', () {
+      List<String> argsFor(Set<FlutterArtifacts> artifacts) =>
+          runWithOverrides(() => shorebirdFlutter.precacheArgs(artifacts));
+
+      test('fetches only the universal artifacts for Android', () {
+        expect(argsFor({FlutterArtifacts.android}), ['--universal']);
+        expect(argsFor({}), ['--universal']);
+      });
+
+      test('fetches the internal Android artifacts only when asked', () {
+        expect(
+          argsFor({
+            FlutterArtifacts.android,
+            FlutterArtifacts.androidLegacyFlutterJar,
+          }),
+          ['--universal', '--android'],
+        );
+      });
+
       group('when running on macOS', () {
         setUp(() {
           platform = platform.copyWith(operatingSystem: NativePlatform.macOS);
         });
 
-        test('includes ios in platform list', () async {
+        test('fetches iOS when asked', () {
+          expect(argsFor({FlutterArtifacts.ios}), ['--universal', '--ios']);
+        });
+
+        test('fetches both for the host by default', () {
           expect(
-            runWithOverrides(() => shorebirdFlutter.precacheArgs),
-            contains('--ios'),
+            runWithOverrides(
+              () => shorebirdFlutter.precacheArgs(FlutterArtifacts.forHost),
+            ),
+            ['--universal', '--ios'],
           );
         });
       });
 
       group('when not running on macOS', () {
-        setUp(() {
-          platform = platform.copyWith(operatingSystem: NativePlatform.linux);
-        });
-
-        test('does not include ios in platform list', () {
+        test('never fetches iOS', () {
+          expect(argsFor({FlutterArtifacts.ios}), ['--universal']);
           expect(
-            runWithOverrides(() => shorebirdFlutter.precacheArgs),
-            isNot(contains('--ios')),
+            runWithOverrides(() => FlutterArtifacts.forHost),
+            {FlutterArtifacts.android},
           );
         });
+      });
+    });
+
+    group(FlutterArtifacts, () {
+      test('forReleaseType fetches only the platform being built', () {
+        expect(FlutterArtifacts.forReleaseType(ReleaseType.android), {
+          FlutterArtifacts.android,
+        });
+        expect(FlutterArtifacts.forReleaseType(ReleaseType.aar), {
+          FlutterArtifacts.android,
+        });
+        expect(FlutterArtifacts.forReleaseType(ReleaseType.ios), {
+          FlutterArtifacts.ios,
+        });
+        expect(FlutterArtifacts.forReleaseType(ReleaseType.iosFramework), {
+          FlutterArtifacts.ios,
+        });
+        expect(FlutterArtifacts.forReleaseType(ReleaseType.linux), isEmpty);
+        expect(FlutterArtifacts.forReleaseType(ReleaseType.macos), isEmpty);
+        expect(FlutterArtifacts.forReleaseType(ReleaseType.windows), isEmpty);
       });
     });
 
@@ -2676,7 +2719,9 @@ origin/flutter_release/3.47.9''';
               'flutter',
               [
                 'precache',
-                ...runWithOverrides(() => shorebirdFlutter.precacheArgs),
+                ...runWithOverrides(
+                  () => shorebirdFlutter.precacheArgs(FlutterArtifacts.forHost),
+                ),
               ],
               workingDirectory: p.join(flutterDirectory.parent.path, revision),
               environment: any(named: 'environment'),
@@ -2688,6 +2733,414 @@ origin/flutter_release/3.47.9''';
           // Once for the installation and once for the precache.
           verify(progress.complete).called(2);
           expect(precacheStamp.existsSync(), isTrue);
+        });
+      });
+
+      group('with per-platform artifacts', () {
+        late Directory projectRoot;
+        late ShorebirdProcessResult pubGetResult;
+        ShorebirdEnv? envDuringPubGet;
+
+        /// The `flutter precache` arguments of every precache run.
+        List<List<String>> precacheRuns() => verify(
+          () => process.run(
+            'flutter',
+            captureAny(that: contains('precache')),
+            workingDirectory: any(named: 'workingDirectory'),
+            environment: any(named: 'environment'),
+          ),
+        ).captured.cast<List<String>>();
+
+        void verifyNoPrecache() => verifyNever(
+          () => process.run(
+            'flutter',
+            any(that: contains('precache')),
+            workingDirectory: any(named: 'workingDirectory'),
+            environment: any(named: 'environment'),
+          ),
+        );
+
+        void verifyNoPubGet() => verifyNever(
+          () => process.run('flutter', [
+            'pub',
+            'get',
+          ], workingDirectory: any(named: 'workingDirectory')),
+        );
+
+        void writeStamp(String contents) {
+          createCheckout();
+          precacheStamp.writeAsStringSync(contents);
+        }
+
+        /// Writes the package config pub get leaves in [directory], listing
+        /// [packages] (name to directory).
+        void writePackageConfig(
+          Map<String, Directory> packages, {
+          Directory? directory,
+        }) {
+          File(
+              p.join(
+                (directory ?? projectRoot).path,
+                '.dart_tool',
+                'package_config.json',
+              ),
+            )
+            ..createSync(recursive: true)
+            ..writeAsStringSync(
+              jsonEncode({
+                'configVersion': 2,
+                'packages': [
+                  for (final MapEntry(:key, :value) in packages.entries)
+                    {'name': key, 'rootUri': value.uri.toString()},
+                ],
+              }),
+            );
+        }
+
+        /// A package directory, with an Android Gradle file that references
+        /// `flutter.jar` if [legacy].
+        Directory createPackage(String name, {bool legacy = false}) {
+          final package = Directory(p.join(projectRoot.path, 'packages', name))
+            ..createSync(recursive: true);
+          File(p.join(package.path, 'android', 'build.gradle'))
+            ..createSync(recursive: true)
+            ..writeAsStringSync(
+              legacy
+                  ? r"compileOnly files('$flutterRoot/bin/cache/artifacts/engine/android-arm/flutter.jar')"
+                  : "implementation 'io.flutter:flutter_embedding_release'",
+            );
+          return package;
+        }
+
+        Future<void> installForBuild(ReleaseType releaseType) =>
+            runWithOverrides(
+              () => shorebirdFlutter.installRevisionForBuild(
+                revision: revision,
+                releaseType: releaseType,
+              ),
+            );
+
+        setUp(() {
+          envDuringPubGet = null;
+          projectRoot = Directory(
+            p.join(Directory.systemTemp.createTempSync().path, 'app'),
+          )..createSync();
+          pubGetResult = MockShorebirdProcessResult();
+          when(() => pubGetResult.exitCode).thenReturn(ExitCode.success.code);
+          when(() => pubGetResult.stderr).thenReturn('');
+          when(
+            () => shorebirdEnv.getShorebirdProjectRoot(),
+          ).thenReturn(projectRoot);
+          when(
+            () => process.run(
+              'flutter',
+              ['pub', 'get'],
+              workingDirectory: any(named: 'workingDirectory'),
+            ),
+          ).thenAnswer((_) async {
+            envDuringPubGet = read(shorebirdEnvRef);
+            writePackageConfig({'plain': createPackage('plain')});
+            return pubGetResult;
+          });
+        });
+
+        test('records what it fetched in the stamp', () async {
+          await runWithOverrides(
+            () => shorebirdFlutter.installRevision(
+              revision: revision,
+              artifacts: {FlutterArtifacts.android},
+            ),
+          );
+
+          expect(precacheRuns(), [
+            ['precache', '--universal'],
+          ]);
+          expect(precacheStamp.readAsLinesSync(), ['android', 'universal']);
+          // Published by rename, so nothing is left beside it.
+          expect(
+            targetDirectory.listSync().map((e) => p.basename(e.path)),
+            isNot(contains(endsWith('.tmp'))),
+          );
+        });
+
+        test('keeps what a concurrent install recorded meanwhile', () async {
+          when(
+            () => process.run(
+              'flutter',
+              any(that: contains('precache')),
+              workingDirectory: any(named: 'workingDirectory'),
+              environment: any(named: 'environment'),
+            ),
+          ).thenAnswer((_) async {
+            precacheStamp.writeAsStringSync('ios\nuniversal\n');
+            return precacheProcessResult;
+          });
+
+          await runWithOverrides(
+            () => shorebirdFlutter.installRevision(
+              revision: revision,
+              artifacts: {FlutterArtifacts.android},
+            ),
+          );
+
+          expect(precacheStamp.readAsLinesSync(), [
+            'android',
+            'ios',
+            'universal',
+          ]);
+        });
+
+        test('never fetches iOS off macOS', () async {
+          await runWithOverrides(
+            () => shorebirdFlutter.installRevision(
+              revision: revision,
+              artifacts: {FlutterArtifacts.ios},
+            ),
+          );
+
+          expect(precacheRuns(), [
+            ['precache', '--universal'],
+          ]);
+          expect(precacheStamp.readAsLinesSync(), ['universal']);
+        });
+
+        test('takes an empty stamp from an older CLI as the Android '
+            'artifacts it fetched', () async {
+          writeStamp('');
+
+          await runWithOverrides(
+            () => shorebirdFlutter.installRevision(
+              revision: revision,
+              artifacts: {FlutterArtifacts.androidLegacyFlutterJar},
+            ),
+          );
+
+          verifyNoPrecache();
+        });
+
+        group('on macOS', () {
+          setUp(() {
+            platform = platform.copyWith(
+              operatingSystem: NativePlatform.macOS,
+            );
+          });
+
+          test('an iOS build after an Android one still fetches iOS, '
+              'without cloning again', () async {
+            writeStamp('android\nuniversal\n');
+
+            await runWithOverrides(
+              () => shorebirdFlutter.installRevision(
+                revision: revision,
+                artifacts: {FlutterArtifacts.ios},
+              ),
+            );
+
+            expect(precacheRuns(), [
+              ['precache', '--universal', '--ios'],
+            ]);
+            verifyNever(
+              () => git.clone(
+                url: any(named: 'url'),
+                outputDirectory: any(named: 'outputDirectory'),
+                args: any(named: 'args'),
+              ),
+            );
+            expect(precacheStamp.readAsLinesSync(), [
+              'android',
+              'ios',
+              'universal',
+            ]);
+          });
+
+          test('does nothing when the stamp already records it', () async {
+            writeStamp('android\nios\nuniversal\n');
+
+            await runWithOverrides(
+              () => shorebirdFlutter.installRevision(revision: revision),
+            );
+
+            verifyNoPrecache();
+          });
+
+          test('takes an empty stamp from an older CLI as everything it '
+              'fetched', () async {
+            writeStamp('');
+
+            await runWithOverrides(
+              () => shorebirdFlutter.installRevision(
+                revision: revision,
+                artifacts: {
+                  FlutterArtifacts.androidLegacyFlutterJar,
+                  FlutterArtifacts.ios,
+                },
+              ),
+            );
+
+            verifyNoPrecache();
+          });
+        });
+
+        group('installRevisionForBuild', () {
+          test('runs pub get with this Flutter when nothing is resolved yet, '
+              'and fetches no internal Android artifacts', () async {
+            await installForBuild(ReleaseType.android);
+
+            expect(precacheRuns(), [
+              ['precache', '--universal'],
+            ]);
+            verify(
+              () => process.run('flutter', [
+                'pub',
+                'get',
+              ], workingDirectory: projectRoot.path),
+            ).called(1);
+            verify(
+              () => logger.progress(any(that: contains('flutter pub get'))),
+            ).called(1);
+            expect(envDuringPubGet, same(targetShorebirdEnv));
+            expect(envDuringPubGet!.flutterRevision, revision);
+          });
+
+          test('skips pub get for an app with no plugins', () async {
+            // Flutter deletes .flutter-plugins-dependencies then.
+            writePackageConfig({});
+
+            await installForBuild(ReleaseType.android);
+
+            verifyNoPubGet();
+            expect(precacheRuns(), [
+              ['precache', '--universal'],
+            ]);
+          });
+
+          test('finds the package config of a pub workspace', () async {
+            writePackageConfig({}, directory: projectRoot.parent);
+
+            await installForBuild(ReleaseType.android);
+
+            verifyNoPubGet();
+          });
+
+          test('runs pub get when a resolved package is missing', () async {
+            writePackageConfig({
+              'gone': Directory(p.join(projectRoot.path, 'gone')),
+            });
+
+            await installForBuild(ReleaseType.android);
+
+            verify(
+              () => process.run('flutter', [
+                'pub',
+                'get',
+              ], workingDirectory: projectRoot.path),
+            ).called(1);
+          });
+
+          test('fetches them for an app with a package that references '
+              'flutter.jar', () async {
+            writePackageConfig({
+              'plain': createPackage('plain'),
+              'legacy_plugin': createPackage('legacy_plugin', legacy: true),
+            });
+
+            await installForBuild(ReleaseType.android);
+
+            expect(precacheRuns(), [
+              ['precache', '--universal'],
+              ['precache', '--universal', '--android'],
+            ]);
+            verify(
+              () => logger.info(
+                "legacy_plugin references flutter.jar, so Flutter's internal "
+                'Android artifacts are downloaded too.',
+              ),
+            ).called(1);
+            verifyNoPubGet();
+            expect(precacheStamp.readAsLinesSync(), [
+              'android',
+              'androidLegacyFlutterJar',
+              'universal',
+            ]);
+          });
+
+          test('does not look at packages once they are fetched', () async {
+            writeStamp('android\nandroidLegacyFlutterJar\nuniversal\n');
+
+            await installForBuild(ReleaseType.android);
+
+            verifyNoPrecache();
+            verifyNoPubGet();
+          });
+
+          test('does not look at packages for an iOS build', () async {
+            await installForBuild(ReleaseType.ios);
+
+            expect(precacheRuns(), [
+              ['precache', '--universal'],
+            ]);
+            verifyNoPubGet();
+          });
+
+          test('goes on to the build when pub get throws', () async {
+            when(
+              () => process.run(
+                'flutter',
+                ['pub', 'get'],
+                workingDirectory: any(named: 'workingDirectory'),
+              ),
+            ).thenThrow(const ProcessException('flutter', ['pub', 'get']));
+
+            await expectLater(installForBuild(ReleaseType.android), completes);
+            verify(() => progress.fail('flutter pub get failed')).called(1);
+          });
+
+          test('goes on to the build when pub get fails', () async {
+            when(() => pubGetResult.exitCode).thenReturn(1);
+            when(
+              () => process.run(
+                'flutter',
+                ['pub', 'get'],
+                workingDirectory: any(named: 'workingDirectory'),
+              ),
+            ).thenAnswer((_) async => pubGetResult);
+
+            await expectLater(installForBuild(ReleaseType.android), completes);
+            verify(() => progress.fail('flutter pub get failed')).called(1);
+            expect(precacheRuns(), [
+              ['precache', '--universal'],
+            ]);
+          });
+        });
+
+        group('ensureLegacyFlutterJarArtifacts', () {
+          test('without runPubGet, skips the check when nothing is '
+              'resolved', () async {
+            writeStamp('android\nuniversal\n');
+
+            await runWithOverrides(
+              () => shorebirdFlutter.ensureLegacyFlutterJarArtifacts(
+                revision: revision,
+                runPubGet: false,
+              ),
+            );
+
+            verifyNoPubGet();
+            verifyNoPrecache();
+          });
+
+          test('does nothing outside a project', () async {
+            when(() => shorebirdEnv.getShorebirdProjectRoot()).thenReturn(null);
+
+            await runWithOverrides(
+              () => shorebirdFlutter.ensureLegacyFlutterJarArtifacts(
+                revision: revision,
+              ),
+            );
+
+            verifyNoPubGet();
+            verifyNoPrecache();
+          });
         });
       });
     });

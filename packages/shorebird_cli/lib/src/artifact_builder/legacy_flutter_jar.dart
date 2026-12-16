@@ -7,12 +7,15 @@ import 'package:path/path.dart' as p;
 /// Flutter engine artifact.
 ///
 /// `flutter.jar` lived at `bin/cache/artifacts/engine/android-arm/flutter.jar`
-/// in the Flutter v1 Android embedding and was removed in Flutter 1.12. Modern
-/// Flutter ships the Android engine as Maven artifacts, so the file never
-/// exists in a current cache. A plugin whose `android/build.gradle` still
-/// declares a file dependency on it (an outdated `huawei_location`, for
-/// example) fails with an opaque Gradle error like
-/// "File/directory does not exist ... /android-arm/flutter.jar".
+/// in the Flutter v1 Android embedding. Modern Flutter ships the Android
+/// engine as Maven artifacts, and the file exists in a current cache only
+/// once `flutter precache --android` has fetched Flutter's internal-build
+/// artifacts, which a normal build never does. A plugin whose
+/// `android/build.gradle` still declares a file dependency on it (an outdated
+/// `huawei_location`, for example) fails without them with an opaque Gradle
+/// error like "File/directory does not exist ... /android-arm/flutter.jar",
+/// so Shorebird fetches them for such an app
+/// (`ShorebirdFlutter.installRevisionForBuild`).
 ///
 /// Shorebird builds every ABI (including 32-bit `android-arm`) by default, so
 /// this can surface under `shorebird release` even when a developer's own
@@ -60,6 +63,55 @@ abstract final class LegacyFlutterJarReference {
     return names;
   }
 
+  /// Returns the names of packages resolved for [projectRoot] whose Android
+  /// Gradle build files reference the legacy `flutter.jar` artifact, or null
+  /// when nothing says what is resolved: no `.dart_tool/package_config.json`
+  /// in [projectRoot] or a directory above it (a pub workspace keeps it at
+  /// the root), or one naming a package directory that isn't there.
+  ///
+  /// Reads the package config rather than `.flutter-plugins-dependencies`:
+  /// Flutter deletes that list for an app with no plugins, and `dart pub
+  /// get` or a cached `.dart_tool` leaves a package config without it.
+  /// Only a package with an `android` directory can be a plugin that
+  /// references the artifact, so the rest cost one directory check each.
+  static List<String>? findInPackageConfig(Directory projectRoot) {
+    try {
+      final config = _findPackageConfig(projectRoot);
+      if (config == null) return null;
+      final decoded =
+          jsonDecode(config.readAsStringSync()) as Map<String, dynamic>;
+      final packages = decoded['packages'] as List<dynamic>?;
+      if (packages == null) return null;
+      final names = <String>[];
+      for (final entry in packages.whereType<Map<String, dynamic>>()) {
+        final name = entry['name'] as String?;
+        final rootUri = entry['rootUri'] as String?;
+        if (name == null || rootUri == null) continue;
+        final root = config.uri.resolve(rootUri);
+        if (root.scheme != 'file') continue;
+        final path = root.toFilePath();
+        if (!Directory(path).existsSync()) return null;
+        if (_referencesLegacyJar(path)) names.add(name);
+      }
+      return names;
+    } on Object {
+      return null;
+    }
+  }
+
+  static File? _findPackageConfig(Directory projectRoot) {
+    var directory = projectRoot.absolute;
+    while (true) {
+      final config = File(
+        p.join(directory.path, '.dart_tool', 'package_config.json'),
+      );
+      if (config.existsSync()) return config;
+      final parent = directory.parent;
+      if (parent.path == directory.path) return null;
+      directory = parent;
+    }
+  }
+
   /// Whether either Gradle build file under the plugin at [pluginPath]
   /// references the legacy artifact.
   static bool _referencesLegacyJar(String pluginPath) {
@@ -78,8 +130,8 @@ abstract final class LegacyFlutterJarReference {
     return '''
 
 💡 A plugin in your project references the legacy `flutter.jar` Flutter engine
-artifact, which was removed in Flutter 1.12 and does not exist in modern
-Flutter versions. This is what produces the Gradle error
+artifact, which Flutter's v1 Android embedding used and modern Flutter builds
+don't download. This is what produces the Gradle error
 "File/directory does not exist ... /android-arm/flutter.jar".
 
 Upgrade the following plugin(s) to a version that supports your Flutter

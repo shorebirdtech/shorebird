@@ -1,4 +1,4 @@
-// cspell:words precaching refspec
+// cspell:words precached precaching refspec
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,6 +7,7 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:path/path.dart' as p;
 import 'package:pub_semver/pub_semver.dart';
 import 'package:scoped_deps/scoped_deps.dart';
+import 'package:shorebird_cli/src/artifact_builder/legacy_flutter_jar.dart';
 import 'package:shorebird_cli/src/artifact_builder/shorebird_tracer.dart';
 import 'package:shorebird_cli/src/cache_pruning.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
@@ -15,6 +16,7 @@ import 'package:shorebird_cli/src/flutter_pin_cache.dart';
 import 'package:shorebird_cli/src/flutter_version_constraints.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform.dart';
+import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_process.dart';
 import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
@@ -24,6 +26,50 @@ final shorebirdFlutterRef = create(ShorebirdFlutter.new);
 
 /// The [ShorebirdFlutter] instance available in the current zone.
 ShorebirdFlutter get shorebirdFlutter => read(shorebirdFlutterRef);
+
+/// A set of engine artifacts that installing a Flutter revision downloads up
+/// front with `flutter precache`, so a build doesn't stall on them unannounced.
+///
+/// Every install also gets Flutter's universal artifacts (`--universal`: the
+/// Dart SDK, the patched SDK, host tools), which any build needs.
+enum FlutterArtifacts {
+  /// What an Android build needs up front: the universal artifacts alone.
+  ///
+  /// The build fetches its `gen_snapshot`s (about 30 MB) itself, and Gradle
+  /// fetches the engine from Maven. `flutter precache --android` would also
+  /// fetch the internal-build artifacts ([androidLegacyFlutterJar], about
+  /// 700 MB) that a normal build never reads, and Flutter ignores
+  /// `--no-android_internal_build` and `--android_gen_snapshot`.
+  android,
+
+  /// Flutter's internal-build Android artifacts (`--android`), which hold a
+  /// `flutter.jar` for each ABI.
+  ///
+  /// Only an app with a plugin that still references `flutter.jar` needs
+  /// them (see [LegacyFlutterJarReference]). Includes [android].
+  androidLegacyFlutterJar,
+
+  /// iOS artifacts (`--ios`). Fetched on macOS only.
+  ios;
+
+  /// What an install fetches when no build says which platform it is for
+  /// (`shorebird flutter precache`, say): Android and, on macOS, iOS.
+  static Set<FlutterArtifacts> get forHost => {
+    FlutterArtifacts.android,
+    if (platform.isMacOS) FlutterArtifacts.ios,
+  };
+
+  /// What a build of [releaseType] needs up front. Desktop builds need only
+  /// the universal artifacts and fetch their own.
+  static Set<FlutterArtifacts> forReleaseType(ReleaseType releaseType) =>
+      switch (releaseType) {
+        ReleaseType.android || ReleaseType.aar => {FlutterArtifacts.android},
+        ReleaseType.ios || ReleaseType.iosFramework => {FlutterArtifacts.ios},
+        ReleaseType.linux ||
+        ReleaseType.macos ||
+        ReleaseType.windows => const {},
+      };
+}
 
 /// {@template shorebird_flutter}
 /// Helps manage the Flutter installation used by Shorebird.
@@ -39,8 +85,16 @@ class ShorebirdFlutter {
   /// is pinned to.
   static const fvmExecutable = 'fvm';
 
-  /// Arguments to pass to `flutter precache`.
-  List<String> get precacheArgs => ['--android', if (platform.isMacOS) '--ios'];
+  /// Arguments to pass to `flutter precache` to fetch [artifacts].
+  ///
+  /// `--universal` is named explicitly: with no platform flag at all,
+  /// precache fetches every platform the host enables.
+  List<String> precacheArgs(Set<FlutterArtifacts> artifacts) => [
+    '--universal',
+    if (artifacts.contains(FlutterArtifacts.androidLegacyFlutterJar))
+      '--android',
+    if (artifacts.contains(FlutterArtifacts.ios) && platform.isMacOS) '--ios',
+  ];
 
   String _workingDirectory({String? revision}) {
     revision ??= shorebirdEnv.flutterRevision;
@@ -138,8 +192,46 @@ class ShorebirdFlutter {
   }
 
   /// Marker written once `flutter precache` has succeeded for an installed
-  /// revision.
+  /// revision. Each line names a [FlutterArtifacts] it fetched, or
+  /// [_universalStampEntry]; every stamp written has that entry.
+  ///
+  /// An empty one was written by a CLI that always ran
+  /// `flutter precache --android`, plus `--ios` on macOS, so it stands for
+  /// all of those ([_legacyStampEntries]).
   static const precacheStampName = '.shorebird_precache';
+
+  static const _universalStampEntry = 'universal';
+
+  /// What an empty [precacheStampName] stands for.
+  Set<String> get _legacyStampEntries => {
+    _universalStampEntry,
+    FlutterArtifacts.android.name,
+    FlutterArtifacts.androidLegacyFlutterJar.name,
+    if (platform.isMacOS) FlutterArtifacts.ios.name,
+  };
+
+  /// The entries [stamp] records, or null if there is no stamp to read.
+  Set<String>? _readPrecacheStamp(File stamp) {
+    final String contents;
+    try {
+      contents = stamp.readAsStringSync();
+    } on FileSystemException {
+      return null;
+    }
+    final entries = LineSplitter.split(
+      contents,
+    ).map((line) => line.trim()).where((line) => line.isNotEmpty).toSet();
+    return entries.isEmpty ? _legacyStampEntries : entries;
+  }
+
+  /// [artifacts] as the stamp entries that say they are fetched.
+  Set<String> _stampEntries(Set<FlutterArtifacts> artifacts) => {
+    _universalStampEntry,
+    for (final artifact in artifacts) artifact.name,
+    // The internal-build artifacts come with the rest of `--android`.
+    if (artifacts.contains(FlutterArtifacts.androidLegacyFlutterJar))
+      FlutterArtifacts.android.name,
+  };
 
   /// Local branch name checked out for cached Flutter revisions so
   /// `flutter_tools` resolves feature flags with `stable` defaults instead of
@@ -430,7 +522,17 @@ class ShorebirdFlutter {
   /// Flutter's stamp-based cache will otherwise trust a partial extraction and
   /// surface the missing artifact later as an opaque Gradle error (see
   /// shorebirdtech/shorebird#3783).
-  Future<void> installRevision({required String revision}) async {
+  ///
+  /// Precache fetches [artifacts] ([FlutterArtifacts.forHost] by default),
+  /// and only those the stamp doesn't already record, so a later build for
+  /// another platform on the same install still gets its own.
+  Future<void> installRevision({
+    required String revision,
+    Set<FlutterArtifacts>? artifacts,
+  }) async {
+    final wanted = {...artifacts ?? FlutterArtifacts.forHost};
+    if (!platform.isMacOS) wanted.remove(FlutterArtifacts.ios);
+    final wantedEntries = _stampEntries(wanted);
     final targetDirectory = Directory(_workingDirectory(revision: revision));
     final precacheStamp = File(p.join(targetDirectory.path, precacheStampName));
 
@@ -440,9 +542,11 @@ class ShorebirdFlutter {
     _reclaimStrandedStagingDirectories(targetDirectory);
 
     final isUnusable = _isUnusableInstall(targetDirectory);
+    final precached = isUnusable ? null : _readPrecacheStamp(precacheStamp);
     if (!isUnusable &&
         targetDirectory.existsSync() &&
-        precacheStamp.existsSync()) {
+        precached != null &&
+        precached.containsAll(wantedEntries)) {
       await _ensureStableBranch(targetDirectory, revision: revision);
       markUsed(targetDirectory);
       return;
@@ -476,7 +580,12 @@ class ShorebirdFlutter {
       'Running ${lightCyan.wrap('flutter precache')}',
     );
 
-    final precacheArguments = ['precache', ...precacheArgs];
+    // Fetch only what the stamp lacks: `--android` is 700 MB that an
+    // earlier precache may have fetched already.
+    final missing = wanted
+        .where((artifact) => !(precached?.contains(artifact.name) ?? false))
+        .toSet();
+    final precacheArguments = ['precache', ...precacheArgs(missing)];
 
     // Flutter's launcher derives FLUTTER_ROOT from its own script path, so
     // `workingDirectory` cannot aim precache at [revision]. The vended binary
@@ -554,7 +663,17 @@ class ShorebirdFlutter {
       throw exception;
     }
     try {
-      precacheStamp.createSync();
+      // Re-read: a concurrent install may have recorded more meanwhile.
+      final entries = {
+        ...?_readPrecacheStamp(precacheStamp),
+        ...wantedEntries,
+      }.toList()..sort();
+      // Published by rename: an empty stamp reads as an older CLI's, which
+      // fetched everything, so a reader must never see this one half
+      // written.
+      File('${precacheStamp.path}.$pid.tmp')
+        ..writeAsStringSync('${entries.join('\n')}\n')
+        ..renameSync(precacheStamp.path);
     } on FileSystemException catch (error) {
       precacheProgress.fail('Failed to precache Flutter $version');
       final exception = CacheCorruptedException(
@@ -566,6 +685,93 @@ class ShorebirdFlutter {
     }
     precacheProgress.complete();
     markUsed(targetDirectory);
+  }
+
+  /// Installs Flutter [revision] with what a [releaseType] build of the
+  /// current project needs up front (see [FlutterArtifacts.forReleaseType]),
+  /// including [ensureLegacyFlutterJarArtifacts] for an Android build.
+  Future<void> installRevisionForBuild({
+    required String revision,
+    required ReleaseType releaseType,
+  }) async {
+    final artifacts = FlutterArtifacts.forReleaseType(releaseType);
+    await installRevision(revision: revision, artifacts: artifacts);
+    if (artifacts.contains(FlutterArtifacts.android)) {
+      await ensureLegacyFlutterJarArtifacts(revision: revision);
+    }
+  }
+
+  /// Fetches [FlutterArtifacts.androidLegacyFlutterJar] for installed
+  /// Flutter [revision] if a package of the current project references
+  /// `flutter.jar` (see [LegacyFlutterJarReference]), without which its
+  /// Gradle build fails.
+  ///
+  /// That is decided before the build, from the packages pub get resolved.
+  /// When nothing is resolved yet (a fresh CI clone), [runPubGet] runs
+  /// `flutter pub get` first, as the build would; otherwise the check is
+  /// skipped. A failed pub get is the build's to report.
+  Future<void> ensureLegacyFlutterJarArtifacts({
+    required String revision,
+    bool runPubGet = true,
+  }) async {
+    final projectRoot = shorebirdEnv.getShorebirdProjectRoot();
+    if (projectRoot == null) return;
+    final stamp = File(
+      p.join(_workingDirectory(revision: revision), precacheStampName),
+    );
+    final precached = _readPrecacheStamp(stamp) ?? const {};
+    if (precached.contains(FlutterArtifacts.androidLegacyFlutterJar.name)) {
+      return;
+    }
+    var plugins = LegacyFlutterJarReference.findInPackageConfig(projectRoot);
+    if (plugins == null && runPubGet) {
+      await _pubGet(revision: revision, projectRoot: projectRoot);
+      plugins = LegacyFlutterJarReference.findInPackageConfig(projectRoot);
+    }
+    if (plugins == null || plugins.isEmpty) return;
+    final verb = plugins.length == 1 ? 'references' : 'reference';
+    logger.info(
+      "${plugins.join(', ')} $verb flutter.jar, so Flutter's internal "
+      'Android artifacts are downloaded too.',
+    );
+    await installRevision(
+      revision: revision,
+      artifacts: {
+        FlutterArtifacts.android,
+        FlutterArtifacts.androidLegacyFlutterJar,
+      },
+    );
+  }
+
+  /// Runs `flutter pub get` with Flutter [revision] in [projectRoot]. Never
+  /// throws.
+  Future<void> _pubGet({
+    required String revision,
+    required Directory projectRoot,
+  }) async {
+    // Read outside the override: inside it, shorebirdEnv is the override.
+    final targetEnv = shorebirdEnv.copyWith(flutterRevisionOverride: revision);
+    final progress = logger.progress(
+      'Running ${lightCyan.wrap('flutter pub get')}',
+    );
+    try {
+      final result = await runScoped(
+        () => process.run(executable, [
+          'pub',
+          'get',
+        ], workingDirectory: projectRoot.path),
+        values: {shorebirdEnvRef.overrideWith(() => targetEnv)},
+      );
+      if (result.exitCode == ExitCode.success.code) {
+        progress.complete();
+      } else {
+        progress.fail('flutter pub get failed');
+        logger.detail('${result.stderr}');
+      }
+    } on Exception catch (error) {
+      progress.fail('flutter pub get failed');
+      logger.detail('$error');
+    }
   }
 
   /// A new temp directory named after [prefix], or null if one can't be

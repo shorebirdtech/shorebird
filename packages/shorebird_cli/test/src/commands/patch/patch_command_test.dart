@@ -190,6 +190,7 @@ void main() {
       registerFallbackValue(FakeCreateBuildRunRequest());
       registerFallbackValue(CreatePatchMetadata.forTest());
       registerFallbackValue(DeploymentTrack.stable);
+      registerFallbackValue(ReleaseType.android);
       registerFallbackValue(FakeDiffStatus());
       registerFallbackValue(Directory(''));
       registerFallbackValue(File(''));
@@ -453,8 +454,10 @@ void main() {
         () => shorebirdFlutter.getVersionAndRevision(),
       ).thenAnswer((_) async => flutterRevision);
       when(
-        () =>
-            shorebirdFlutter.installRevision(revision: any(named: 'revision')),
+        () => shorebirdFlutter.installRevisionForBuild(
+          revision: any(named: 'revision'),
+          releaseType: any(named: 'releaseType'),
+        ),
       ).thenAnswer((_) async => {});
       when(
         () => shorebirdFlutter.isInstalled(revision: any(named: 'revision')),
@@ -1760,8 +1763,9 @@ void main() {
               await runWithOverrides(() => command.createPatch(patcher));
 
               verifyInOrder([
-                () => shorebirdFlutter.installRevision(
+                () => shorebirdFlutter.installRevisionForBuild(
                   revision: release.flutterRevision,
+                  releaseType: any(named: 'releaseType'),
                 ),
                 () => shorebirdFlutter.getVersion(),
                 () => codePushClientWrapper.getReleaseArtifact(
@@ -2152,8 +2156,9 @@ A patch cannot change the Flutter version a release was built with. To fix this,
               ),
             );
             verifyNever(
-              () => shorebirdFlutter.installRevision(
+              () => shorebirdFlutter.installRevisionForBuild(
                 revision: any(named: 'revision'),
+                releaseType: any(named: 'releaseType'),
               ),
             );
             verifyNever(
@@ -2217,8 +2222,9 @@ A patch cannot change the Flutter version a release was built with. To fix this,
             ),
           );
           verifyNever(
-            () => shorebirdFlutter.installRevision(
+            () => shorebirdFlutter.installRevisionForBuild(
               revision: any(named: 'revision'),
+              releaseType: any(named: 'releaseType'),
             ),
           );
           verifyNever(
@@ -3820,8 +3826,9 @@ A patch cannot change the Flutter version a release was built with. To fix this,
 
       setUp(() {
         when(
-          () => shorebirdFlutter.installRevision(
+          () => shorebirdFlutter.installRevisionForBuild(
             revision: any(named: 'revision'),
+            releaseType: any(named: 'releaseType'),
           ),
         ).thenThrow(error);
       });
@@ -4357,26 +4364,29 @@ A patch cannot change the Flutter version a release was built with. To fix this,
           ]);
         });
 
-        group('when the pinned Flutter is not installed', () {
-          setUp(() {
-            when(
-              () => shorebirdFlutter.isInstalled(revision: flutterRevision),
-            ).thenReturn(false);
-          });
+        group('installing the pinned Flutter', () {
+          test(
+            'installs it for this platform before the guessing build',
+            () async {
+              await runWithOverrides(() => command.createPatch(patcher));
 
-          test('installs it before the guessing build', () async {
-            await runWithOverrides(() => command.createPatch(patcher));
-
-            verifyInOrder([
-              () => shorebirdFlutter.installRevision(revision: flutterRevision),
-              () => shorebirdFlutter.getVersionAndRevision(),
-              () => patcher.buildPatchArtifact(),
-            ]);
-          });
+              verifyInOrder([
+                () => shorebirdFlutter.installRevisionForBuild(
+                  revision: flutterRevision,
+                  releaseType: patcher.releaseType,
+                ),
+                () => shorebirdFlutter.getVersionAndRevision(),
+                () => patcher.buildPatchArtifact(),
+              ]);
+            },
+          );
 
           test('exits with a software error when the install fails', () async {
             when(
-              () => shorebirdFlutter.installRevision(revision: flutterRevision),
+              () => shorebirdFlutter.installRevisionForBuild(
+                revision: flutterRevision,
+                releaseType: any(named: 'releaseType'),
+              ),
             ).thenThrow(Exception('offline'));
 
             await expectLater(
@@ -4543,8 +4553,9 @@ A patch cannot change the Flutter version a release was built with. To fix this,
                 () => shorebirdEnv.copyWith(
                   flutterRevisionOverride: releaseFlutterRevision,
                 ),
-                () => shorebirdFlutter.installRevision(
+                () => shorebirdFlutter.installRevisionForBuild(
                   revision: releaseFlutterRevision,
+                  releaseType: any(named: 'releaseType'),
                 ),
                 () =>
                     patcher.buildPatchArtifact(releaseVersion: releaseVersion),
