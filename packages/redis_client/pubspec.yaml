@@ -13,7 +13,7 @@ dependencies:
   resp_client: ^1.2.0
 
 dev_dependencies:
-  test: ^1.33.0
+  test: ^1.34.0
 
 shorebird_ci:
   needs_redis: true
