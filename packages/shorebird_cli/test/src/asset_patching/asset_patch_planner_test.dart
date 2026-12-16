@@ -1,3 +1,5 @@
+// cspell:words mbtiles
+
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -40,6 +42,8 @@ void main() {
         expect(plan.entries, isEmpty);
         expect(plan.blobs, isEmpty);
         expect(plan.poisonKeys, isEmpty);
+        expect(plan.diffEntries, isEmpty);
+        expect(plan.ignoredEntries, isEmpty);
         expect(plan.totalBytes, 0);
         expect(plan.exceedsMaxBytes, isFalse);
       });
@@ -186,6 +190,143 @@ void main() {
             throwsFormatException,
           );
         }
+      });
+    });
+
+    group('diffEntries and formatting', () {
+      test(
+        'records added vs modified with releaseSize, patchSize, sizeDelta '
+        'sorted largest-first',
+        () {
+          final plan = planner.plan(
+            releaseAssets: {
+              'assets/shrunk.png': Uint8List(200),
+              'assets/grown.png': Uint8List(100),
+              'assets/same_size.bin': bytesOf('aaaa'),
+            },
+            patchAssets: {
+              'assets/shrunk.png': Uint8List(50),
+              'assets/grown.png': Uint8List(300),
+              'assets/new.png': Uint8List(150),
+              'assets/same_size.bin': bytesOf('bbbb'),
+            },
+          );
+
+          expect(plan.diffEntries, [
+            (
+              key: 'assets/grown.png',
+              changeKind: AssetChangeKind.modified,
+              releaseSize: 100,
+              patchSize: 300,
+              sizeDelta: 200,
+            ),
+            (
+              key: 'assets/new.png',
+              changeKind: AssetChangeKind.added,
+              releaseSize: null,
+              patchSize: 150,
+              sizeDelta: 150,
+            ),
+            (
+              key: 'assets/shrunk.png',
+              changeKind: AssetChangeKind.modified,
+              releaseSize: 200,
+              patchSize: 50,
+              sizeDelta: -150,
+            ),
+            (
+              key: 'assets/same_size.bin',
+              changeKind: AssetChangeKind.modified,
+              releaseSize: 4,
+              patchSize: 4,
+              sizeDelta: 0,
+            ),
+          ]);
+          expect(assetPlanNetDeltaBytes(plan), equals(200));
+          expect(formatAssetDiffLines(plan.diffEntries), [
+            '  ~ assets/grown.png (300 B, +200 B)',
+            '  + assets/new.png (150 B, +150 B)',
+            '  ~ assets/shrunk.png (50 B, -150 B)',
+            '  ~ assets/same_size.bin (4 B, 0 B)',
+          ]);
+        },
+      );
+
+      test('truncates diff lines after maxEntries with overflow count', () {
+        final patchAssets = {
+          for (var i = 0; i < 12; i++)
+            'assets/f_${i.toString().padLeft(2, '0')}.bin': Uint8List(100 + i),
+        };
+        final plan = planner.plan(
+          releaseAssets: const {},
+          patchAssets: patchAssets,
+        );
+        final lines = formatAssetDiffLines(plan.diffEntries);
+        expect(lines, hasLength(11));
+        expect(lines.first, contains('assets/f_11.bin'));
+        expect(lines.last, equals('  ... and 2 more'));
+      });
+    });
+
+    group('ignorePatterns', () {
+      test('matches *.mbtiles, assets/maps/**, **/, exact paths, and ?', () {
+        final plan = planner.plan(
+          releaseAssets: {
+            'assets/unchanged.mbtiles': bytesOf('same'),
+          },
+          patchAssets: {
+            'assets/unchanged.mbtiles': bytesOf('same'),
+            'assets/map.mbtiles': Uint8List(500),
+            'assets/maps/us/ca.bin': Uint8List(400),
+            'assets/maps_v2/keep.bin': Uint8List(20),
+            'assets/large.db': Uint8List(300),
+            'assets/deep/nested/skip.pak': Uint8List(250),
+            'assets/tile_1.png': Uint8List(100),
+            'assets/tile_12.png': Uint8List(30),
+            'assets/logo.png': Uint8List(10),
+          },
+          ignorePatterns: const [
+            ' ',
+            '*.mbtiles',
+            'assets/maps/**',
+            'assets/**/skip.pak',
+            'assets/large.db',
+            'assets/tile_?.png',
+          ],
+        );
+
+        expect(plan.entries.keys, [
+          'assets/logo.png',
+          'assets/maps_v2/keep.bin',
+          'assets/tile_12.png',
+        ]);
+        expect(plan.totalBytes, equals(60));
+        expect(plan.ignoredEntries, [
+          (key: 'assets/map.mbtiles', size: 500),
+          (key: 'assets/maps/us/ca.bin', size: 400),
+          (key: 'assets/large.db', size: 300),
+          (key: 'assets/deep/nested/skip.pak', size: 250),
+          (key: 'assets/tile_1.png', size: 100),
+        ]);
+        expect(
+          formatIgnoredAssetsSummary(plan.ignoredEntries),
+          equals(
+            'Skipped 5 ignored assets (1.51 KB): assets/map.mbtiles, '
+            'assets/maps/us/ca.bin, assets/large.db, '
+            'assets/deep/nested/skip.pak, assets/tile_1.png',
+          ),
+        );
+        expect(
+          formatIgnoredAssetsSummary(plan.ignoredEntries, maxListed: 2),
+          equals(
+            'Skipped 5 ignored assets (1.51 KB): assets/map.mbtiles, '
+            'assets/maps/us/ca.bin, ... and 3 more',
+          ),
+        );
+        expect(
+          formatIgnoredAssetsSummary([plan.ignoredEntries.first]),
+          equals('Skipped 1 ignored asset (500 B): assets/map.mbtiles'),
+        );
       });
     });
   });
