@@ -117,7 +117,7 @@ void main() {
       });
     });
 
-    test('never runs git through the shell', () async {
+    test('passes runInShell: false so cmd never sees the arguments', () async {
       // On Windows, `cmd /c` strips the `^` from `<rev>^{commit}`.
       await runWithOverrides(
         () => git.revParse(revision: 'abc^{commit}', directory: 'repo'),
