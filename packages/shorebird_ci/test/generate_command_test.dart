@@ -1954,7 +1954,10 @@ shorebird_ci:
         expect(mainYaml, contains('total_shards: 4'));
         expect(
           readWorkflow('_shorebird_ci_dart.yaml'),
-          contains('redis/redis-stack-server:latest'),
+          contains(
+            'mirror.gcr.io/redis/redis-stack-server@sha256:'
+            '798ab84d9f266936b034ab11c4d04a2b8e4b441884c5aa7d17ac951eefdf742a',
+          ),
         );
       },
     );

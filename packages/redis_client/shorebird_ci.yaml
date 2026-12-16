@@ -4,5 +4,4 @@
 pre:
   - name: 🐳 Run Redis
     run: |
-      docker pull redis/redis-stack-server:latest
-      docker run --name test_redis -d -p 6379:6379 --rm -e REDIS_ARGS="--requirepass password" redis/redis-stack-server:latest
+      docker run --name test_redis -d -p 6379:6379 --rm -e REDIS_ARGS="--requirepass password" mirror.gcr.io/redis/redis-stack-server@sha256:798ab84d9f266936b034ab11c4d04a2b8e4b441884c5aa7d17ac951eefdf742a # 7.4.0-v8
