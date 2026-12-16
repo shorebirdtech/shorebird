@@ -41,8 +41,8 @@ jobs:
   actionlint:
     name: 🔍 Lint Workflows
     runs-on: ubuntu-latest
-    # The image pull from Docker Hub is the only network step; bound it so a
-    # Docker Hub stall fails fast instead of holding the required check.
+    # The image pull is the only network step; bound it so a registry stall
+    # fails fast instead of holding the required check.
     timeout-minutes: 5
     steps:
       - name: 📚 Git Checkout
@@ -53,9 +53,11 @@ jobs:
       # Catches a workflow GitHub would refuse to start (it fails such a
       # workflow's runs with no jobs and no error on the PR), plus shellcheck
       # over every run: script. The image bundles shellcheck; config is in
-      # .github/actionlint.yaml.
+      # .github/actionlint.yaml. Pulled through mirror.gcr.io, Google's Docker
+      # Hub cache: anonymous Docker Hub pulls from shared runner IPs hit its
+      # rate limit (429). The digest pins the same image either way.
       - name: 🔍 Run actionlint
-        run: docker run --rm -v "${GITHUB_WORKSPACE}:/repo" --workdir /repo rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color # 1.7.12
+        run: docker run --rm -v "${GITHUB_WORKSPACE}:/repo" --workdir /repo mirror.gcr.io/rhysd/actionlint@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -color # 1.7.12
 
   changes:
     runs-on: ubuntu-latest
