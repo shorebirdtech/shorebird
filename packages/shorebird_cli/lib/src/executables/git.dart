@@ -62,6 +62,12 @@ class Git {
       executable,
       arguments,
       workingDirectory: workingDirectory,
+      // Never through `cmd /c` on Windows: cmd treats `^` as its escape
+      // character and strips it, so `<rev>^{commit}` reaches git as
+      // `<rev>{commit}`, and `&`, `|`, `<`, `>` in a path split the command.
+      // Git for Windows puts git.exe on PATH, which CreateProcessW finds
+      // without the shell.
+      runInShell: false,
     );
     if (result.exitCode != 0) {
       final stderr = '${result.stderr}';
