@@ -633,6 +633,21 @@ Tools • Dart 3.0.6 • DevTools 2.23.1''';
           completion(equals('3.10.6 (${flutterRevision.substring(0, 10)})')),
         );
       });
+
+      test('returns the revision alone when it maps to no version', () async {
+        when(
+          () => git.forEachRef(
+            directory: any(named: 'directory'),
+            contains: any(named: 'contains'),
+            format: any(named: 'format'),
+            pattern: any(named: 'pattern'),
+          ),
+        ).thenAnswer((_) async => '');
+        await expectLater(
+          runWithOverrides(shorebirdFlutter.getVersionAndRevision),
+          completion(equals('revision ${flutterRevision.substring(0, 10)}')),
+        );
+      });
     });
 
     group('resolveFlutterRevision', () {

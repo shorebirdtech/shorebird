@@ -1075,7 +1075,8 @@ class ShorebirdFlutter {
   }
 
   /// Returns the current Shorebird Flutter version and revision, or only the
-  /// revision when it maps to no version or the version check fails.
+  /// revision when it maps to no version or the version lookup fails (the
+  /// revision is what was built with either way).
   Future<String> getVersionAndRevision() async {
     String? version;
 
