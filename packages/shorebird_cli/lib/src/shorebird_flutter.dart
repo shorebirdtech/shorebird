@@ -282,9 +282,8 @@ class ShorebirdFlutter {
     required String revision,
     required String? version,
   }) async {
-    final installProgress = logger.progress(
-      'Installing Flutter $version (${shortRevisionString(revision)})',
-    );
+    final flutterLabel = formatVersion(revision: revision, version: version);
+    final installProgress = logger.progress('Installing Flutter $flutterLabel');
 
     // Carries this instant, so no earlier run's staging directory can share
     // the name and no directory has to be cleared before the clone.
@@ -337,8 +336,7 @@ class ShorebirdFlutter {
         return;
       }
 
-      final short = shortRevisionString(revision);
-      installProgress.fail('Failed to install Flutter $version ($short)');
+      installProgress.fail('Failed to install Flutter $flutterLabel');
       logger.err('$error');
       deleteIgnoringErrors(stagingDirectory);
       rethrow;
@@ -1067,19 +1065,24 @@ class ShorebirdFlutter {
   /// Given a revision and a version, formats them into a single string.
   ///
   /// e.g. 3.16.3 and b9b2390296b9b2390296 -> 3.16.3 (b9b2390296)
+  ///
+  /// A revision no release version names (a commit passed as
+  /// `--flutter-version`) is shown as `revision b9b2390296`, so messages read
+  /// "Flutter revision b9b2390296" rather than "Flutter unknown (...)".
   String formatVersion({required String revision, required String? version}) {
-    return '${version ?? 'unknown'} (${shortRevisionString(revision)})';
+    final short = shortRevisionString(revision);
+    return version == null ? 'revision $short' : '$version ($short)';
   }
 
-  /// Returns the current Shorebird Flutter version and revision.
-  /// Returns unknown if the version check fails.
+  /// Returns the current Shorebird Flutter version and revision, or only the
+  /// revision when it maps to no version or the version check fails.
   Future<String> getVersionAndRevision() async {
-    late final String? version;
+    String? version;
 
     try {
       version = await getVersionString();
     } on Exception {
-      version = 'unknown';
+      version = null;
     }
 
     return formatVersion(

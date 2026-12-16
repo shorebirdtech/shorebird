@@ -619,10 +619,10 @@ Tools • Dart 3.0.6 • DevTools 2.23.1''';
           );
         });
 
-        test('returns unknown (<revision>)', () async {
+        test('returns revision <revision>', () async {
           await expectLater(
             runWithOverrides(shorebirdFlutter.getVersionAndRevision),
-            completion(equals('unknown (${flutterRevision.substring(0, 10)})')),
+            completion(equals('revision ${flutterRevision.substring(0, 10)}')),
           );
         });
       });
@@ -2609,6 +2609,38 @@ origin/flutter_release/3.47.9''';
         ).called(1);
       });
 
+      test('names the revision alone when it maps to no version', () async {
+        when(
+          () => git.forEachRef(
+            directory: any(named: 'directory'),
+            contains: any(named: 'contains'),
+            format: any(named: 'format'),
+            pattern: any(named: 'pattern'),
+          ),
+        ).thenAnswer((_) async => '');
+        final exception = Exception('oops');
+        when(
+          () => git.checkout(
+            directory: any(named: 'directory'),
+            revision: any(named: 'revision'),
+            branch: any(named: 'branch'),
+          ),
+        ).thenThrow(exception);
+
+        await expectLater(
+          runWithOverrides(
+            () => shorebirdFlutter.installRevision(revision: revision),
+          ),
+          throwsA(exception),
+        );
+        verify(
+          () => logger.progress('Installing Flutter revision test-revis'),
+        ).called(1);
+        verify(
+          () => progress.fail('Failed to install Flutter revision test-revis'),
+        ).called(1);
+      });
+
       group('when precache throws', () {
         setUp(() {
           when(
@@ -3159,7 +3191,7 @@ origin/flutter_release/3.47.9''';
       });
 
       group('when version is null', () {
-        test('returns unknown for the version', () {
+        test('returns the revision alone', () {
           expect(
             runWithOverrides(
               () => shorebirdFlutter.formatVersion(
@@ -3167,7 +3199,7 @@ origin/flutter_release/3.47.9''';
                 revision: '771d07b2cf97cf107bae6eeedcf41bdc9db772fa',
               ),
             ),
-            equals('unknown (771d07b2cf)'),
+            equals('revision 771d07b2cf'),
           );
         });
       });
