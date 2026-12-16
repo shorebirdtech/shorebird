@@ -1003,12 +1003,19 @@ ${hasSubmodules ? '          submodules: recursive\n' : ''}          persist-cre
         type: boolean
 ''';
 
-  static const _staticRedisStep = '''
+  /// Pulled through mirror.gcr.io, Google's Docker Hub cache, because
+  /// anonymous Docker Hub pulls from shared runner IPs hit its rate limit
+  /// (429). Pinned by digest (7.4.0-v8); a new digest must resolve on
+  /// mirror.gcr.io too, which caches only images people pull.
+  static const _redisImage =
+      'mirror.gcr.io/redis/redis-stack-server@sha256:798ab84d9f266936b034ab11c4d04a2b8e4b441884c5aa7d17ac951eefdf742a';
+
+  static const _staticRedisStep =
+      '''
       - name: 🐳 Run Redis
         if: inputs.needs_redis
         run: |
-          docker pull redis/redis-stack-server:latest
-          docker run --name test_redis -d -p 6379:6379 --rm -e REDIS_ARGS="--requirepass password" redis/redis-stack-server:latest
+          docker run --name test_redis -d -p 6379:6379 --rm -e REDIS_ARGS="--requirepass password" $_redisImage # 7.4.0-v8
 ''';
 
   static const _staticBlocToolsSetupStep =
