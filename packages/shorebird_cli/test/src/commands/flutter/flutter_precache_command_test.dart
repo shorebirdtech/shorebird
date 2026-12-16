@@ -224,7 +224,7 @@ void main() {
       await runWithOverrides(command.run);
       verify(
         () => logger.info(
-          '✅ Flutter pinned1234 is installed and ready to build with.',
+          '✅ Flutter revision pinned1234 is installed and ready to build with.',
         ),
       ).called(1);
     });
