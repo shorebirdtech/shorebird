@@ -158,6 +158,7 @@ jobs:
               - bin/**
               - scripts/patch_e2e.dart
               - scripts/e2e_helpers.dart
+              - scripts/install_android_sdk_packages.sh
               - scripts/no_android_sdk_downloads.sh
               - packages/dex/**
               - packages/elf/**
@@ -246,9 +247,8 @@ jobs:
       # The packages the pinned Flutter's build downloads otherwise; see
       # e2e.yaml's patch job.
       - name: 🤖 Install Android SDK Packages
-        timeout-minutes: 10
-        run: |
-          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --install "ndk;28.2.13676358"
+        timeout-minutes: 17
+        run: ./scripts/install_android_sdk_packages.sh "ndk;28.2.13676358"
 
       # e2e.yaml's android_signing cache (same app template and pinned
       # Flutter), saved on main. Restore only: a PR's own save is usable by
