@@ -40,7 +40,7 @@ class Browser {
       _ when platform.isMacOS => ('open', [url.toString()]),
       // `start` is a cmd builtin that treats `&` as a command separator, so
       // hand the URL to the shell's protocol handler directly instead.
-      // rundll32.exe is on PATH, so it runs without cmd (see runInShell).
+      // CreateProcess finds rundll32.exe in System32 without cmd.
       _ when platform.isWindows => (
         'rundll32',
         ['url.dll,FileProtocolHandler', url.toString()],
