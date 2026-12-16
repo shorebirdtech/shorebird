@@ -6,25 +6,22 @@ cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkisha
 
 ## 1.6.158 (December 16, 2026)
 
-- ❓ Fix(shorebird_cli): match asset limit failures by error code
-- ❓ Chore: prepare for release 1.6.157
-- ❓ Feat(shorebird_cli): precache only the platform being built, without
-  Flutter's internal Android artifacts
-- ❓ Fix(deps): bump the dart-deps group with 4 updates
-- ❓ Fix(shorebird_cli): skip NativeAssetsManifest.json in asset patches
-- ❓ Feat(shorebird_cli): add optional assets config to shorebird.yaml
-- ❓ Feat(shorebird_cli): expose skipped native file list on DiffStatus
-- ❓ Chore: make Flutter 3.50.3 the CLI's default Flutter
-- ❓ Feat(shorebird_cli): add asset ignore globs and per-file size deltas
-- ❓ Chore: release Flutter 3.50.3-rc5
-- ❓ Ci(shorebird): release PRs always run the engine unit tests
-- ❓ Feat(shorebird): 64 crash frames, bg isolate and FlutterError hooks
-- ❓ Shorebird: publish the Dart SDK also as .tar.xz and fetch it first
-- ❓ Chore: bump Dart to 9bd1383
-- ❓ Feat(updater): 64 crash frames, host image kind, and unlock arming
-- ❓ Feat(vm): add Dart_SetUnhandledExceptionCallback for isolates
-- ❓ Fix(vm): transition sim->CPU on direct BL to linked Dart functions
-- ❓ Fix(vm): fix mixed-mode FFI safepoint leak and EnterSafepoint stub
+- ✨ The first build on a new Flutter version downloads far less: only the
+  artifacts for the platform being built, without Flutter's internal Android
+  files unless a plugin needs them, plus a smaller Dart SDK download
+- ✨ Crash reports keep up to 64 frames, capture uncaught exceptions in
+  background isolates, and name host app frames on Android, whose arm64 release
+  builds now keep frame pointers for native unwinding
+- 🐛 iOS apps launched before the device's first unlock capture crashes once it
+  unlocks
+- 🐛 Patched iOS and macOS apps no longer hang or slow down when patch code
+  calls unchanged Dart functions
+- 🐛 Patched iOS and macOS apps no longer crash when an error unwinds out of an
+  FFI call
+- 🐛 Asset patches no longer fail when Flutter regenerates
+  `NativeAssetsManifest.json`
+- 🐛 Uploads rejected with a generic HTTP 413 show the server's error instead of
+  a misleading asset size limit message
 
 Flutter 3.50.3 and Dart 3.14.3.
 
