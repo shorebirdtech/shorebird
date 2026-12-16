@@ -8,6 +8,43 @@ part of 'shorebird_yaml.dart';
 // JsonSerializableGenerator
 // **************************************************************************
 
+AssetsConfig _$AssetsConfigFromJson(Map json) => $checkedCreate(
+  'AssetsConfig',
+  json,
+  ($checkedConvert) {
+    $checkKeys(
+      json,
+      allowedKeys: const ['ignore', 'warn_size_bytes', 'max_size_bytes'],
+    );
+    final val = AssetsConfig(
+      ignore: $checkedConvert(
+        'ignore',
+        (v) => (v as List<dynamic>?)?.map((e) => e as String).toList(),
+      ),
+      warnSizeBytes: $checkedConvert(
+        'warn_size_bytes',
+        (v) => (v as num?)?.toInt(),
+      ),
+      maxSizeBytes: $checkedConvert(
+        'max_size_bytes',
+        (v) => (v as num?)?.toInt(),
+      ),
+    );
+    return val;
+  },
+  fieldKeyMap: const {
+    'warnSizeBytes': 'warn_size_bytes',
+    'maxSizeBytes': 'max_size_bytes',
+  },
+);
+
+Map<String, dynamic> _$AssetsConfigToJson(AssetsConfig instance) =>
+    <String, dynamic>{
+      'ignore': instance.ignore,
+      'warn_size_bytes': instance.warnSizeBytes,
+      'max_size_bytes': instance.maxSizeBytes,
+    };
+
 ShorebirdYaml _$ShorebirdYamlFromJson(Map json) => $checkedCreate(
   'ShorebirdYaml',
   json,
@@ -22,6 +59,7 @@ ShorebirdYaml _$ShorebirdYamlFromJson(Map json) => $checkedCreate(
         'patch_verification',
         'crash_reporting',
         'flutter_version',
+        'assets',
       ],
     );
     final val = ShorebirdYaml(
@@ -38,6 +76,10 @@ ShorebirdYaml _$ShorebirdYamlFromJson(Map json) => $checkedCreate(
       ),
       crashReporting: $checkedConvert('crash_reporting', (v) => v as bool?),
       flutterVersionValue: $checkedConvert('flutter_version', (v) => v),
+      assets: $checkedConvert(
+        'assets',
+        (v) => v == null ? null : AssetsConfig.fromJson(v as Map),
+      ),
     );
     return val;
   },
@@ -60,6 +102,7 @@ Map<String, dynamic> _$ShorebirdYamlToJson(
   'auto_update': instance.autoUpdate,
   'patch_verification': _$PatchVerificationEnumMap[instance.patchVerification],
   'crash_reporting': instance.crashReporting,
+  'assets': instance.assets?.toJson(),
 };
 
 const _$PatchVerificationEnumMap = {
