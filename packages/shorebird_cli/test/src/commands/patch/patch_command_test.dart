@@ -6426,6 +6426,16 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
             },
             blobs: <AssetUploadBlob>[],
             poisonKeys: <String>{},
+            diffEntries: <AssetDiffEntry>[
+              (
+                key: 'assets/huge.bin',
+                changeKind: AssetChangeKind.added,
+                releaseSize: null,
+                patchSize: overCapBytes,
+                sizeDelta: overCapBytes,
+              ),
+            ],
+            ignoredEntries: <IgnoredAssetEntry>[],
             totalBytes: overCapBytes,
             maxBytes: defaultMaxAssetBytes,
             exceedsMaxBytes: true,
@@ -6829,5 +6839,6 @@ class _FixedAssetPatchPlanner extends AssetPatchPlanner {
     required Map<String, Uint8List> releaseAssets,
     required Map<String, Uint8List> patchAssets,
     int maxBytes = defaultMaxAssetBytes,
+    Iterable<String> ignorePatterns = const [],
   }) => _plan;
 }
