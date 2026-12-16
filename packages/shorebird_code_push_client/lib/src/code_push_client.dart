@@ -909,6 +909,7 @@ class CodePushClient {
     required String flutterRevision,
     String? flutterVersion,
     String? displayName,
+    List<String>? patchGroups,
   }) async {
     final response = await _httpClient.post(
       Uri.parse('$_v1/apps/$appId/releases'),
@@ -917,6 +918,7 @@ class CodePushClient {
         'flutter_revision': flutterRevision,
         'flutter_version': ?flutterVersion,
         'display_name': ?displayName,
+        'patch_groups': ?patchGroups,
       }),
     );
 
@@ -935,6 +937,7 @@ class CodePushClient {
     required ReleasePlatform platform,
     required ReleaseStatus status,
     Json? metadata,
+    List<String>? patchGroups,
   }) async {
     final response = await _httpClient.patch(
       Uri.parse('$_v1/apps/$appId/releases/$releaseId'),
@@ -943,6 +946,7 @@ class CodePushClient {
           status: status,
           platform: platform,
           metadata: metadata,
+          patchGroups: patchGroups,
         ).toJson(),
       ),
     );
@@ -950,6 +954,185 @@ class CodePushClient {
     if (!response.isSuccess) {
       throw _parseErrorResponse(response.statusCode, response.body);
     }
+  }
+
+  /// Lists all patch groups for [appId], newest first, following every page.
+  Future<List<PatchGroup>> getPatchGroups({required String appId}) =>
+      _getEveryPage(
+        Uri.parse('$_v1/apps/$appId/patch-groups'),
+        (json) {
+          final page = GetPatchGroupsResponse.fromJson(json);
+          return (items: page.patchGroups, nextCursor: page.nextCursor);
+        },
+      );
+
+  /// Fetches a single patch group named [groupName] for [appId].
+  Future<PatchGroup> getPatchGroup({
+    required String appId,
+    required String groupName,
+  }) async {
+    final encodedGroupName = Uri.encodeComponent(groupName);
+    final response = await _httpClient.get(
+      Uri.parse('$_v1/apps/$appId/patch-groups/$encodedGroupName'),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+    final body = json.decode(response.body) as Map<String, dynamic>;
+    return GetPatchGroupResponse.fromJson(body).patchGroup;
+  }
+
+  /// Adds releases by [releaseIds] or [releaseVersions] to [groupName] in
+  /// [appId], creating the patch group if it does not yet exist.
+  Future<PatchGroup> addReleasesToPatchGroup({
+    required String appId,
+    required String groupName,
+    List<int>? releaseIds,
+    List<String>? releaseVersions,
+  }) async {
+    final encodedGroupName = Uri.encodeComponent(groupName);
+    final response = await _httpClient.post(
+      Uri.parse('$_v1/apps/$appId/patch-groups/$encodedGroupName/releases'),
+      body: json.encode(
+        AddPatchGroupReleasesRequest(
+          releaseIds: releaseIds,
+          releaseVersions: releaseVersions,
+        ).toJson(),
+      ),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+    final body = json.decode(response.body) as Map<String, dynamic>;
+    return AddPatchGroupReleasesResponse.fromJson(body).patchGroup;
+  }
+
+  /// Removes [releaseId] from patch group [groupName] in [appId].
+  Future<void> removeReleaseFromPatchGroup({
+    required String appId,
+    required String groupName,
+    required int releaseId,
+  }) async {
+    final encodedGroupName = Uri.encodeComponent(groupName);
+    final response = await _httpClient.delete(
+      Uri.parse(
+        '$_v1/apps/$appId/patch-groups/$encodedGroupName/releases/$releaseId',
+      ),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+  }
+
+  /// Promotes each active member release's latest uploaded patch in
+  /// [groupName] to [channel].
+  Future<PromotePatchGroupResponse> promotePatchGroup({
+    required String appId,
+    required String groupName,
+    required String channel,
+    double? rolloutPercentage,
+    List<ReleasePlatform>? platforms,
+    String? breakGlassReason,
+  }) async {
+    final encodedGroupName = Uri.encodeComponent(groupName);
+    final response = await _httpClient.post(
+      Uri.parse('$_v1/apps/$appId/patch-groups/$encodedGroupName/promote'),
+      body: json.encode(
+        PromotePatchGroupRequest(
+          channel: channel,
+          rolloutPercentage: rolloutPercentage,
+          platforms: platforms,
+          breakGlassReason: breakGlassReason,
+        ).toJson(),
+      ),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+    final body = json.decode(response.body) as Map<String, dynamic>;
+    return PromotePatchGroupResponse.fromJson(body);
+  }
+
+  /// Raises the rollout percentage for each active member release's latest
+  /// patch in [groupName].
+  Future<SetPatchGroupRolloutResponse> setPatchGroupRollout({
+    required String appId,
+    required String groupName,
+    required double rolloutPercentage,
+    List<ReleasePlatform>? platforms,
+    String? breakGlassReason,
+  }) async {
+    final encodedGroupName = Uri.encodeComponent(groupName);
+    final response = await _httpClient.put(
+      Uri.parse('$_v1/apps/$appId/patch-groups/$encodedGroupName/rollout'),
+      body: json.encode(
+        SetPatchGroupRolloutRequest(
+          rolloutPercentage: rolloutPercentage,
+          platforms: platforms,
+          breakGlassReason: breakGlassReason,
+        ).toJson(),
+      ),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+    final body = json.decode(response.body) as Map<String, dynamic>;
+    return SetPatchGroupRolloutResponse.fromJson(body);
+  }
+
+  /// Rolls back each patched member release's latest patch in [groupName].
+  Future<RollbackPatchGroupResponse> rollbackPatchGroup({
+    required String appId,
+    required String groupName,
+    List<ReleasePlatform>? platforms,
+  }) async {
+    final encodedGroupName = Uri.encodeComponent(groupName);
+    final response = await _httpClient.post(
+      Uri.parse('$_v1/apps/$appId/patch-groups/$encodedGroupName/rollback'),
+      body: platforms == null
+          ? null
+          : json.encode(
+              RollbackPatchGroupRequest(platforms: platforms).toJson(),
+            ),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+    final body = json.decode(response.body) as Map<String, dynamic>;
+    return RollbackPatchGroupResponse.fromJson(body);
+  }
+
+  /// Rolls forward each active member release's latest patch in [groupName].
+  Future<RollforwardPatchGroupResponse> rollforwardPatchGroup({
+    required String appId,
+    required String groupName,
+    List<ReleasePlatform>? platforms,
+    String? breakGlassReason,
+  }) async {
+    final encodedGroupName = Uri.encodeComponent(groupName);
+    final response = await _httpClient.post(
+      Uri.parse('$_v1/apps/$appId/patch-groups/$encodedGroupName/rollforward'),
+      body: platforms == null && breakGlassReason == null
+          ? null
+          : json.encode(
+              RollforwardPatchGroupRequest(
+                platforms: platforms,
+                breakGlassReason: breakGlassReason,
+              ).toJson(),
+            ),
+    );
+
+    if (!response.isSuccess) {
+      throw _parseErrorResponse(response.statusCode, response.body);
+    }
+    final body = json.decode(response.body) as Map<String, dynamic>;
+    return RollforwardPatchGroupResponse.fromJson(body);
   }
 
   /// Deletes the release with the provided [releaseId], along with every

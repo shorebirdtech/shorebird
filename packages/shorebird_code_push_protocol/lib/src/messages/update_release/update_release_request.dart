@@ -14,6 +14,7 @@ class UpdateReleaseRequest {
     this.platform,
     this.metadata,
     this.notes,
+    this.patchGroups,
   });
 
   /// Converts a `Map<String, dynamic>` to a [UpdateReleaseRequest].
@@ -26,6 +27,7 @@ class UpdateReleaseRequest {
         platform: ReleasePlatform.maybeFromJson(json['platform'] as String?),
         metadata: json['metadata'] as Map<String, dynamic>?,
         notes: json['notes'] as String?,
+        patchGroups: (json['patch_groups'] as List?)?.cast<String>(),
       ),
     );
   }
@@ -56,6 +58,10 @@ class UpdateReleaseRequest {
   /// not be updated.
   final String? notes;
 
+  /// Optional patch group names to attach to the release. If null or empty,
+  /// patch group membership is not modified.
+  final List<String>? patchGroups;
+
   /// Converts a [UpdateReleaseRequest] to a `Map<String, dynamic>`.
   Map<String, dynamic> toJson() {
     return {
@@ -63,6 +69,7 @@ class UpdateReleaseRequest {
       'platform': ?platform?.toJson(),
       'metadata': ?metadata,
       'notes': ?notes,
+      'patch_groups': ?patchGroups,
     };
   }
 
@@ -72,6 +79,7 @@ class UpdateReleaseRequest {
     platform,
     mapHash(metadata),
     notes,
+    listHash(patchGroups),
   ]);
 
   @override
@@ -81,6 +89,7 @@ class UpdateReleaseRequest {
         status == other.status &&
         platform == other.platform &&
         mapsEqual(metadata, other.metadata) &&
-        notes == other.notes;
+        notes == other.notes &&
+        listsEqual(patchGroups, other.patchGroups);
   }
 }
