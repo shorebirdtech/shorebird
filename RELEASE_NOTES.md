@@ -4,6 +4,27 @@
 cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkishan appbundle proto tlsv kingdomseed Peetee Aditya serde bipatch GLES lipo impellerc cmdline symbolicate VoiceOver OverlayPortal Reorderable XCUITest rustls webpki xcconfig boringssl NSURLSession HttpURLConnection DWARF dSYM notarization ContextMenuButtonKind monorepos symlinked GHSA
  -->
 
+## 1.6.158 (December 16, 2026)
+
+- ✨ The first build on a new Flutter version downloads far less: only the
+  artifacts for the platform being built, without Flutter's internal Android
+  files unless a plugin needs them, plus a smaller Dart SDK download
+- ✨ Crash reports keep up to 64 frames, capture uncaught exceptions in
+  background isolates, and name host app frames on Android, whose arm64 release
+  builds now keep frame pointers for native unwinding
+- 🐛 iOS apps launched before the device's first unlock capture crashes once it
+  unlocks
+- 🐛 Patched iOS and macOS apps no longer hang or slow down when patch code
+  calls unchanged Dart functions
+- 🐛 Fixed a crash, sometimes at launch, in iOS apps when an error unwinds out of
+  an FFI call, even with no patch installed (#4549)
+- 🐛 Asset patches no longer fail when Flutter regenerates
+  `NativeAssetsManifest.json`
+- 🐛 Uploads rejected with a generic HTTP 413 show the server's error instead of
+  a misleading asset size limit message
+
+Flutter 3.50.3 and Dart 3.14.3.
+
 ## 1.6.157 (December 15, 2026)
 
 - ✨ Crash reports show source file and line for Dart frames, and name more
