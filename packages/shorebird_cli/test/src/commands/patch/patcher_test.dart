@@ -905,6 +905,60 @@ void main() {
           expect(userDir.existsSync(), isTrue);
         },
       );
+
+      test(
+        'uses provided debugInfoFiles instead of reading the shared '
+        '--split-debug-info directory',
+        () async {
+          debugInfo().writeAsStringSync('overwritten by later build');
+          final stagedDir = Directory.systemTemp.createTempSync();
+          addTearDown(() => stagedDir.deleteSync(recursive: true));
+          final stagedFile = File(
+            p.join(stagedDir.path, 'staged.test-arm64.symbols'),
+          )..writeAsStringSync('staged symbols for release 1');
+
+          await runWithOverrides(
+            () => patcher.uploadSymbolArtifacts(
+              appId: appId,
+              patchId: patchId,
+              architectures: const [Arch.arm64],
+              debugInfoFiles: {Arch.arm64: stagedFile},
+            ),
+          );
+
+          verify(
+            () => symbolExtractor.writeIndex(
+              debugInfo: any(
+                named: 'debugInfo',
+                that: isA<File>().having(
+                  (f) => f.path,
+                  'path',
+                  equals(stagedFile.path),
+                ),
+              ),
+              output: any(
+                named: 'output',
+                that: isA<File>().having(
+                  (f) => f.path,
+                  'path',
+                  equals(p.setExtension(stagedFile.path, '.sbsymbols')),
+                ),
+              ),
+              image: SymbolImage.vmcode,
+            ),
+          ).called(1);
+          verify(
+            () => codePushClientWrapper.createPatchSymbols(
+              appId: appId,
+              patchId: patchId,
+              platform: ReleasePlatform.ios,
+              arch: Arch.arm64.arch,
+              format: SymbolsFormat.sbsymbols,
+              symbols: any(named: 'symbols'),
+            ),
+          ).called(1);
+        },
+      );
     });
 
     group('createDiffBundle', () {

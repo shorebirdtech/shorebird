@@ -7,6 +7,7 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 import 'package:scoped_deps/scoped_deps.dart';
+import 'package:shorebird_cli/src/api_error_exit.dart';
 import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/artifact_builder/build_trace_session.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
@@ -124,6 +125,13 @@ class PatchCommand extends ShorebirdCommand {
 The version of the associated release (e.g. "1.0.0").
 If you are building an xcframework or aar, this number needs to match the host app's release version.
 To target the latest release (e.g. the release that was most recently updated) use --release-version=latest.''',
+      )
+      ..addOption(
+        patchGroupArgName,
+        valueHelp: 'name',
+        help:
+            'Patch every active release in this patch group, or the single '
+            'member named by --release-version.',
       )
       ..addFlag(
         'allow-native-diffs',
@@ -293,6 +301,9 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
 
   /// The option naming an existing patch to add this build to.
   static const addToPatchArgName = 'add-to-patch';
+
+  /// The option naming a patch group whose active releases should be patched.
+  static const patchGroupArgName = 'patch-group';
 
   /// The options that set where and to whom a new patch is published, and
   /// what it links to, which a patch being added to already has.
@@ -483,7 +494,18 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
     ).error;
     if (scheduleError != null) usageException(scheduleError);
 
+    final patchGroupRaw = results[patchGroupArgName] as String?;
+    final patchGroupName = patchGroupRaw?.trim();
+    if (patchGroupName != null && patchGroupName.isEmpty) {
+      usageException('--$patchGroupArgName cannot be empty.');
+    }
+
     if (results[addToPatchArgName] case final String value) {
+      if (patchGroupName != null) {
+        usageException(
+          '--$addToPatchArgName cannot be used with --$patchGroupArgName.',
+        );
+      }
       _assertCanAddToPatch(value: value, releaseTypes: releaseTypes);
     }
 
@@ -538,31 +560,39 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
     _snapshotPubspecLock();
     final published = <PublishedPatch>[];
     try {
-      for (final (index, releaseType) in releaseTypes.indexed) {
-        try {
-          final result = await _recordPatchRun(_resolvePatcher(releaseType));
-          if (result != null) published.add(result);
-        } catch (_) {
-          if (published.any((p) => !p.alreadyPublished)) {
-            final unfinished = releaseTypes.skip(index).toList();
-            if (isJsonMode) {
-              // A random key is not derived again on a rerun, so a script
-              // needs it to finish the remaining platforms under one number.
-              read(jsonEnvelopeTrackerRef, orElse: () => null)?.errorData = {
-                'link_key': _link.key,
-                'patches': [for (final p in published) p.toJson()],
-                'unfinished_platforms': [
-                  for (final r in unfinished) r.cliName,
-                ],
-              };
-            } else {
-              _logPublished(published);
-              if (_link.source == PatchLinkSource.random) {
-                _logResumeCommand(unfinished: unfinished);
+      if (patchGroupName != null) {
+        await _runPatchGroup(
+          groupName: patchGroupName,
+          releaseTypes: releaseTypes,
+          published: published,
+        );
+      } else {
+        for (final (index, releaseType) in releaseTypes.indexed) {
+          try {
+            final result = await _recordPatchRun(_resolvePatcher(releaseType));
+            if (result != null) published.add(result);
+          } catch (_) {
+            if (published.any((p) => !p.alreadyPublished)) {
+              final unfinished = releaseTypes.skip(index).toList();
+              if (isJsonMode) {
+                // A random key is not derived again on a rerun, so a script
+                // needs it to finish the remaining platforms under one number.
+                read(jsonEnvelopeTrackerRef, orElse: () => null)?.errorData = {
+                  'link_key': _link.key,
+                  'patches': [for (final p in published) p.toJson()],
+                  'unfinished_platforms': [
+                    for (final r in unfinished) r.cliName,
+                  ],
+                };
+              } else {
+                _logPublished(published);
+                if (_link.source == PatchLinkSource.random) {
+                  _logResumeCommand(unfinished: unfinished);
+                }
               }
             }
+            rethrow;
           }
-          rethrow;
         }
       }
     } finally {
@@ -571,7 +601,7 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
 
     if (results['dry-run'] == true) {
       if (isJsonMode && _dryRunResults.isNotEmpty) {
-        if (_dryRunResults.length == 1) {
+        if (_dryRunResults.length == 1 && patchGroupName == null) {
           emitJsonSuccess({
             'dry_run': true,
             'app_id': appId,
@@ -582,6 +612,7 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
           emitJsonSuccess({
             'dry_run': true,
             'app_id': appId,
+            'patch_group': ?patchGroupName,
             'patches': _dryRunResults,
             'add_to_patch': ?addToPatchNumber,
           });
@@ -594,6 +625,7 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
     if (isJsonMode) {
       emitJsonSuccess({
         'app_id': appId,
+        'patch_group': ?patchGroupName,
         'track': track.channel,
         'rollout_percentage':
             _patchToAddTo?.rolloutPercentage ??
@@ -923,15 +955,179 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
     }
   }
 
-  /// Creates the patch for [patcher] with [createPatch], recording the run in
-  /// the app's build history.
-  Future<PublishedPatch?> _recordPatchRun(Patcher patcher) {
+  /// Runs a sequential 2-phase atomic patch for [groupName]: builds and
+  /// validates every target release/platform before publishing any, so a
+  /// Phase-1 failure publishes nothing.
+  Future<void> _runPatchGroup({
+    required String groupName,
+    required Iterable<ReleaseType> releaseTypes,
+    required List<PublishedPatch> published,
+  }) async {
+    final group = await _fetchPatchGroup(groupName);
+    final targets = _resolvePatchGroupTargets(
+      group: group,
+      groupName: groupName,
+      releaseTypes: releaseTypes,
+    );
+    final app = await codePushClientWrapper.getApp(appId: appId);
+    final stagingDir = Directory.systemTemp.createTempSync(
+      'shorebird_patch_group_',
+    );
+    try {
+      final staged = <_StagedPatch>[];
+      for (final (index, target) in targets.indexed) {
+        if (targets.length > 1) {
+          logger.info(
+            '\nBuilding patch (${index + 1}/${targets.length}) for release '
+            '${target.release.version} '
+            '(${target.releaseType.releasePlatform.displayName})...',
+          );
+        }
+        final patcher = _resolvePatcher(target.releaseType);
+        final buildRun = _startBuildRun(patcher);
+        final result = await _stagePatch(
+          patcher,
+          preloadedApp: app,
+          targetRelease: target.release,
+          stagingDir: stagingDir,
+          buildRun: buildRun,
+        );
+        if (result != null) staged.add(result);
+      }
+
+      if (results['dry-run'] == true) return;
+
+      for (final (index, item) in staged.indexed) {
+        if (item.alreadyPublished case final existing?) {
+          published.add(existing);
+          continue;
+        }
+        try {
+          final buildRun = item.buildRun!;
+          _buildRun = buildRun;
+          final result = await buildHistory.record(
+            buildRun,
+            () => _publishStagedPatch(
+              item,
+              refreshBuildTraceSummary: false,
+            ),
+            metadata: () async => item.metadata!.toJson(),
+          );
+          published.add(result);
+        } catch (_) {
+          if (published.any((p) => !p.alreadyPublished)) {
+            final unfinished = staged.skip(index).toList();
+            if (isJsonMode) {
+              read(jsonEnvelopeTrackerRef, orElse: () => null)?.errorData = {
+                'patch_group': groupName,
+                'link_key': _link.key,
+                'patches': [for (final p in published) p.toJson()],
+                'unfinished_releases': [
+                  for (final u in unfinished)
+                    {
+                      'release_version': u.release.version,
+                      'platform': u.patcher.releaseType.cliName,
+                    },
+                ],
+              };
+            } else {
+              _logPublished(published);
+            }
+          }
+          rethrow;
+        }
+      }
+    } finally {
+      stagingDir.deleteTemporarySync();
+    }
+  }
+
+  Future<PatchGroup> _fetchPatchGroup(String groupName) async {
+    final progress = logger.progress('Fetching patch group "$groupName"');
+    try {
+      final group = await codePushClientWrapper.codePushClient.getPatchGroup(
+        appId: appId,
+        groupName: groupName,
+      );
+      progress.complete();
+      return group;
+    } on CodePushNotFoundException {
+      progress.fail('Patch group "$groupName" not found.');
+      throw CommandError(
+        message: 'Patch group "$groupName" was not found for app $appId.',
+        hint:
+            'Check the group name, or tag a release with '
+            '--$patchGroupArgName=$groupName.',
+      );
+    } on CodePushException catch (error) {
+      progress.fail('$error');
+      if (error.code case final apiCode?) logger.info('Error code: $apiCode');
+      throw ApiErrorExit(error, ExitCode.software.code);
+    }
+  }
+
+  List<({Release release, ReleaseType releaseType})> _resolvePatchGroupTargets({
+    required PatchGroup group,
+    required String groupName,
+    required Iterable<ReleaseType> releaseTypes,
+  }) {
+    final releaseVersion =
+        results[CommonArguments.releaseVersionArg.name] as String?;
+    if (releaseVersion != null) {
+      final member = group.releases.firstWhereOrNull(
+        (r) => r.version == releaseVersion,
+      );
+      if (member == null) {
+        throw CommandError(
+          message:
+              'Release $releaseVersion is not a member of patch group '
+              '"$groupName".',
+          hint:
+              'Add release $releaseVersion to "$groupName" or run without '
+              '--$patchGroupArgName.',
+        );
+      }
+      return [
+        for (final releaseType in releaseTypes)
+          (release: member, releaseType: releaseType),
+      ];
+    }
+
+    if (group.releases.isEmpty) {
+      throw CommandError(
+        message: 'Patch group "$groupName" has no releases.',
+        hint:
+            'Tag a release with --$patchGroupArgName=$groupName or add '
+            'an existing release to the group first.',
+      );
+    }
+
+    final targets = <({Release release, ReleaseType releaseType})>[
+      for (final release in group.releases)
+        for (final releaseType in releaseTypes)
+          if (release.isActiveOn(releaseType.releasePlatform))
+            (release: release, releaseType: releaseType),
+    ];
+    if (targets.isEmpty) {
+      final platforms = releaseTypes
+          .map((r) => r.releasePlatform.displayName)
+          .join(', ');
+      throw CommandError(
+        message:
+            'Patch group "$groupName" has no active releases for $platforms.',
+        hint: 'Create an active release in "$groupName" for $platforms first.',
+      );
+    }
+    return targets;
+  }
+
+  BuildRun _startBuildRun(Patcher patcher) {
     _inferredReleaseVersion = false;
     _diffStatus = null;
     _attemptedAssetBytes = null;
     _ignoredAssets = const [];
     _releaseShorebirdEnv = null;
-    final run = _buildRun =
+    return _buildRun =
         buildHistory.start(
             command: BuildRunCommand.patch,
             platform: patcher.releaseType.releasePlatform,
@@ -939,6 +1135,12 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
           )
           ..shareDebugInfo = results['share-debug-info'] == true
           ..watchDebugBundle(Patcher.debugInfoFile);
+  }
+
+  /// Creates the patch for [patcher] with [createPatch], recording the run in
+  /// the app's build history.
+  Future<PublishedPatch?> _recordPatchRun(Patcher patcher) {
+    final run = _startBuildRun(patcher);
     return buildHistory.record(
       run,
       () => createPatch(patcher),
@@ -964,16 +1166,37 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
   /// Returns what was published, or `null` on `--dry-run`.
   @visibleForTesting
   Future<PublishedPatch?> createPatch(Patcher patcher) async {
+    final staged = await _stagePatch(patcher);
+    if (staged == null) return null;
+    if (staged.alreadyPublished case final existing?) return existing;
+    return _publishStagedPatch(staged);
+  }
+
+  /// Builds, validates, and stages a patch for [patcher] without uploading it.
+  ///
+  /// When [stagingDir] is provided, existing artifact files are copied into it
+  /// so subsequent sequential builds in the same checkout cannot overwrite or
+  /// delete them before Phase 2 uploads them.
+  Future<_StagedPatch?> _stagePatch(
+    Patcher patcher, {
+    AppMetadata? preloadedApp,
+    Release? targetRelease,
+    Directory? stagingDir,
+    BuildRun? buildRun,
+  }) async {
     await _assertCanPatch(patcher);
 
     // Artifacts are updated once the release's Flutter is in scope
-    // (_buildAndPublishPatch): they are per engine revision, and the
+    // (_buildAndStagePatch): they are per engine revision, and the
     // pinned one's would go unused when the release used another Flutter.
 
-    final app = await codePushClientWrapper.getApp(appId: appId);
+    final app =
+        preloadedApp ?? await codePushClientWrapper.getApp(appId: appId);
     patcher.crashReportingEnabled = app.crashReportingEnabled;
 
-    final resolved = await _resolveRelease(patcher);
+    final resolved = targetRelease != null
+        ? (release: targetRelease, inferredReleaseVersion: false)
+        : await _resolveRelease(patcher);
     final release = resolved.release;
     if (_lastFlutterRevision != null &&
         _lastFlutterRevision != release.flutterRevision) {
@@ -1044,7 +1267,7 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
     );
 
     // The extracted supplement (including any obfuscation map the build loads)
-    // is needed until the patch is built and published.
+    // is needed until the patch is built and staged.
     try {
       await _configureObfuscation(
         patcher: patcher,
@@ -1058,15 +1281,18 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
       );
 
       return await runScoped(
-        () => _buildAndPublishPatch(
+        () => _buildAndStagePatch(
           patcher: patcher,
           app: app,
           release: release,
+          releaseFlutterShorebirdEnv: releaseFlutterShorebirdEnv,
           inferredReleaseVersion: resolved.inferredReleaseVersion,
           releaseArtifact: downloaded.releaseArtifact,
           releaseArchive: downloaded.releaseArchive,
           supplementDirectory: downloaded.supplementDirectory,
           publishedUnderKey: publishedUnderKey,
+          stagingDir: stagingDir,
+          buildRun: buildRun,
         ),
         values: {
           shorebirdEnvRef.overrideWith(() => releaseFlutterShorebirdEnv),
@@ -1627,19 +1853,22 @@ A patch must be built with the --dart-define values and --target of its release,
   }
 
   /// Builds the patch with [release]'s Flutter revision and settings, checks
-  /// it against the release, and uploads it. Must run with the release's
-  /// Flutter revision in scope.
+  /// it against the release, and returns a staged bundle ready for upload.
+  /// Must run with the release's Flutter revision in scope.
   ///
   /// Returns `null` on a dry run once the patch is checked.
-  Future<PublishedPatch?> _buildAndPublishPatch({
+  Future<_StagedPatch?> _buildAndStagePatch({
     required Patcher patcher,
     required AppMetadata app,
     required Release release,
+    required ShorebirdEnv releaseFlutterShorebirdEnv,
     required bool inferredReleaseVersion,
     required ReleaseArtifact releaseArtifact,
     required File releaseArchive,
     required Directory? supplementDirectory,
     required ReleasePatch? publishedUnderKey,
+    Directory? stagingDir,
+    BuildRun? buildRun,
   }) async {
     await cache.updateAll();
 
@@ -1737,12 +1966,22 @@ Building patch with Flutter $flutterVersionString
             '--patch-number ${existing.number} --percentage <percentage>',
           );
         }
-        return PublishedPatch(
-          platform: platform,
+        return _StagedPatch.alreadyPublished(
+          patcher: patcher,
+          app: app,
           release: release,
-          patch: CreatePatchResponse(id: existing.id, number: existing.number),
-          linkPercentage: null,
-          alreadyPublished: true,
+          releaseFlutterShorebirdEnv: releaseFlutterShorebirdEnv,
+          buildRun: buildRun,
+          published: PublishedPatch(
+            platform: platform,
+            release: release,
+            patch: CreatePatchResponse(
+              id: existing.id,
+              number: existing.number,
+            ),
+            linkPercentage: null,
+            alreadyPublished: true,
+          ),
         );
       }
       logger.info(
@@ -1762,15 +2001,6 @@ Building patch with Flutter $flutterVersionString
       return null;
     }
 
-    await logPatchSummary(
-      app: app,
-      releaseVersion: release.version,
-      patcher: patcher,
-      patchArtifactBundles: patchArtifactBundles,
-      assetPlan: assetPlan,
-      diffStatus: diffStatus,
-    );
-
     // Write the build-trace summary after all compile/link work has
     // finished, for the patch's metadata, which is sent when the patch is
     // created, before its artifacts upload. It is written again once the
@@ -1785,60 +2015,180 @@ Building patch with Flutter $flutterVersionString
     );
     _buildRun?.metadata = metadata.toJson();
 
-    final patchToAddTo = _patchToAddTo;
-    final patch = await blameFailureOn(
-      _buildRun,
-      BuildRunFailureReason.uploadFailed,
-      () => patchToAddTo != null
-          ? codePushClientWrapper.addPatchArtifacts(
-              appId: appId,
-              patch: CreatePatchResponse(
-                id: patchToAddTo.id,
-                number: patchToAddTo.number,
-              ),
-              platform: patcher.releaseType.releasePlatform,
-              patchArtifactBundles: patchArtifactBundles,
-            )
-          : patcher.uploadPatchArtifacts(
-              appId: appId,
-              releaseId: release.id,
-              metadata: metadata.toJson(),
-              track: track,
-              artifacts: patchArtifactBundles,
-              assetPlan: assetPlan,
-              rolloutPercentage: rolloutPercentage,
-              rolloutSchedule: rolloutSchedule,
-              linkKey: _link.key,
-              gitSha: _link.checkout?.sha,
-              gitDirty: _link.checkout?.dirty,
-            ),
-    );
-    _logLink(
-      platform: patcher.releaseType.releasePlatform,
+    final stagedBundles = stagingDir == null
+        ? patchArtifactBundles
+        : _stageArtifactBundles(
+            patchArtifactBundles,
+            stagingDir: stagingDir,
+            releaseId: release.id,
+            platform: patcher.releaseType.releasePlatform,
+          );
+    final stagedDebugInfoFiles = stagingDir != null && app.crashReportingEnabled
+        ? _stageDebugInfoFiles(
+            patcher.debugInfoFiles(architectures: patchArtifactBundles.keys),
+            stagingDir: stagingDir,
+            releaseId: release.id,
+            platform: patcher.releaseType.releasePlatform,
+          )
+        : null;
+
+    return _StagedPatch(
+      patcher: patcher,
+      app: app,
       release: release,
-      patch: patch,
+      releaseFlutterShorebirdEnv: releaseFlutterShorebirdEnv,
+      patchArtifactBundles: stagedBundles,
+      debugInfoFiles: stagedDebugInfoFiles,
+      assetPlan: assetPlan,
+      diffStatus: diffStatus,
+      metadata: metadata,
+      buildRun: buildRun,
     );
-    _buildRun?.patchId = patch.id;
-    if (app.crashReportingEnabled) {
-      await patcher.uploadSymbolArtifacts(
-        appId: appId,
-        patchId: patch.id,
-        architectures: patchArtifactBundles.keys,
-      );
+  }
+
+  /// Copies existing patch artifact files into [stagingDir] so subsequent
+  /// sequential builds in the same checkout cannot overwrite or delete them.
+  Map<Arch, PatchArtifactBundle> _stageArtifactBundles(
+    Map<Arch, PatchArtifactBundle> bundles, {
+    required Directory stagingDir,
+    required int releaseId,
+    required ReleasePlatform platform,
+  }) {
+    final staged = <Arch, PatchArtifactBundle>{};
+    for (final MapEntry(key: arch, value: bundle) in bundles.entries) {
+      final source = File(bundle.path);
+      if (bundle.path.isNotEmpty && source.existsSync()) {
+        final fileName =
+            'release_${releaseId}_${platform.name}_${arch.name}_'
+            '${p.basename(bundle.path)}';
+        final dest = source.copySync(p.join(stagingDir.path, fileName));
+        staged[arch] = PatchArtifactBundle(
+          arch: bundle.arch,
+          path: dest.path,
+          hash: bundle.hash,
+          size: bundle.size,
+          hashSignature: bundle.hashSignature,
+          podfileLockHash: bundle.podfileLockHash,
+        );
+      } else {
+        staged[arch] = bundle;
+      }
     }
+    return staged;
+  }
 
-    // Write the summary again now the upload is done, so build history's
-    // timing counts it, as a release's does (see finalizeRelease).
-    artifactBuilder.writeBuildTraceSummary();
-    _buildRun?.metadata = metadata
-        .copyWith(buildTraceSummary: buildTraceSession.summary?.toJson())
-        .toJson();
+  /// Copies debug info symbol files into [stagingDir] so subsequent sequential
+  /// builds writing to a shared `--split-debug-info` directory cannot overwrite
+  /// them before Phase 2 extracts and uploads symbol indexes.
+  Map<Arch, File> _stageDebugInfoFiles(
+    Map<Arch, File> debugInfoFiles, {
+    required Directory stagingDir,
+    required int releaseId,
+    required ReleasePlatform platform,
+  }) {
+    final staged = <Arch, File>{};
+    for (final MapEntry(key: arch, value: source) in debugInfoFiles.entries) {
+      if (!source.existsSync()) continue;
+      final fileName =
+          'release_${releaseId}_${platform.name}_${arch.name}_'
+          '${p.basename(source.path)}';
+      staged[arch] = source.copySync(p.join(stagingDir.path, fileName));
+    }
+    return staged;
+  }
 
-    return PublishedPatch(
-      platform: patcher.releaseType.releasePlatform,
-      release: release,
-      patch: patch,
-      linkPercentage: patcher.linkPercentage,
+  /// Uploads a previously staged patch and its symbols.
+  Future<PublishedPatch> _publishStagedPatch(
+    _StagedPatch staged, {
+    bool refreshBuildTraceSummary = true,
+  }) {
+    return runScoped(
+      () async {
+        final patcher = staged.patcher;
+        final release = staged.release;
+        final patchArtifactBundles = staged.patchArtifactBundles;
+        final metadata = staged.metadata!;
+
+        await logPatchSummary(
+          app: staged.app,
+          releaseVersion: release.version,
+          patcher: patcher,
+          patchArtifactBundles: patchArtifactBundles,
+          assetPlan: staged.assetPlan,
+          diffStatus: staged.diffStatus,
+        );
+
+        final patchToAddTo = _patchToAddTo;
+        final patch = await blameFailureOn(
+          _buildRun,
+          BuildRunFailureReason.uploadFailed,
+          () => patchToAddTo != null
+              ? codePushClientWrapper.addPatchArtifacts(
+                  appId: appId,
+                  patch: CreatePatchResponse(
+                    id: patchToAddTo.id,
+                    number: patchToAddTo.number,
+                  ),
+                  platform: patcher.releaseType.releasePlatform,
+                  patchArtifactBundles: patchArtifactBundles,
+                )
+              : patcher.uploadPatchArtifacts(
+                  appId: appId,
+                  releaseId: release.id,
+                  metadata: metadata.toJson(),
+                  track: track,
+                  artifacts: patchArtifactBundles,
+                  assetPlan: staged.assetPlan,
+                  rolloutPercentage: rolloutPercentage,
+                  rolloutSchedule: rolloutSchedule,
+                  linkKey: _link.key,
+                  gitSha: _link.checkout?.sha,
+                  gitDirty: _link.checkout?.dirty,
+                ),
+        );
+        _logLink(
+          platform: patcher.releaseType.releasePlatform,
+          release: release,
+          patch: patch,
+        );
+        _buildRun?.patchId = patch.id;
+        if (staged.app.crashReportingEnabled) {
+          final stagedDebugInfo = staged.debugInfoFiles;
+          if (stagedDebugInfo != null) {
+            await patcher.uploadSymbolArtifacts(
+              appId: appId,
+              patchId: patch.id,
+              architectures: patchArtifactBundles.keys,
+              debugInfoFiles: stagedDebugInfo,
+            );
+          } else {
+            await patcher.uploadSymbolArtifacts(
+              appId: appId,
+              patchId: patch.id,
+              architectures: patchArtifactBundles.keys,
+            );
+          }
+        }
+
+        if (refreshBuildTraceSummary) {
+          // Write the summary again now the upload is done, so build history's
+          // timing counts it, as a release's does (see finalizeRelease).
+          artifactBuilder.writeBuildTraceSummary();
+          _buildRun?.metadata = metadata
+              .copyWith(buildTraceSummary: buildTraceSession.summary?.toJson())
+              .toJson();
+        }
+
+        return PublishedPatch(
+          platform: patcher.releaseType.releasePlatform,
+          release: release,
+          patch: patch,
+          linkPercentage: patcher.linkPercentage,
+        );
+      },
+      values: {
+        shorebirdEnvRef.overrideWith(() => staged.releaseFlutterShorebirdEnv),
+      },
     );
   }
 
@@ -2618,4 +2968,49 @@ class PublishedPatch {
     'already_published': alreadyPublished,
     'link_result': patch.link?.result,
   };
+}
+
+/// A validated patch built in Phase 1 and held for Phase 2 upload.
+class _StagedPatch {
+  _StagedPatch({
+    required this.patcher,
+    required this.app,
+    required this.release,
+    required this.releaseFlutterShorebirdEnv,
+    required this.patchArtifactBundles,
+    required this.diffStatus,
+    required this.metadata,
+    this.debugInfoFiles,
+    this.assetPlan,
+    this.buildRun,
+  }) : alreadyPublished = null;
+
+  _StagedPatch.alreadyPublished({
+    required this.patcher,
+    required this.app,
+    required this.release,
+    required this.releaseFlutterShorebirdEnv,
+    required PublishedPatch published,
+    this.buildRun,
+  }) : alreadyPublished = published,
+       patchArtifactBundles = const {},
+       debugInfoFiles = null,
+       assetPlan = null,
+       diffStatus = const DiffStatus(
+         hasAssetChanges: false,
+         hasNativeChanges: false,
+       ),
+       metadata = null;
+
+  final Patcher patcher;
+  final AppMetadata app;
+  final Release release;
+  final ShorebirdEnv releaseFlutterShorebirdEnv;
+  final Map<Arch, PatchArtifactBundle> patchArtifactBundles;
+  final Map<Arch, File>? debugInfoFiles;
+  final AssetPatchPlan? assetPlan;
+  final DiffStatus diffStatus;
+  final CreatePatchMetadata? metadata;
+  final BuildRun? buildRun;
+  final PublishedPatch? alreadyPublished;
 }

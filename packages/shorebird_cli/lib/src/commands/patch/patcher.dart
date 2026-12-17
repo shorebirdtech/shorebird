@@ -546,20 +546,24 @@ More info: ${linkPercentageUrl.toLink()}.
   /// [patchId] when [crashReportingEnabled] is true.
   ///
   /// `shorebird patch` calls this once the patch is published, passing the
-  /// [architectures] whose patch bundles this build produced. A patch runs
-  /// code the release's own index does not cover, so a crash in it is named
-  /// from the index built here. The linker's own output rides along in the
-  /// patch metadata rather than here.
+  /// [architectures] whose patch bundles this build produced. When
+  /// [debugInfoFiles] is provided (for example, staged copies from a
+  /// multi-release patch group build), those files are used instead of reading
+  /// from the shared `--split-debug-info` directory. A patch runs code the
+  /// release's own index does not cover, so a crash in it is named from the
+  /// index built here. The linker's own output rides along in the patch
+  /// metadata rather than here.
   Future<void> uploadSymbolArtifacts({
     required String appId,
     required int patchId,
     required Iterable<Arch> architectures,
+    Map<Arch, File>? debugInfoFiles,
   }) async {
     try {
       if (!crashReportingEnabled) return;
-      for (final MapEntry(key: arch, value: debugInfo) in debugInfoFiles(
-        architectures: architectures,
-      ).entries) {
+      final files =
+          debugInfoFiles ?? this.debugInfoFiles(architectures: architectures);
+      for (final MapEntry(key: arch, value: debugInfo) in files.entries) {
         final index = symbolExtractor.writeIndex(
           debugInfo: debugInfo,
           output: File(p.setExtension(debugInfo.path, '.sbsymbols')),

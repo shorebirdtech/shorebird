@@ -7088,6 +7088,637 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
         },
       );
     });
+
+    group('--patch-group', () {
+      Release makeRelease({
+        required int id,
+        required String version,
+        String revision = flutterRevision,
+        Map<ReleasePlatform, ReleasePlatformDetails>? platforms,
+      }) {
+        return Release(
+          id: id,
+          appId: appId,
+          version: version,
+          flutterRevision: revision,
+          flutterVersion: flutterVersion,
+          displayName: version,
+          platforms:
+              platforms ??
+              const {
+                ReleasePlatform.android: ReleasePlatformDetails(
+                  status: ReleaseStatus.active,
+                ),
+              },
+          createdAt: DateTime(2023),
+          updatedAt: DateTime(2023),
+        );
+      }
+
+      PatchGroup makeGroup(List<Release> releases, {String name = 'train-a'}) {
+        return PatchGroup(
+          id: 42,
+          appId: appId,
+          name: name,
+          createdAt: DateTime(2026),
+          releases: releases,
+        );
+      }
+
+      MockPatcher makeGroupPatcher(
+        ReleaseType type, {
+        Future<File> Function(String? releaseVersion)? onBuild,
+        Future<Map<Arch, PatchArtifactBundle>> Function(int releaseId)?
+        onCreateArtifacts,
+        Map<Arch, File> Function(Iterable<Arch> architectures)?
+        onDebugInfoFiles,
+        Future<CreatePatchResponse> Function(
+          int releaseId,
+          Map<Arch, PatchArtifactBundle> artifacts,
+        )?
+        onUpload,
+        Future<void> Function(
+          int patchId,
+          Map<Arch, File>? debugInfoFiles,
+        )?
+        onUploadSymbols,
+      }) {
+        final mock = MockPatcher();
+        when(() => mock.releaseType).thenReturn(type);
+        when(() => mock.primaryReleaseArtifactArch).thenReturn(arch);
+        when(mock.assertPreconditions).thenAnswer((_) async {});
+        when(mock.assertArgsAreValid).thenAnswer((_) async {});
+        when(
+          () => mock.prepareForRelease(
+            appId: any(named: 'appId'),
+            release: any(named: 'release'),
+          ),
+        ).thenAnswer((_) async {});
+        when(
+          () => mock.buildPatchArtifact(
+            releaseVersion: any(named: 'releaseVersion'),
+          ),
+        ).thenAnswer((inv) {
+          final ver = inv.namedArguments[#releaseVersion] as String?;
+          return onBuild != null ? onBuild(ver) : Future.value(File(''));
+        });
+        when(
+          () => mock.assertUnpatchableDiffs(
+            releaseArtifact: any(named: 'releaseArtifact'),
+            releaseArchive: any(named: 'releaseArchive'),
+            patchArchive: any(named: 'patchArchive'),
+          ),
+        ).thenAnswer((_) async => diffStatus);
+        when(
+          () => mock.createPatchArtifacts(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            releaseArtifact: any(named: 'releaseArtifact'),
+            supplementDirectory: any(named: 'supplementDirectory'),
+          ),
+        ).thenAnswer((inv) {
+          final id = inv.namedArguments[#releaseId] as int;
+          return onCreateArtifacts != null
+              ? onCreateArtifacts(id)
+              : Future.value(patchArtifactBundles);
+        });
+        when(
+          () => mock.debugInfoFiles(
+            architectures: any(named: 'architectures'),
+          ),
+        ).thenAnswer((inv) {
+          final arches = inv.namedArguments[#architectures] as Iterable<Arch>;
+          return onDebugInfoFiles != null ? onDebugInfoFiles(arches) : const {};
+        });
+        when(() => mock.updatedCreatePatchMetadata(any())).thenAnswer(
+          (inv) async => inv.positionalArguments.single as CreatePatchMetadata,
+        );
+        when(
+          () => mock.uploadPatchArtifacts(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            metadata: any(named: 'metadata'),
+            track: any(named: 'track'),
+            artifacts: any(named: 'artifacts'),
+            assetPlan: any(named: 'assetPlan'),
+            rolloutPercentage: any(named: 'rolloutPercentage'),
+            rolloutSchedule: any(named: 'rolloutSchedule'),
+            linkKey: any(named: 'linkKey'),
+            gitSha: any(named: 'gitSha'),
+            gitDirty: any(named: 'gitDirty'),
+          ),
+        ).thenAnswer((inv) {
+          final id = inv.namedArguments[#releaseId] as int;
+          final bundles =
+              inv.namedArguments[#artifacts] as Map<Arch, PatchArtifactBundle>;
+          return onUpload != null
+              ? onUpload(id, bundles)
+              : Future.value(CreatePatchResponse(id: id * 10, number: 1));
+        });
+        when(
+          () => mock.uploadSymbolArtifacts(
+            appId: any(named: 'appId'),
+            patchId: any(named: 'patchId'),
+            architectures: any(named: 'architectures'),
+            debugInfoFiles: any(named: 'debugInfoFiles'),
+          ),
+        ).thenAnswer((inv) {
+          final patchId = inv.namedArguments[#patchId] as int;
+          final debugInfoFiles =
+              inv.namedArguments[#debugInfoFiles] as Map<Arch, File>?;
+          return onUploadSymbols != null
+              ? onUploadSymbols(patchId, debugInfoFiles)
+              : Future.value();
+        });
+        when(() => mock.linkPercentage).thenReturn(null);
+        return mock;
+      }
+
+      setUp(() {
+        when(() => argResults['release-version']).thenReturn(null);
+        when(
+          () => argResults[PatchCommand.patchGroupArgName],
+        ).thenReturn('train-a');
+        when(
+          () => codePushClientWrapper.getReleaseArtifact(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            arch: any(named: 'arch'),
+            platform: any(named: 'platform'),
+          ),
+        ).thenAnswer((_) async => releaseArtifact);
+      });
+
+      test('rejects empty --patch-group', () async {
+        when(
+          () => argResults[PatchCommand.patchGroupArgName],
+        ).thenReturn('   ');
+        await expectLater(
+          () => runWithOverrides(command.run),
+          throwsA(
+            isA<UsageException>().having(
+              (e) => e.message,
+              'message',
+              contains('--patch-group cannot be empty'),
+            ),
+          ),
+        );
+      });
+
+      test('rejects --add-to-patch when combined with --patch-group', () async {
+        when(() => argResults['platforms']).thenReturn(['windows']);
+        when(() => argResults[PatchCommand.addToPatchArgName]).thenReturn('2');
+        await expectLater(
+          () => runWithOverrides(command.run),
+          throwsA(
+            isA<UsageException>().having(
+              (e) => e.message,
+              'message',
+              contains('--add-to-patch cannot be used with --patch-group'),
+            ),
+          ),
+        );
+        verifyNever(
+          () => codePushClient.getPatchGroup(
+            appId: any(named: 'appId'),
+            groupName: any(named: 'groupName'),
+          ),
+        );
+      });
+
+      test('fails when patch group is not found', () async {
+        when(
+          () => codePushClient.getPatchGroup(
+            appId: appId,
+            groupName: 'train-a',
+          ),
+        ).thenThrow(CodePushNotFoundException(message: 'not found'));
+
+        await expectLater(
+          () => runWithOverrides(command.run),
+          throwsA(
+            isA<CommandError>().having(
+              (e) => e.message,
+              'message',
+              contains('Patch group "train-a" was not found'),
+            ),
+          ),
+        );
+      });
+
+      test(
+        'fails when patch group has no active releases for platform',
+        () async {
+          final draftOnly = makeRelease(
+            id: 1,
+            version: '1.0.0+1',
+            platforms: const {
+              ReleasePlatform.android: ReleasePlatformDetails(
+                status: ReleaseStatus.draft,
+              ),
+            },
+          );
+          when(
+            () => codePushClient.getPatchGroup(
+              appId: appId,
+              groupName: 'train-a',
+            ),
+          ).thenAnswer((_) async => makeGroup([draftOnly]));
+
+          await expectLater(
+            () => runWithOverrides(command.run),
+            throwsA(
+              isA<CommandError>().having(
+                (e) => e.message,
+                'message',
+                contains('has no active releases for Android'),
+              ),
+            ),
+          );
+        },
+      );
+
+      test(
+        'builds and validates all active members before publishing any and '
+        'stages artifacts against later build overwrites',
+        () async {
+          final r1 = makeRelease(
+            id: 1,
+            version: '1.0.0+1',
+            platforms: const {
+              ReleasePlatform.android: ReleasePlatformDetails(
+                status: ReleaseStatus.active,
+              ),
+            },
+          );
+          final r2 = makeRelease(
+            id: 2,
+            version: '1.0.0+2',
+            platforms: const {
+              ReleasePlatform.ios: ReleasePlatformDetails(
+                status: ReleaseStatus.active,
+              ),
+            },
+          );
+          final draft = makeRelease(
+            id: 3,
+            version: '1.0.0+3',
+            platforms: const {
+              ReleasePlatform.android: ReleasePlatformDetails(
+                status: ReleaseStatus.draft,
+              ),
+            },
+          );
+          when(() => argResults['platforms']).thenReturn(['android', 'ios']);
+          when(
+            () => codePushClient.getPatchGroup(
+              appId: appId,
+              groupName: 'train-a',
+            ),
+          ).thenAnswer((_) async => makeGroup([r1, r2, draft]));
+
+          final tempDir = Directory.systemTemp.createTempSync();
+          addTearDown(() => tempDir.deleteSync(recursive: true));
+          final sharedOutput = File(p.join(tempDir.path, 'out.vmcode'));
+
+          final events = <String>[];
+          final uploadedContents = <int, String>{};
+          command =
+              PatchCommand(
+                  resolvePatcher: (type) => makeGroupPatcher(
+                    type,
+                    onBuild: (ver) async {
+                      events.add('build:$ver:${type.cliName}');
+                      return File('');
+                    },
+                    onCreateArtifacts: (releaseId) async {
+                      sharedOutput.writeAsStringSync('bytes-for-$releaseId');
+                      return {
+                        Arch.arm64: PatchArtifactBundle(
+                          arch: 'aarch64',
+                          path: sharedOutput.path,
+                          hash: 'hash-$releaseId',
+                          size: sharedOutput.lengthSync(),
+                        ),
+                      };
+                    },
+                    onUpload: (releaseId, bundles) async {
+                      events.add('upload:$releaseId:${type.cliName}');
+                      uploadedContents[releaseId] = File(
+                        bundles[Arch.arm64]!.path,
+                      ).readAsStringSync();
+                      return CreatePatchResponse(id: releaseId * 10, number: 1);
+                    },
+                  ),
+                )
+                ..testArgResults = argResults
+                ..testRunner = usageRunner();
+
+          final captured = <String>[];
+          final exitCode = await captureStdout(
+            () => runScoped(
+              () => runWithOverrides(command.run),
+              values: {isJsonModeRef.overrideWith(() => true)},
+            ),
+            captured: captured,
+          );
+          expect(exitCode, equals(ExitCode.success.code));
+          expect(
+            events,
+            equals([
+              'build:1.0.0+1:android',
+              'build:1.0.0+2:ios',
+              'upload:1:android',
+              'upload:2:ios',
+            ]),
+          );
+          // Even though r2 overwrote sharedOutput, r1 uploaded its staged copy.
+          expect(uploadedContents[1], equals('bytes-for-1'));
+          expect(uploadedContents[2], equals('bytes-for-2'));
+
+          final envelope = jsonDecode(captured.single) as Map<String, dynamic>;
+          final data = envelope['data'] as Map<String, dynamic>;
+          expect(data['patch_group'], equals('train-a'));
+          expect(data['patches'], hasLength(2));
+        },
+      );
+
+      test(
+        'publishes zero patches when a later member fails Phase 1',
+        () async {
+          final r1 = makeRelease(id: 1, version: '1.0.0+1');
+          final r2 = makeRelease(id: 2, version: '2.0.0+1');
+          when(
+            () => codePushClient.getPatchGroup(
+              appId: appId,
+              groupName: 'train-a',
+            ),
+          ).thenAnswer((_) async => makeGroup([r1, r2]));
+
+          var uploadCount = 0;
+          command =
+              PatchCommand(
+                  resolvePatcher: (type) => makeGroupPatcher(
+                    type,
+                    onBuild: (ver) async {
+                      if (ver == '2.0.0+1') {
+                        throw ArtifactBuildException('build broke');
+                      }
+                      return File('');
+                    },
+                    onUpload: (releaseId, _) async {
+                      uploadCount++;
+                      return CreatePatchResponse(id: releaseId, number: 1);
+                    },
+                  ),
+                )
+                ..testArgResults = argResults
+                ..testRunner = usageRunner();
+
+          await expectLater(
+            () => runWithOverrides(command.run),
+            throwsA(isA<CommandError>()),
+          );
+          expect(uploadCount, equals(0));
+        },
+      );
+
+      test(
+        'validates --release-version membership and patches only that member',
+        () async {
+          final r1 = makeRelease(id: 1, version: '1.0.0+1');
+          final r2 = makeRelease(id: 2, version: '2.0.0+1');
+          when(() => argResults['release-version']).thenReturn('2.0.0+1');
+          when(
+            () => codePushClient.getPatchGroup(
+              appId: appId,
+              groupName: 'train-a',
+            ),
+          ).thenAnswer((_) async => makeGroup([r1, r2]));
+
+          final builtVersions = <String?>[];
+          final uploadedReleaseIds = <int>[];
+          command =
+              PatchCommand(
+                  resolvePatcher: (type) => makeGroupPatcher(
+                    type,
+                    onBuild: (ver) async {
+                      builtVersions.add(ver);
+                      return File('');
+                    },
+                    onUpload: (releaseId, _) async {
+                      uploadedReleaseIds.add(releaseId);
+                      return CreatePatchResponse(id: releaseId, number: 1);
+                    },
+                  ),
+                )
+                ..testArgResults = argResults
+                ..testRunner = usageRunner();
+
+          final exitCode = await runWithOverrides(command.run);
+          expect(exitCode, equals(ExitCode.success.code));
+          expect(builtVersions, equals(['2.0.0+1']));
+          expect(uploadedReleaseIds, equals([2]));
+        },
+      );
+
+      test(
+        'fails before building when --release-version is not in patch group',
+        () async {
+          final r1 = makeRelease(id: 1, version: '1.0.0+1');
+          when(() => argResults['release-version']).thenReturn('9.9.9+9');
+          when(
+            () => codePushClient.getPatchGroup(
+              appId: appId,
+              groupName: 'train-a',
+            ),
+          ).thenAnswer((_) async => makeGroup([r1]));
+
+          var buildCount = 0;
+          command =
+              PatchCommand(
+                  resolvePatcher: (type) => makeGroupPatcher(
+                    type,
+                    onBuild: (_) async {
+                      buildCount++;
+                      return File('');
+                    },
+                  ),
+                )
+                ..testArgResults = argResults
+                ..testRunner = usageRunner();
+
+          await expectLater(
+            () => runWithOverrides(command.run),
+            throwsA(
+              isA<CommandError>().having(
+                (e) => e.message,
+                'message',
+                contains(
+                  'Release 9.9.9+9 is not a member of patch group "train-a"',
+                ),
+              ),
+            ),
+          );
+          expect(buildCount, equals(0));
+        },
+      );
+
+      test(
+        '--dry-run validates all active members with zero uploads',
+        () async {
+          final r1 = makeRelease(id: 1, version: '1.0.0+1');
+          final r2 = makeRelease(id: 2, version: '2.0.0+1');
+          when(() => argResults['dry-run']).thenReturn(true);
+          when(
+            () => codePushClient.getPatchGroup(
+              appId: appId,
+              groupName: 'train-a',
+            ),
+          ).thenAnswer((_) async => makeGroup([r1, r2]));
+
+          var uploadCount = 0;
+          command =
+              PatchCommand(
+                  resolvePatcher: (type) => makeGroupPatcher(
+                    type,
+                    onUpload: (releaseId, _) async {
+                      uploadCount++;
+                      return CreatePatchResponse(id: releaseId, number: 1);
+                    },
+                  ),
+                )
+                ..testArgResults = argResults
+                ..testRunner = usageRunner();
+
+          final captured = <String>[];
+          final exitCode = await captureStdout(
+            () => runScoped(
+              () => runWithOverrides(command.run),
+              values: {isJsonModeRef.overrideWith(() => true)},
+            ),
+            captured: captured,
+          );
+          expect(exitCode, equals(ExitCode.success.code));
+          expect(uploadCount, equals(0));
+          final envelope = jsonDecode(captured.single) as Map<String, dynamic>;
+          final data = envelope['data'] as Map<String, dynamic>;
+          expect(data['dry_run'], isTrue);
+          expect(data['patch_group'], equals('train-a'));
+          expect(data['patches'], hasLength(2));
+        },
+      );
+
+      test(
+        'stages shared --split-debug-info symbol files in Phase 1 so later '
+        'builds do not overwrite earlier releases before Phase 2 upload',
+        () async {
+          final r1 = makeRelease(id: 1, version: '1.0.0+1');
+          final r2 = makeRelease(id: 2, version: '2.0.0+1');
+          when(
+            () => codePushClientWrapper.getApp(appId: any(named: 'appId')),
+          ).thenAnswer(
+            (_) async => AppMetadata(
+              appId: appId,
+              displayName: appDisplayName,
+              crashReportingEnabled: true,
+              createdAt: DateTime(2023),
+              updatedAt: DateTime(2023),
+            ),
+          );
+          when(
+            () => codePushClient.getPatchGroup(
+              appId: appId,
+              groupName: 'train-a',
+            ),
+          ).thenAnswer((_) async => makeGroup([r1, r2]));
+
+          final tempDir = Directory.systemTemp.createTempSync();
+          addTearDown(() => tempDir.deleteSync(recursive: true));
+          final sharedSymbols = File(
+            p.join(tempDir.path, 'app.android-arm64.symbols'),
+          );
+
+          final uploadedSymbolContents = <int, String>{};
+          command =
+              PatchCommand(
+                  resolvePatcher: (type) => makeGroupPatcher(
+                    type,
+                    onBuild: (ver) async {
+                      sharedSymbols.writeAsStringSync('symbols-for-$ver');
+                      return File('');
+                    },
+                    onDebugInfoFiles: (_) => {Arch.arm64: sharedSymbols},
+                    onUploadSymbols: (patchId, debugInfoFiles) async {
+                      expect(debugInfoFiles, isNotNull);
+                      uploadedSymbolContents[patchId] =
+                          debugInfoFiles![Arch.arm64]!.readAsStringSync();
+                    },
+                  ),
+                )
+                ..testArgResults = argResults
+                ..testRunner = usageRunner();
+
+          final exitCode = await runWithOverrides(command.run);
+          expect(exitCode, equals(ExitCode.success.code));
+          // Even though r2 overwrote sharedSymbols in Phase 1, r1 uploaded its
+          // staged copy in Phase 2.
+          expect(uploadedSymbolContents[10], equals('symbols-for-1.0.0+1'));
+          expect(uploadedSymbolContents[20], equals('symbols-for-2.0.0+1'));
+        },
+      );
+
+      test(
+        'preserves each release Phase-1 buildTraceSummary in build history',
+        () async {
+          final r1 = makeRelease(id: 1, version: '1.0.0+1');
+          final r2 = makeRelease(id: 2, version: '2.0.0+1');
+          when(
+            () => codePushClient.getPatchGroup(
+              appId: appId,
+              groupName: 'train-a',
+            ),
+          ).thenAnswer((_) async => makeGroup([r1, r2]));
+
+          final summaries = ['trace-release-1', 'trace-release-2'];
+          when(artifactBuilder.writeBuildTraceSummary).thenAnswer((_) {
+            buildTraceSession.summary = BuildTraceSummary.fromEvents(
+              const [],
+              platform: summaries.removeAt(0),
+            );
+          });
+
+          command =
+              PatchCommand(
+                  resolvePatcher: makeGroupPatcher,
+                )
+                ..testArgResults = argResults
+                ..testRunner = usageRunner();
+
+          final exitCode = await runWithOverrides(command.run);
+          expect(exitCode, equals(ExitCode.success.code));
+
+          // writeBuildTraceSummary is called once per release in Phase 1, not
+          // refreshed from the shared buildTraceSession in Phase 2.
+          verify(artifactBuilder.writeBuildTraceSummary).called(2);
+          final runs = verify(
+            () => codePushClient.createBuildRun(
+              appId: appId,
+              request: captureAny(named: 'request'),
+            ),
+          ).captured.cast<CreateBuildRunRequest>();
+          expect(runs, hasLength(2));
+          expect(
+            (runs[0].metadata!['build_trace_summary'] as Json)['platform'],
+            equals('trace-release-1'),
+          );
+          expect(
+            (runs[1].metadata!['build_trace_summary'] as Json)['platform'],
+            equals('trace-release-2'),
+          );
+        },
+      );
+    });
   });
 
   group('sortByUpdatedAt', () {
