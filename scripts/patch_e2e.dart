@@ -1,5 +1,5 @@
 // cspell:words genkey keyalg keysize storepass keypass dname getprop avds
-// cspell:words avdmanager
+// cspell:words avdmanager logd
 // ignore_for_file: avoid_print
 
 // End-to-end test of release, patch and boot on Android: the real CLI against
@@ -367,7 +367,12 @@ Future<void> run(Options options) async {
     '-v',
   ];
   if (options.device) {
-    await waitForLine('I flutter : hello world', shorebird, preview, dir: app);
+    await waitForLine(
+      'I flutter : hello world',
+      executable: shorebird,
+      args: preview,
+      dir: app,
+    );
     print("✅ 'hello world' was printed");
   }
 
@@ -384,7 +389,12 @@ Future<void> run(Options options) async {
 
   // The preview reinstalls the release, which downloads and installs the
   // patch.
-  await waitForLine('Patch 1 successfully', shorebird, preview, dir: app);
+  await waitForLine(
+    'Patch 1 successfully',
+    executable: shorebird,
+    args: preview,
+    dir: app,
+  );
   print('✅ Patch 1 successfully installed');
 
   // Cold-start the app, *not* with `shorebird preview`, which reinstalls the
@@ -404,11 +414,7 @@ Future<void> run(Options options) async {
     'android.intent.category.LAUNCHER',
     '1',
   ]);
-  await waitForLine('I flutter : hello shorebird', 'adb', [
-    'logcat',
-    '-T',
-    '$launchedAt.000',
-  ]);
+  await waitForLine('I flutter : hello shorebird', since: launchedAt);
   print("✅ 'hello shorebird' was printed");
 }
 
@@ -638,49 +644,64 @@ Future<void> sh(
   }
 }
 
-/// Runs [executable], showing its output, until a line contains [pattern],
-/// then stops it. Fails with the device log if the output ends first or
-/// [waitTimeout] passes.
+/// Waits until the device log, from [since] (epoch seconds on the device's
+/// clock, default now) on, has a line containing [pattern]. With
+/// [executable], runs it meanwhile, showing its output, and stops it once the
+/// line is logged or stops waiting once it exits. Fails with the device log if
+/// the line isn't logged first or [waitTimeout] passes.
+///
+/// Polls dumps (`adb logcat -d`) rather than following the log, or reading
+/// `shorebird preview`'s tail of it: logd files lines by timestamp, and a
+/// follower skips a line filed behind what it already read. A followed logcat
+/// missed a line in 1 of 40 launches in e2e run 50162101990, and dumps in
+/// none.
 Future<void> waitForLine(
-  String pattern,
-  String executable,
-  List<String> args, {
+  String pattern, {
+  String? since,
+  String? executable,
+  List<String> args = const [],
   Directory? dir,
 }) async {
-  print('+ $executable ${args.join(' ')}');
-  final process = await Process.start(
-    executable,
-    args,
-    workingDirectory: dir?.path,
-    environment: env,
-  );
-  final matched = Completer<bool>();
-  void onLine(String line) {
-    print(line);
-    if (!matched.isCompleted && line.contains(pattern)) matched.complete(true);
+  since ??= (await adb(['shell', 'date', '+%s'])).trim();
+  Process? process;
+  var exited = false;
+  if (executable != null) {
+    print('+ $executable ${args.join(' ')}');
+    process = await Process.start(
+      executable,
+      args,
+      workingDirectory: dir?.path,
+      environment: env,
+      mode: ProcessStartMode.inheritStdio,
+    );
+    unawaited(process.exitCode.then((_) => exited = true));
   }
-
-  // adb logcat sometimes lets through bytes that aren't UTF-8.
-  const decoder = Utf8Decoder(allowMalformed: true);
-  final streams = [
-    for (final stream in [process.stdout, process.stderr])
-      stream.transform(decoder).transform(const LineSplitter()).listen(onLine),
-  ];
-  // Not on exit: lines printed just before it may still be arriving.
-  unawaited(
-    Future.wait([for (final s in streams) s.asFuture<void>()]).then((_) {
-      if (!matched.isCompleted) matched.complete(false);
-    }),
-  );
-  final found = await matched.future.timeout(
-    waitTimeout,
-    onTimeout: () => false,
-  );
-  // `shorebird preview` tails `adb logcat`, which would outlive it.
-  await Process.run('pkill', ['-P', '${process.pid}']);
-  process.kill();
-  for (final stream in streams) {
-    await stream.cancel();
+  final stopwatch = Stopwatch()..start();
+  var found = false;
+  try {
+    while (!found && stopwatch.elapsed < waitTimeout) {
+      // One more dump once it exits, for what it logged before it did.
+      final last = exited;
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      final dump = await Process.run(
+        'adb',
+        ['logcat', '-d', '-T', '$since.000'],
+        environment: env,
+        // adb logcat sometimes lets through bytes that aren't UTF-8.
+        stdoutEncoding: const Utf8Codec(allowMalformed: true),
+      );
+      if (dump.exitCode != 0) {
+        throw Failure('adb logcat -d: ${dump.stderr}');
+      }
+      found = '${dump.stdout}'.contains(pattern);
+      if (last) break;
+    }
+  } finally {
+    if (process != null) {
+      // `shorebird preview` tails `adb logcat`, which would outlive it.
+      await Process.run('pkill', ['-P', '${process.pid}']);
+      process.kill();
+    }
   }
   if (!found) {
     final log = await Process.run(
@@ -701,8 +722,9 @@ Future<void> waitForLine(
         .where(_crashLine.hasMatch)
         .join('\n');
     throw Failure(
-      "'$pattern' wasn't printed: `$executable ${args.join(' ')}` ended, or "
-      'ran past $waitTimeout. Device log (all buffers):\n${log.stdout}'
+      "'$pattern' wasn't logged within $waitTimeout"
+      '${executable == null ? '' : ', or before `$executable` exited'}'
+      '. Device log (all buffers):\n${log.stdout}'
       '${crash.isEmpty ? '' : '\n❌ The app crashed:\n$crash'}',
     );
   }

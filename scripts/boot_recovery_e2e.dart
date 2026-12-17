@@ -483,22 +483,16 @@ class AndroidInstall extends Install {
     var matched = false;
     var log = '';
     if (pid != null) {
-      // This launch's lines from the process's first, with the device's
-      // timestamps.
-      final logcat = await Process.start('adb', [
-        'logcat',
-        '-v',
-        'epoch',
-        '--pid=$pid',
-      ]);
       try {
-        // A native crash's "Fatal signal" line is the app's too, so a launch
-        // that crashes natively, as a broken patch does, doesn't wait out
-        // [timeout].
-        final (_, out) = await watch(
-          logcat,
+        // This launch's lines from the process's first, with the device's
+        // timestamps. A native crash's "Fatal signal" line is the app's too,
+        // so a launch that crashes natively, as a broken patch does, doesn't
+        // wait out [timeout].
+        final (_, out) = await watchAndroidLog(
+          pid,
           until: RegExp('${until.pattern}|Fatal signal'),
           timeout: timeout,
+          args: const ['-v', 'epoch'],
         );
         log = out;
         matched = until.hasMatch(log);
