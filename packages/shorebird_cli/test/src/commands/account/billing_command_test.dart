@@ -50,7 +50,7 @@ Plan _plan({
   billingInterval: billingInterval,
   billingIntervalCount: billingIntervalCount,
   subscriberSince: null,
-  appOverageCentsPerApp: 2000,
+  appOverageCentsPerApp: 400,
   patchOverageEnabled: true,
   appOverageEnabled: false,
   overageSpendCapCents: overageSpendCapCents,
@@ -154,7 +154,7 @@ void main() {
         () => logger.info('Period:             2026-12-01 to 2027-01-01'),
         () => logger.info('Patch overage:      on'),
         () => logger.info(
-          r'App overage:        off ($20.00 per extra app each month)',
+          r'App overage:        off ($4.00 per extra app each month)',
         ),
         () => logger.info(r'Overage spend cap:  $500.00 each month'),
       ]);
@@ -173,7 +173,7 @@ void main() {
       verify(() => logger.info('Plan:               Pro, billed daily'));
       verify(
         () => logger.info(
-          'App overage:        off (20.00 EUR per extra app each month)',
+          'App overage:        off (4.00 EUR per extra app each month)',
         ),
       );
       verify(() => logger.info('Overage spend cap:  none'));

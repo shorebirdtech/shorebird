@@ -72,7 +72,7 @@ class AccountBillingShowCommand extends ShorebirdCommand {
       '  Plan:               Pro, billed monthly\n'
       '  Period:             2026-12-01 to 2027-01-01\n'
       '  Patch overage:      on\n'
-      r'  App overage:        off ($20.00 per extra app each month)'
+      r'  App overage:        off ($4.00 per extra app each month)'
       '\n'
       r'  Overage spend cap:  $500.00 each month'
       '\n\n'
