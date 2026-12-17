@@ -1,4 +1,4 @@
-// cspell:words Xvfb
+// cspell:words Xvfb logd
 // ignore_for_file: avoid_print
 
 // What the end-to-end scripts in this directory share: making a fresh app on
@@ -398,6 +398,45 @@ Future<String?> waitForAndroidApp(
     await Future<void>.delayed(const Duration(milliseconds: 100));
   } while (stopwatch.elapsed < timeout);
   return pid;
+}
+
+/// Polls process [pid]'s Android log until it matches [until] or [timeout]
+/// passes. Returns whether it matched, and the log. [args] go to each
+/// `adb logcat`, such as a format (`-v epoch`).
+///
+/// Polls dumps (`adb logcat -d`) rather than following the log: logd files
+/// lines by timestamp, and a follower skips a line filed behind what it already
+/// read. A followed logcat missed a line in 1 of 40 launches in e2e run
+/// 50162101990, and dumps in none.
+Future<(bool, String)> watchAndroidLog(
+  String pid, {
+  required RegExp until,
+  required Duration timeout,
+  List<String> args = const [],
+}) async {
+  final stopwatch = Stopwatch()..start();
+  var log = '';
+  do {
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    log = await dumpAndroidLog(pid, args: args);
+    if (until.hasMatch(log)) return (true, log);
+  } while (stopwatch.elapsed < timeout);
+  return (false, log);
+}
+
+/// Everything process [pid] has logged so far. [args] go to `adb logcat`.
+Future<String> dumpAndroidLog(
+  String pid, {
+  List<String> args = const [],
+}) async {
+  final dump = await Process.run(
+    'adb',
+    ['logcat', '-d', ...args, '--pid=$pid'],
+    // adb logcat sometimes lets through bytes that aren't UTF-8.
+    stdoutEncoding: const Utf8Codec(allowMalformed: true),
+  );
+  if (dump.exitCode != 0) throw Exception('adb logcat -d: ${dump.stderr}');
+  return dump.stdout as String;
 }
 
 /// Reads [process]'s output until a line matches [until], it exits, or

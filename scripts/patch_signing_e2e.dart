@@ -610,9 +610,8 @@ class AndroidInstall extends Install {
     if (pid == null) return (false, 'The app exited right after it started.');
     // This launch's lines, from its start, and none of an earlier launch's. A
     // native crash's "Fatal signal" line is the app's too.
-    final logcat = await Process.start('adb', ['logcat', '--pid=$pid']);
     try {
-      return await watch(logcat, until: until, timeout: timeout);
+      return await watchAndroidLog(pid, until: until, timeout: timeout);
     } finally {
       await stopAndroidApp(AndroidTarget.package);
     }
