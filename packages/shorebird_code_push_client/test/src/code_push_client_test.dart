@@ -2290,6 +2290,51 @@ void main() {
         expect(request.hasHeaders(expectedHeaders), isTrue);
       });
 
+      test('includes patch_groups when provided', () async {
+        final expectedRelease = Release(
+          id: 1,
+          appId: appId,
+          version: version,
+          flutterRevision: flutterRevision,
+          flutterVersion: flutterVersion,
+          displayName: displayName,
+          platforms: const {},
+          createdAt: DateTime.utc(2026),
+          updatedAt: DateTime.utc(2026),
+          patchGroups: const ['supported', 'v1.0'],
+        );
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            Stream.value(
+              utf8.encode(
+                json.encode(
+                  CreateReleaseResponse(release: expectedRelease).toJson(),
+                ),
+              ),
+            ),
+            HttpStatus.created,
+          ),
+        );
+
+        final release = await codePushClient.createRelease(
+          appId: appId,
+          version: version,
+          flutterRevision: flutterRevision,
+          flutterVersion: flutterVersion,
+          displayName: displayName,
+          patchGroups: const ['supported', 'v1.0'],
+        );
+
+        expect(release.patchGroups, equals(['supported', 'v1.0']));
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(
+          json.decode(request.body),
+          containsPair('patch_groups', ['supported', 'v1.0']),
+        );
+      });
+
       test('throws an exception if the http request fails (unknown)', () async {
         when(() => httpClient.send(any())).thenAnswer(
           (_) async => http.StreamedResponse(
@@ -2628,6 +2673,29 @@ void main() {
             status: ReleaseStatus.active,
           ),
           completes,
+        );
+      });
+
+      test('includes patch_groups when provided', () async {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async =>
+              http.StreamedResponse(const Stream.empty(), HttpStatus.noContent),
+        );
+
+        await codePushClient.updateReleaseStatus(
+          appId: appId,
+          releaseId: releaseId,
+          platform: platform,
+          status: ReleaseStatus.active,
+          patchGroups: const ['supported'],
+        );
+
+        final request =
+            verify(() => httpClient.send(captureAny())).captured.single
+                as http.Request;
+        expect(
+          json.decode(request.body),
+          containsPair('patch_groups', ['supported']),
         );
       });
     });
@@ -6676,6 +6744,444 @@ void main() {
                 'start': '2026-09-01T00:00:00.000Z',
               }),
             ),
+          );
+        });
+      });
+    });
+
+    group('patch groups', () {
+      const groupName = 'release/v1.0';
+      const encodedGroupName = 'release%2Fv1.0';
+      final sampleGroup = PatchGroup(
+        id: 1,
+        appId: appId,
+        name: groupName,
+        createdAt: DateTime.utc(2026, 12, 11),
+        releases: const [],
+      );
+
+      void respondJson(Object body, [int statusCode = HttpStatus.ok]) {
+        when(() => httpClient.send(any())).thenAnswer(
+          (_) async => http.StreamedResponse(
+            Stream.value(utf8.encode(json.encode(body))),
+            statusCode,
+          ),
+        );
+      }
+
+      group('getPatchGroups', () {
+        test('follows every page', () async {
+          final secondGroup = PatchGroup(
+            id: 2,
+            appId: appId,
+            name: 'supported',
+            createdAt: DateTime.utc(2026, 12, 10),
+            releases: const [],
+          );
+          final pages = [
+            GetPatchGroupsResponse(
+              patchGroups: [sampleGroup],
+              nextCursor: 'cursor-2',
+            ).toJson(),
+            GetPatchGroupsResponse(
+              patchGroups: [secondGroup],
+            ).toJson(),
+          ];
+          var index = 0;
+          when(() => httpClient.send(any())).thenAnswer(
+            (_) async => http.StreamedResponse(
+              Stream.value(utf8.encode(json.encode(pages[index++]))),
+              HttpStatus.ok,
+            ),
+          );
+
+          final groups = await codePushClient.getPatchGroups(appId: appId);
+          expect(groups, equals([sampleGroup, secondGroup]));
+
+          final requests = verify(
+            () => httpClient.send(captureAny()),
+          ).captured.cast<http.BaseRequest>();
+          expect(requests, hasLength(2));
+          expect(requests[0].method, equals('GET'));
+          expect(
+            requests[0].url.path,
+            endsWith('/api/v1/apps/$appId/patch-groups'),
+          );
+          expect(requests[0].url.queryParameters, equals({'per_page': '100'}));
+          expect(
+            requests[1].url.queryParameters,
+            equals({'per_page': '100', 'cursor': 'cursor-2'}),
+          );
+        });
+
+        test('stops on an empty page that carries a cursor', () async {
+          respondJson(
+            const GetPatchGroupsResponse(
+              patchGroups: [],
+              nextCursor: 'cursor-again',
+            ).toJson(),
+          );
+
+          final groups = await codePushClient.getPatchGroups(appId: appId);
+          expect(groups, isEmpty);
+          verify(() => httpClient.send(any())).called(1);
+        });
+
+        test('throws on failure', () async {
+          respondJson(errorResponse.toJson(), HttpStatus.badRequest);
+          await expectLater(
+            codePushClient.getPatchGroups(appId: appId),
+            throwsA(isA<CodePushException>()),
+          );
+        });
+      });
+
+      group('getPatchGroup', () {
+        test('fetches and parses the patch group', () async {
+          respondJson(GetPatchGroupResponse(patchGroup: sampleGroup).toJson());
+
+          final group = await codePushClient.getPatchGroup(
+            appId: appId,
+            groupName: groupName,
+          );
+          expect(group, equals(sampleGroup));
+
+          final request =
+              verify(() => httpClient.send(captureAny())).captured.single
+                  as http.BaseRequest;
+          expect(request.method, equals('GET'));
+          expect(
+            request.url,
+            equals(v1('apps/$appId/patch-groups/$encodedGroupName')),
+          );
+          expect(request.hasHeaders(expectedHeaders), isTrue);
+        });
+
+        test('throws on failure', () async {
+          respondJson(errorResponse.toJson(), HttpStatus.notFound);
+          await expectLater(
+            codePushClient.getPatchGroup(appId: appId, groupName: groupName),
+            throwsA(isA<CodePushNotFoundException>()),
+          );
+        });
+      });
+
+      group('addReleasesToPatchGroup', () {
+        test(
+          'sends release_ids and release_versions and returns PatchGroup',
+          () async {
+            respondJson(
+              AddPatchGroupReleasesResponse(patchGroup: sampleGroup).toJson(),
+            );
+
+            final group = await codePushClient.addReleasesToPatchGroup(
+              appId: appId,
+              groupName: groupName,
+              releaseIds: const [10, 11],
+              releaseVersions: const ['1.0.0+1'],
+            );
+            expect(group, equals(sampleGroup));
+
+            final request =
+                verify(() => httpClient.send(captureAny())).captured.single
+                    as http.Request;
+            expect(request.method, equals('POST'));
+            expect(
+              request.url,
+              equals(v1('apps/$appId/patch-groups/$encodedGroupName/releases')),
+            );
+            expect(
+              json.decode(request.body),
+              equals({
+                'release_ids': [10, 11],
+                'release_versions': ['1.0.0+1'],
+              }),
+            );
+          },
+        );
+
+        test('throws on failure', () async {
+          respondJson(errorResponse.toJson(), HttpStatus.conflict);
+          await expectLater(
+            codePushClient.addReleasesToPatchGroup(
+              appId: appId,
+              groupName: groupName,
+              releaseIds: const [10],
+            ),
+            throwsA(isA<CodePushConflictException>()),
+          );
+        });
+      });
+
+      group('removeReleaseFromPatchGroup', () {
+        test('sends DELETE and completes on 204', () async {
+          when(() => httpClient.send(any())).thenAnswer(
+            (_) async => http.StreamedResponse(
+              const Stream.empty(),
+              HttpStatus.noContent,
+            ),
+          );
+
+          await codePushClient.removeReleaseFromPatchGroup(
+            appId: appId,
+            groupName: groupName,
+            releaseId: 42,
+          );
+
+          final request =
+              verify(() => httpClient.send(captureAny())).captured.single
+                  as http.BaseRequest;
+          expect(request.method, equals('DELETE'));
+          expect(
+            request.url,
+            equals(
+              v1('apps/$appId/patch-groups/$encodedGroupName/releases/42'),
+            ),
+          );
+        });
+
+        test('throws on failure', () async {
+          respondJson(errorResponse.toJson(), HttpStatus.notFound);
+          await expectLater(
+            codePushClient.removeReleaseFromPatchGroup(
+              appId: appId,
+              groupName: groupName,
+              releaseId: 42,
+            ),
+            throwsA(isA<CodePushNotFoundException>()),
+          );
+        });
+      });
+
+      group('promotePatchGroup', () {
+        test('sends POST body and parses response', () async {
+          const expected = PromotePatchGroupResponse(
+            patchIds: [1, 2],
+            channel: 'stable',
+            releaseVersions: ['1.0.0+1', '1.0.0+2'],
+          );
+          respondJson(expected.toJson());
+
+          final result = await codePushClient.promotePatchGroup(
+            appId: appId,
+            groupName: groupName,
+            channel: 'stable',
+            rolloutPercentage: 25,
+            platforms: const [ReleasePlatform.android, ReleasePlatform.ios],
+            breakGlassReason: 'Emergency fix for production outage',
+          );
+          expect(result, equals(expected));
+
+          final request =
+              verify(() => httpClient.send(captureAny())).captured.single
+                  as http.Request;
+          expect(request.method, equals('POST'));
+          expect(
+            request.url,
+            equals(v1('apps/$appId/patch-groups/$encodedGroupName/promote')),
+          );
+          expect(
+            json.decode(request.body),
+            equals({
+              'channel': 'stable',
+              'rollout_percentage': 25.0,
+              'platforms': ['android', 'ios'],
+              'break_glass_reason': 'Emergency fix for production outage',
+            }),
+          );
+        });
+
+        test('throws on failure', () async {
+          respondJson(errorResponse.toJson(), HttpStatus.conflict);
+          await expectLater(
+            codePushClient.promotePatchGroup(
+              appId: appId,
+              groupName: groupName,
+              channel: 'stable',
+            ),
+            throwsA(isA<CodePushConflictException>()),
+          );
+        });
+      });
+
+      group('setPatchGroupRollout', () {
+        test('sends PUT body and parses response', () async {
+          const expected = SetPatchGroupRolloutResponse(
+            patchIds: [1, 2],
+            channel: 'stable',
+            rolloutBasisPoints: 5000,
+            releaseVersions: ['1.0.0+1', '1.0.0+2'],
+          );
+          respondJson(expected.toJson());
+
+          final result = await codePushClient.setPatchGroupRollout(
+            appId: appId,
+            groupName: groupName,
+            rolloutPercentage: 50,
+            platforms: const [ReleasePlatform.ios],
+            breakGlassReason: 'Emergency rollout increase',
+          );
+          expect(result, equals(expected));
+
+          final request =
+              verify(() => httpClient.send(captureAny())).captured.single
+                  as http.Request;
+          expect(request.method, equals('PUT'));
+          expect(
+            request.url,
+            equals(v1('apps/$appId/patch-groups/$encodedGroupName/rollout')),
+          );
+          expect(
+            json.decode(request.body),
+            equals({
+              'rollout_percentage': 50.0,
+              'platforms': ['ios'],
+              'break_glass_reason': 'Emergency rollout increase',
+            }),
+          );
+        });
+
+        test('throws on failure', () async {
+          respondJson(errorResponse.toJson(), HttpStatus.conflict);
+          await expectLater(
+            codePushClient.setPatchGroupRollout(
+              appId: appId,
+              groupName: groupName,
+              rolloutPercentage: 50,
+            ),
+            throwsA(isA<CodePushConflictException>()),
+          );
+        });
+      });
+
+      group('rollbackPatchGroup', () {
+        test('sends POST with empty body when platforms omitted', () async {
+          const expected = RollbackPatchGroupResponse(
+            patchIds: [1, 2],
+            isRolledBack: true,
+            releaseVersions: ['1.0.0+1', '1.0.0+2'],
+          );
+          respondJson(expected.toJson());
+
+          final result = await codePushClient.rollbackPatchGroup(
+            appId: appId,
+            groupName: groupName,
+          );
+          expect(result, equals(expected));
+
+          final request =
+              verify(() => httpClient.send(captureAny())).captured.single
+                  as http.Request;
+          expect(request.method, equals('POST'));
+          expect(
+            request.url,
+            equals(v1('apps/$appId/patch-groups/$encodedGroupName/rollback')),
+          );
+          expect(request.body, isEmpty);
+        });
+
+        test('sends platforms when provided', () async {
+          const expected = RollbackPatchGroupResponse(
+            patchIds: [1],
+            isRolledBack: true,
+            releaseVersions: ['1.0.0+1'],
+          );
+          respondJson(expected.toJson());
+
+          final result = await codePushClient.rollbackPatchGroup(
+            appId: appId,
+            groupName: groupName,
+            platforms: const [ReleasePlatform.android],
+          );
+          expect(result, equals(expected));
+
+          final request =
+              verify(() => httpClient.send(captureAny())).captured.single
+                  as http.Request;
+          expect(
+            json.decode(request.body),
+            equals({
+              'platforms': ['android'],
+            }),
+          );
+        });
+
+        test('throws on failure', () async {
+          respondJson(errorResponse.toJson(), HttpStatus.conflict);
+          await expectLater(
+            codePushClient.rollbackPatchGroup(
+              appId: appId,
+              groupName: groupName,
+            ),
+            throwsA(isA<CodePushConflictException>()),
+          );
+        });
+      });
+
+      group('rollforwardPatchGroup', () {
+        test('sends POST with empty body when optional args omitted', () async {
+          const expected = RollforwardPatchGroupResponse(
+            patchIds: [1, 2],
+            isRolledBack: false,
+            releaseVersions: ['1.0.0+1', '1.0.0+2'],
+          );
+          respondJson(expected.toJson());
+
+          final result = await codePushClient.rollforwardPatchGroup(
+            appId: appId,
+            groupName: groupName,
+          );
+          expect(result, equals(expected));
+
+          final request =
+              verify(() => httpClient.send(captureAny())).captured.single
+                  as http.Request;
+          expect(request.method, equals('POST'));
+          expect(
+            request.url,
+            equals(
+              v1('apps/$appId/patch-groups/$encodedGroupName/rollforward'),
+            ),
+          );
+          expect(request.body, isEmpty);
+        });
+
+        test('sends platforms and break_glass_reason when provided', () async {
+          const expected = RollforwardPatchGroupResponse(
+            patchIds: [1],
+            isRolledBack: false,
+            releaseVersions: ['1.0.0+1'],
+          );
+          respondJson(expected.toJson());
+
+          final result = await codePushClient.rollforwardPatchGroup(
+            appId: appId,
+            groupName: groupName,
+            platforms: const [ReleasePlatform.ios],
+            breakGlassReason: 'Restore fix after verification',
+          );
+          expect(result, equals(expected));
+
+          final request =
+              verify(() => httpClient.send(captureAny())).captured.single
+                  as http.Request;
+          expect(
+            json.decode(request.body),
+            equals({
+              'platforms': ['ios'],
+              'break_glass_reason': 'Restore fix after verification',
+            }),
+          );
+        });
+
+        test('throws on failure', () async {
+          respondJson(errorResponse.toJson(), HttpStatus.conflict);
+          await expectLater(
+            codePushClient.rollforwardPatchGroup(
+              appId: appId,
+              groupName: groupName,
+            ),
+            throwsA(isA<CodePushConflictException>()),
           );
         });
       });

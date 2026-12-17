@@ -12,6 +12,7 @@ class CreateReleaseRequest {
     required this.flutterRevision,
     this.flutterVersion,
     this.displayName,
+    this.patchGroups,
   });
 
   /// Converts a `Map<String, dynamic>` to a [CreateReleaseRequest].
@@ -24,6 +25,7 @@ class CreateReleaseRequest {
         flutterRevision: json['flutter_revision'] as String,
         flutterVersion: json['flutter_version'] as String?,
         displayName: json['display_name'] as String?,
+        patchGroups: (json['patch_groups'] as List?)?.cast<String>(),
       ),
     );
   }
@@ -51,6 +53,9 @@ class CreateReleaseRequest {
   /// The display name for the release.
   final String? displayName;
 
+  /// Optional patch group names to attach to the release on creation.
+  final List<String>? patchGroups;
+
   /// Converts a [CreateReleaseRequest] to a `Map<String, dynamic>`.
   Map<String, dynamic> toJson() {
     return {
@@ -58,6 +63,7 @@ class CreateReleaseRequest {
       'flutter_revision': flutterRevision,
       'flutter_version': ?flutterVersion,
       'display_name': ?displayName,
+      'patch_groups': ?patchGroups,
     };
   }
 
@@ -67,6 +73,7 @@ class CreateReleaseRequest {
     flutterRevision,
     flutterVersion,
     displayName,
+    listHash(patchGroups),
   ]);
 
   @override
@@ -76,6 +83,7 @@ class CreateReleaseRequest {
         version == other.version &&
         flutterRevision == other.flutterRevision &&
         flutterVersion == other.flutterVersion &&
-        displayName == other.displayName;
+        displayName == other.displayName &&
+        listsEqual(patchGroups, other.patchGroups);
   }
 }

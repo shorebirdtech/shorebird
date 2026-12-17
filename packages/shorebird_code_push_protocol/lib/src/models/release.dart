@@ -26,6 +26,7 @@ class Release {
     this.notes,
     this.flutterRevisionIssue,
     this.supportsAssets = false,
+    this.patchGroups = const [],
   });
 
   /// Converts a `Map<String, dynamic>` to a [Release].
@@ -60,6 +61,8 @@ class Release {
           json['flutter_revision_issue'] as Map<String, dynamic>?,
         ),
         supportsAssets: (json['supports_assets'] as bool?) ?? false,
+        patchGroups:
+            (json['patch_groups'] as List?)?.cast<String>() ?? const [],
       ),
     );
   }
@@ -121,6 +124,10 @@ class Release {
   /// release.
   final bool supportsAssets;
 
+  /// Names of the patch groups this release belongs to, sorted
+  /// alphabetically.
+  final List<String> patchGroups;
+
   /// Converts a [Release] to a `Map<String, dynamic>`.
   Map<String, dynamic> toJson() {
     return {
@@ -141,6 +148,7 @@ class Release {
       'notes': ?notes,
       'flutter_revision_issue': ?flutterRevisionIssue?.toJson(),
       'supports_assets': supportsAssets,
+      'patch_groups': patchGroups,
     };
   }
 
@@ -159,6 +167,7 @@ class Release {
     notes,
     flutterRevisionIssue,
     supportsAssets,
+    listHash(patchGroups),
   ]);
 
   @override
@@ -177,6 +186,7 @@ class Release {
         updatedAt == other.updatedAt &&
         notes == other.notes &&
         flutterRevisionIssue == other.flutterRevisionIssue &&
-        supportsAssets == other.supportsAssets;
+        supportsAssets == other.supportsAssets &&
+        listsEqual(patchGroups, other.patchGroups);
   }
 }

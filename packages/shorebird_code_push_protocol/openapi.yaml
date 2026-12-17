@@ -7,7 +7,7 @@
 # same PR, and when the server stops publishing something, it is removed
 # here first.
 #
-# cspell:words httpapi rollfoward SIEM undercount
+# cspell:words httpapi rollfoward SIEM undercount unpromoted
 openapi: 3.1.0
 info:
   title: Shorebird CodePush API
@@ -49,6 +49,8 @@ tags:
     description: Applications and their metadata.
   - name: releases
     description: Release builds and their artifacts.
+  - name: patch-groups
+    description: Release-level patch groups for multi-release patching and lifecycle control.
   - name: patches
     description: Over-the-air patches for releases.
   - name: channels
@@ -1000,6 +1002,415 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Channel'
+        default:
+          $ref: '#/components/responses/Error'
+  /apps/{appId}/patch-groups:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+    get:
+      tags:
+        - patch-groups
+      summary: List patch groups for the app.
+      operationId: getPatchGroups
+      parameters:
+        - $ref: '#/components/parameters/EnterprisePerPage'
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: The patch groups for the app, newest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetPatchGroupsResponse'
+        '400':
+          description: Invalid pagination cursor (`invalid_cursor`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /apps/{appId}/patch-groups/{groupName}:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - $ref: '#/components/parameters/PatchGroupName'
+    get:
+      tags:
+        - patch-groups
+      summary: Get a specific patch group and its member releases.
+      operationId: getPatchGroup
+      responses:
+        '200':
+          description: The requested patch group.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetPatchGroupResponse'
+        '404':
+          description: The patch group does not exist (`patch_group_not_found`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /apps/{appId}/patch-groups/{groupName}/releases:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - $ref: '#/components/parameters/PatchGroupName'
+    post:
+      tags:
+        - patch-groups
+      summary: Add releases to a patch group.
+      description: |
+        Adds one or more releases belonging to the app to the named patch
+        group, creating the group if it does not exist. Enforces app ownership
+        and the 10 groups/release and 50 releases/group caps.
+      operationId: addPatchGroupReleases
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AddPatchGroupReleasesRequest'
+      responses:
+        '200':
+          description: The updated patch group.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AddPatchGroupReleasesResponse'
+        '400':
+          description: |
+            Malformed request body (`malformed_request_body`) or invalid patch
+            group name (`invalid_patch_group_name`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |
+            One or more releases were not found for this app
+            (`release_not_found`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            Adding the releases would exceed the 10 groups/release or 50
+            releases/group cap (`patch_group_limit_exceeded`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /apps/{appId}/patch-groups/{groupName}/releases/{releaseId}:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - $ref: '#/components/parameters/PatchGroupName'
+      - $ref: '#/components/parameters/ReleaseId'
+    delete:
+      tags:
+        - patch-groups
+      summary: Remove a release from a patch group.
+      operationId: removePatchGroupRelease
+      responses:
+        '204':
+          description: The release was removed from the patch group.
+        '400':
+          description: The release ID is not an integer (`invalid_release_id`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |
+            The release is not a member of the patch group
+            (`patch_group_member_not_found`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /apps/{appId}/patch-groups/{groupName}/promote:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - $ref: '#/components/parameters/PatchGroupName'
+    post:
+      tags:
+        - patch-groups
+      summary: Promote the latest patch of every active release in a patch group.
+      description: |
+        Promotes the latest uploaded patch of every active member release in
+        the named patch group to the target channel in a single transaction.
+        Requires `patches.promoteToStable` when promoting to `stable` and
+        `patches.updateChannel` otherwise. Enforces enterprise patch signing
+        policies and deployment freeze windows, and rejects protected tracks
+        with `409 Conflict`.
+      operationId: promotePatchGroup
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PromotePatchGroupRequest'
+      responses:
+        '200':
+          description: The group's latest patches were promoted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PromotePatchGroupResponse'
+        '400':
+          description: |
+            Malformed request body (`malformed_request_body`), missing channel
+            (`missing_channel`), channel name longer than 128 characters
+            (`invalid_channel_name`), invalid `rollout_percentage`, or empty
+            `platforms`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            Insufficient permissions, unsigned patch refused by the app's patch
+            signing policy, or an active deployment freeze window
+            (`deployment_freeze_active`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: The patch group does not exist (`patch_group_not_found`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The patch group has no active member releases (`patch_group_empty`),
+            one or more active members have no uploaded patch
+            (`patch_group_release_unpatched`), member patches are in different
+            tracks or rollback states (`patch_group_members_differ`), the target
+            channel is protected (`patch_group_protected_channel_unsupported`),
+            or `rollout_percentage` is lower than a member's current rollout on
+            the target channel (`rollout_percentage_lower`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /apps/{appId}/patch-groups/{groupName}/rollout:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - $ref: '#/components/parameters/PatchGroupName'
+    put:
+      tags:
+        - patch-groups
+      summary: Update the rollout percentage of the latest patch of every active release in a patch group.
+      description: |
+        Raises the rollout percentage of the latest uploaded patch of every
+        active member release in the named patch group on their shared channel
+        in a single transaction. Requires `patches.promoteToStable` when the
+        shared channel is `stable` and `patches.updateChannel` otherwise.
+        Enforces enterprise patch signing policies and deployment freeze
+        windows, and rejects protected tracks, unpromoted or diverged members,
+        and rollout percentage decreases with `409 Conflict`.
+      operationId: setPatchGroupRollout
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetPatchGroupRolloutRequest'
+      responses:
+        '200':
+          description: The group's latest patches rollout was updated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SetPatchGroupRolloutResponse'
+        '400':
+          description: |
+            Malformed request body (`malformed_request_body`), invalid
+            `rollout_percentage`, or empty `platforms`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            Insufficient permissions, unsigned patch refused by the app's patch
+            signing policy, or an active deployment freeze window
+            (`deployment_freeze_active`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: The patch group does not exist (`patch_group_not_found`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The patch group has no active member releases (`patch_group_empty`),
+            one or more active members have no uploaded patch
+            (`patch_group_release_unpatched`), member patches are in different
+            tracks or rollback states (`patch_group_members_differ`), member
+            patches are not promoted to any channel
+            (`patch_group_not_on_channel`), the shared channel is protected
+            (`patch_group_protected_channel_unsupported`), `rollout_percentage`
+            is lower than a member's current rollout
+            (`rollout_percentage_lower`), or a concurrent update moved a member
+            patch (`patch_group_rollout_conflict`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /apps/{appId}/patch-groups/{groupName}/rollback:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - $ref: '#/components/parameters/PatchGroupName'
+    post:
+      tags:
+        - patch-groups
+      summary: Roll back the latest patch of every patched active release in a patch group.
+      description: |
+        Rolls back the latest uploaded patch of every active member release in
+        the named patch group in a single transaction. Requires the
+        `patches.rollback` permission. Exempt from deployment freeze windows,
+        skips unpatched member releases cleanly, rejects unpromoted or
+        diverged-track member patches with `409 Conflict`, and rejects with
+        `422` (`patch_rollback_unsupported`) if any patched member release uses
+        a Flutter revision that does not support patch rollback.
+      operationId: rollbackPatchGroup
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RollbackPatchGroupRequest'
+      responses:
+        '200':
+          description: The group's latest patches were rolled back.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RollbackPatchGroupResponse'
+        '400':
+          description: |
+            Malformed request body (`malformed_request_body`) or empty
+            `platforms`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: The caller lacks the `patches.rollback` permission.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: The patch group does not exist (`patch_group_not_found`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            One or more patched member releases have a latest patch not
+            promoted to any channel (`patch_group_not_on_channel`), or member
+            latest patches are on different tracks
+            (`patch_group_members_differ`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            One or more patched member releases use a Flutter revision that does
+            not support patch rollback (`patch_rollback_unsupported`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        default:
+          $ref: '#/components/responses/Error'
+  /apps/{appId}/patch-groups/{groupName}/rollforward:
+    parameters:
+      - $ref: '#/components/parameters/AppId'
+      - $ref: '#/components/parameters/PatchGroupName'
+    post:
+      tags:
+        - patch-groups
+      summary: Roll forward the latest patch of every active release in a patch group.
+      description: |
+        Rolls forward the latest uploaded patch of every active member release
+        in the named patch group in a single transaction. Requires the
+        `patches.promoteToStable` permission, active patched members with
+        uniform track and rollback state, signing policy compliance, and
+        deployment freeze window clearance (with console-session break-glass
+        override). Rejects protected tracks and diverged member states with
+        `409 Conflict`.
+      operationId: rollforwardPatchGroup
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RollforwardPatchGroupRequest'
+      responses:
+        '200':
+          description: The group's latest patches were rolled forward.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RollforwardPatchGroupResponse'
+        '400':
+          description: |
+            Malformed request body (`malformed_request_body`) or empty
+            `platforms`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: |
+            The caller lacks the `patches.promoteToStable` permission, an
+            enterprise signing policy refused an unsigned member patch, or a
+            deployment freeze window is active (`deployment_freeze_active`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: The patch group does not exist (`patch_group_not_found`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '409':
+          description: |
+            The group has no active member releases (`patch_group_empty`), a
+            member release has no uploaded patch
+            (`patch_group_release_unpatched`), member latest patches are on
+            different tracks or rollback states (`patch_group_members_differ`),
+            member patches are not promoted to a channel
+            (`patch_group_not_on_channel`), or the shared channel is protected
+            (`patch_group_protected_channel_unsupported`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         default:
           $ref: '#/components/responses/Error'
   /apps/{appId}/releases:
@@ -5497,6 +5908,13 @@ components:
         type: integer
         format: int64
       description: The ID of the release.
+    PatchGroupName:
+      name: groupName
+      in: path
+      required: true
+      schema:
+        type: string
+      description: The name of the patch group within the app.
     BuildRunId:
       name: buildRunId
       in: path
@@ -5908,6 +6326,46 @@ components:
           description: |
             Whether over-the-air Flutter asset patching is enabled for this
             release.
+        patch_groups:
+          type: array
+          items:
+            type: string
+          default: []
+          description: |
+            Names of the patch groups this release belongs to, sorted
+            alphabetically.
+    PatchGroup:
+      type: object
+      description: A release-level patch group within an app.
+      required:
+        - id
+        - app_id
+        - name
+        - created_at
+        - releases
+      properties:
+        id:
+          type: integer
+          format: int64
+          description: The ID of the patch group.
+        app_id:
+          type: string
+          description: The ID of the app that owns the patch group.
+        name:
+          type: string
+          description: The unique name of the patch group within the app.
+        notes:
+          type: string
+          description: Optional notes associated with the patch group.
+        created_at:
+          type: string
+          format: date-time
+          description: The date and time the patch group was created.
+        releases:
+          type: array
+          items:
+            $ref: '#/components/schemas/Release'
+          description: Releases belonging to this patch group.
     FlutterRevisionIssue:
       type: object
       description: |
@@ -6711,6 +7169,11 @@ components:
         display_name:
           type: string
           description: The display name for the release.
+        patch_groups:
+          type: array
+          items:
+            type: string
+          description: Optional patch group names to attach to the release on creation.
     CreateReleaseResponse:
       type: object
       description: The response body for POST /apps/{appId}/releases.
@@ -6739,6 +7202,266 @@ components:
         notes:
           type: string
           description: Notes about the release. This is a free-form field that can be used to store additional information about the release. If null, the notes will not be updated.
+        patch_groups:
+          type: array
+          items:
+            type: string
+          description: Optional patch group names to attach to the release. If null or empty, patch group membership is not modified.
+    GetPatchGroupsResponse:
+      type: object
+      description: The response body for GET /apps/{appId}/patch-groups.
+      required:
+        - patch_groups
+      properties:
+        patch_groups:
+          type: array
+          items:
+            $ref: '#/components/schemas/PatchGroup'
+          description: The patch groups for the app, newest first.
+        next_cursor:
+          type: string
+          description: |
+            The opaque cursor of the next page; send it back as `cursor`
+            to get that page. Absent on the last page.
+    GetPatchGroupResponse:
+      type: object
+      description: The response body for GET /apps/{appId}/patch-groups/{groupName}.
+      required:
+        - patch_group
+      properties:
+        patch_group:
+          $ref: '#/components/schemas/PatchGroup'
+          description: The requested patch group.
+    AddPatchGroupReleasesRequest:
+      type: object
+      description: The request body for POST /apps/{appId}/patch-groups/{groupName}/releases.
+      properties:
+        release_ids:
+          type: array
+          items:
+            type: integer
+            format: int64
+          description: Release IDs belonging to the app to add to the patch group.
+        release_versions:
+          type: array
+          items:
+            type: string
+          description: Release versions belonging to the app to add to the patch group.
+    AddPatchGroupReleasesResponse:
+      type: object
+      description: The response body for POST /apps/{appId}/patch-groups/{groupName}/releases.
+      required:
+        - patch_group
+      properties:
+        patch_group:
+          $ref: '#/components/schemas/PatchGroup'
+          description: The updated patch group.
+    PromotePatchGroupRequest:
+      type: object
+      description: The request body for POST /apps/{appId}/patch-groups/{groupName}/promote.
+      required:
+        - channel
+      properties:
+        channel:
+          type: string
+          description: The target channel name to promote the group's latest patches to.
+        rollout_percentage:
+          type: number
+          format: double
+          description: |
+            The percentage of the channel's devices to offer the patches to, a
+            multiple of 0.01 from 0.01 to 100. Defaults to 100.
+        platforms:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReleasePlatform'
+          description: |
+            Optional platform filter (at least one when provided). Omit to
+            promote every active platform's latest patch.
+        break_glass_reason:
+          type: string
+          description: |
+            An organization owner or enterprise admin's reason (at least 10
+            characters) for overriding an active deployment freeze window from
+            a console session.
+    PromotePatchGroupResponse:
+      type: object
+      description: The response body for POST /apps/{appId}/patch-groups/{groupName}/promote.
+      required:
+        - patch_ids
+        - channel
+        - release_versions
+      properties:
+        patch_ids:
+          type: array
+          items:
+            type: integer
+            format: int64
+          description: Sorted IDs of the promoted patches.
+        channel:
+          type: string
+          description: The channel name the patches were promoted to.
+        release_versions:
+          type: array
+          items:
+            type: string
+          description: Sorted release versions whose latest patches were promoted.
+        cache_refresh_failed:
+          type: array
+          items:
+            type: string
+          description: |
+            Sorted release versions whose patch-check cache refresh failed
+            after commit, if any.
+    SetPatchGroupRolloutRequest:
+      type: object
+      description: The request body for PUT /apps/{appId}/patch-groups/{groupName}/rollout.
+      required:
+        - rollout_percentage
+      properties:
+        rollout_percentage:
+          type: number
+          format: double
+          description: |
+            The percentage of the channel's devices to offer the patches to, a
+            multiple of 0.01 from 0.01 to 100.
+        platforms:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReleasePlatform'
+          description: |
+            Optional platform filter (at least one when provided). Omit to
+            update every active platform's latest patch.
+        break_glass_reason:
+          type: string
+          description: |
+            An organization owner or enterprise admin's reason (at least 10
+            characters) for overriding an active deployment freeze window from
+            a console session.
+    SetPatchGroupRolloutResponse:
+      type: object
+      description: The response body for PUT /apps/{appId}/patch-groups/{groupName}/rollout.
+      required:
+        - patch_ids
+        - channel
+        - rollout_basis_points
+        - release_versions
+      properties:
+        patch_ids:
+          type: array
+          items:
+            type: integer
+            format: int64
+          description: Sorted IDs of the updated patches.
+        channel:
+          type: string
+          description: The shared channel name whose rollout was updated.
+        rollout_basis_points:
+          type: integer
+          format: int64
+          description: The updated rollout percentage in basis points (1 to 10000).
+        release_versions:
+          type: array
+          items:
+            type: string
+          description: Sorted release versions whose latest patches were updated.
+        cache_refresh_failed:
+          type: array
+          items:
+            type: string
+          description: |
+            Sorted release versions whose patch-check cache refresh failed
+            after commit, if any.
+    RollbackPatchGroupRequest:
+      type: object
+      description: |
+        The optional request body for POST
+        /apps/{appId}/patch-groups/{groupName}/rollback.
+      properties:
+        platforms:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReleasePlatform'
+          description: |
+            Optional platform filter (at least one when provided). Omit to
+            roll back every active platform's latest patch.
+    RollbackPatchGroupResponse:
+      type: object
+      description: The response body for POST /apps/{appId}/patch-groups/{groupName}/rollback.
+      required:
+        - patch_ids
+        - is_rolled_back
+        - release_versions
+      properties:
+        patch_ids:
+          type: array
+          items:
+            type: integer
+            format: int64
+          description: Sorted IDs of the patches rolled back by this request.
+        is_rolled_back:
+          type: boolean
+          description: Whether the patches are rolled back (`true`).
+        release_versions:
+          type: array
+          items:
+            type: string
+          description: Sorted release versions whose latest patches were rolled back.
+        cache_refresh_failed:
+          type: array
+          items:
+            type: string
+          description: |
+            Sorted release versions whose patch-check cache refresh failed
+            after commit, if any.
+    RollforwardPatchGroupRequest:
+      type: object
+      description: |
+        The optional request body for POST
+        /apps/{appId}/patch-groups/{groupName}/rollforward.
+      properties:
+        platforms:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReleasePlatform'
+          description: |
+            Optional platform filter (at least one when provided). Omit to
+            roll forward every active platform's latest patch.
+        break_glass_reason:
+          type: string
+          description: |
+            An organization owner or enterprise admin's reason (at least 10
+            characters) for overriding an active deployment freeze window from
+            a console session.
+    RollforwardPatchGroupResponse:
+      type: object
+      description: The response body for POST /apps/{appId}/patch-groups/{groupName}/rollforward.
+      required:
+        - patch_ids
+        - is_rolled_back
+        - release_versions
+      properties:
+        patch_ids:
+          type: array
+          items:
+            type: integer
+            format: int64
+          description: Sorted IDs of the patches rolled forward by this request.
+        is_rolled_back:
+          type: boolean
+          description: Whether the patches are rolled back (`false`).
+        release_versions:
+          type: array
+          items:
+            type: string
+          description: Sorted release versions whose latest patches were rolled forward.
+        cache_refresh_failed:
+          type: array
+          items:
+            type: string
+          description: |
+            Sorted release versions whose patch-check cache refresh failed
+            after commit, if any.
     GetAppsResponse:
       type: object
       description: The response body for GET /apps.
