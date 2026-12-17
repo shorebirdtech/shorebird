@@ -60,6 +60,18 @@
 // The host versions leg skips this: its older Flutter reports success when
 // the engine is built, so it has no pause to check.
 //
+// Run late, and a second engine: host B, on its release with patch 1 just
+// published, launches two more shapes, each checked to finish an update check
+// and to have the next launch boot the patch:
+//   - an engine built and run only once its update check has finished (or,
+//     on a Flutter from before shorebirdtech/flutter#469, which checks only
+//     once an engine runs, after 20 s). It must run the release it was built
+//     with, not the patch downloaded meanwhile, and report launch success;
+//   - an engine run at once, then a second engine built and run once the
+//     update check has finished. The second must run the same code as the
+//     first: one patch per process (shorebirdtech/flutter#470).
+// Both are required on every Flutter the leg runs.
+//
 // Host versions (--host-versions): the module is released as host A's
 // version. A boots the patch; B, a version with no release, keeps running
 // what it shipped, as does A once updated to a version with no release.
@@ -100,6 +112,18 @@ const neverRunActivity = 'com.example.host.NeverRunActivity';
 
 /// What [neverRunActivity] prints once its FlutterEngine is built.
 const neverRunBuilt = 'e2e-never-run: engine built';
+
+/// The host activity that builds a FlutterEngine and runs it only when it is
+/// started again.
+const lateRunActivity = 'com.example.host.LateRunActivity';
+
+/// The host activity that builds and runs a FlutterEngine, and builds and
+/// runs a second when it is started again.
+const secondEngineActivity = 'com.example.host.SecondEngineActivity';
+
+/// What each two-part activity prints just before its second part runs Dart.
+const lateRunRunning = 'e2e-late-run: running';
+const secondEngineRunning = 'e2e-second-engine: running engine 2';
 
 /// How long to look for a never-run launch's patch check when the Flutter may
 /// not make one, so a Flutter that doesn't costs little. One that must gets
@@ -236,6 +260,11 @@ Future<void> run(
 
   if (!hostVersions) {
     await checkNeverRunGetsPatch(hostA, mustCheck: requireNeverRunCheck);
+    await checkLateRun(hostB);
+    // Back on the release, with patch 1 not yet downloaded.
+    await Process.run('adb', ['uninstall', hostB.id]);
+    await sh(work, 'adb', ['install', apks[hostB]!.path]);
+    await checkSecondEngine(hostB);
   }
   for (final host in [hostA, hostB]) {
     // updateAndBoot throws on a failed update, so with host versions B's
@@ -354,8 +383,21 @@ Future<void> checkNextLaunch(
   String when,
   String want, {
   required bool ran,
+}) => checkLaunch(
+  host,
+  '${neverRunName(host, when)}: next launch',
+  want,
+  ran: ran,
+);
+
+/// Records, as row [name], that a launch of [host]'s main activity prints
+/// [want]. When [ran] is false there is nothing to see, and the row says so.
+Future<void> checkLaunch(
+  Host host,
+  String name,
+  String want, {
+  bool ran = true,
 }) async {
-  final name = '${neverRunName(host, when)}: next launch';
   if (!ran) {
     results.add('| $name | $want | (not required on this Flutter) | - |');
     return;
@@ -456,6 +498,126 @@ Future<bool> launchNeverRun(
   }
   if (failed) print('$name: its output:\n$log');
   return patchCheck != null;
+}
+
+/// With patch 1 just published and [host] on its release: [lateRunActivity]
+/// builds an engine, and runs it once the update check has finished (or after
+/// [optionalCheckTimeout] if no check started). It must run the release it was
+/// built with, finish its update check and report launch success, and the
+/// next launch must boot the patch.
+Future<void> checkLateRun(Host host) async {
+  final name = 'host ${host.name} engine run late';
+  final log = await launchTwoPart(
+    host,
+    lateRunActivity,
+    ready: (log) => updateEnded(log)
+        ? true
+        : log.contains(patchCheckLine)
+        ? null
+        : false,
+    marker: lateRunRunning,
+    done: (log, after) => labelIn(after) != null && updateEnded(log),
+  );
+  final after = log.split(lateRunRunning).skip(1).join(lateRunRunning);
+  check('$name: runs', 'release', labelIn(after) ?? '(no label after the run)');
+  check('$name: update check', 'finished', updateResult(log));
+  check(
+    '$name: launch success',
+    'logged',
+    log.contains('Reporting successful launch') ? 'logged' : 'not logged',
+  );
+  if (failed) print('$name: its output:\n$log');
+  await checkLaunch(host, '$name: next launch', 'patch');
+}
+
+/// With patch 1 just published and [host] on its release:
+/// [secondEngineActivity] builds and runs an engine, then, once the update
+/// check has downloaded the patch, builds and runs a second. Both must run
+/// the release, and the next launch must boot the patch.
+Future<void> checkSecondEngine(Host host) async {
+  final name = 'host ${host.name} second engine';
+  final log = await launchTwoPart(
+    host,
+    secondEngineActivity,
+    ready: (log) => labelIn(log) != null && updateEnded(log) ? true : null,
+    marker: secondEngineRunning,
+    done: (log, after) => labelIn(after) != null,
+  );
+  final parts = log.split(secondEngineRunning);
+  check(
+    '$name: engine 1 runs',
+    'release',
+    labelIn(parts.first) ?? '(no label)',
+  );
+  check('$name: update check before engine 2', 'finished', updateResult(log));
+  check(
+    '$name: engine 2 runs',
+    'release',
+    parts.length < 2
+        ? '(engine 2 never ran)'
+        : labelIn(parts.skip(1).join(secondEngineRunning)) ?? '(no label)',
+  );
+  if (failed) print('$name: its output:\n$log');
+  await checkLaunch(host, '$name: next launch', 'patch');
+}
+
+/// Whether [log] shows an update check that ended, finished or failed.
+bool updateEnded(String log) =>
+    log.contains('Update thread finished') || log.contains('Update failed');
+
+/// How the update check in [log] ended, for a row.
+String updateResult(String log) => log.contains('Update failed')
+    ? 'failed'
+    : log.contains('Update thread finished')
+    ? 'finished'
+    : 'not finished';
+
+/// Starts [host]'s [activity], polls its log until [ready] says it is (true),
+/// then starts the activity again, which runs its second part, and polls until
+/// [done] holds of the whole log and of the part after [marker]. [ready]
+/// returning null means "not yet, but keep waiting up to [updateTimeout]";
+/// false means "not yet", up to [optionalCheckTimeout]. Each wait ends at
+/// its limit anyway, so a host that never gets there shows in the rows. Stops
+/// the app and returns its log.
+Future<String> launchTwoPart(
+  Host host,
+  String activity, {
+  required bool? Function(String log) ready,
+  required String marker,
+  required bool Function(String log, String after) done,
+}) async {
+  final pid = await startAndroidApp(host.id, activity: activity);
+  if (pid == null) return 'host ${host.name} exited at launch';
+  try {
+    var log = '';
+    final stopwatch = Stopwatch()..start();
+    while (true) {
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      log = await dumpLog(pid);
+      final state = ready(log);
+      if (state ?? false) break;
+      final limit = state == null ? updateTimeout : optionalCheckTimeout;
+      if (stopwatch.elapsed > limit) break;
+    }
+    // The activity is singleTop: this reaches its onNewIntent.
+    await sh(work, 'adb', [
+      'shell',
+      'am',
+      'start',
+      '-n',
+      '${host.id}/$activity',
+    ]);
+    stopwatch.reset();
+    while (stopwatch.elapsed < updateTimeout) {
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      log = await dumpLog(pid);
+      final after = log.split(marker).skip(1).join(marker);
+      if (log.contains(marker) && done(log, after)) break;
+    }
+    return log;
+  } finally {
+    await stopAndroidApp(host.id);
+  }
 }
 
 /// The start of the line the updater logs with each patch check it sends.
@@ -640,6 +802,14 @@ dependencies {
         <activity
             android:name="$neverRunActivity"
             android:exported="true" />
+        <activity
+            android:name="$lateRunActivity"
+            android:exported="true"
+            android:launchMode="singleTop" />
+        <activity
+            android:name="$secondEngineActivity"
+            android:exported="true"
+            android:launchMode="singleTop" />
     </application>
 </manifest>
 ''',
@@ -669,6 +839,75 @@ public class NeverRunActivity extends Activity {
         super.onCreate(savedInstanceState);
         engine = new FlutterEngine(this);
         Log.i("e2e", "$neverRunBuilt");
+    }
+}
+''',
+    'app/src/main/java/com/example/host/LateRunActivity.java':
+        '''
+package com.example.host;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.os.Bundle;
+import android.util.Log;
+import io.flutter.embedding.engine.FlutterEngine;
+import io.flutter.embedding.engine.dart.DartExecutor.DartEntrypoint;
+
+// Builds a FlutterEngine, and runs its Dart entrypoint only when started
+// again.
+public class LateRunActivity extends Activity {
+    private FlutterEngine engine;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        engine = new FlutterEngine(this);
+        Log.i("e2e", "e2e-late-run: engine built");
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (engine.getDartExecutor().isExecutingDart()) return;
+        Log.i("e2e", "$lateRunRunning");
+        engine.getDartExecutor().executeDartEntrypoint(
+            DartEntrypoint.createDefault());
+    }
+}
+''',
+    'app/src/main/java/com/example/host/SecondEngineActivity.java':
+        '''
+package com.example.host;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.os.Bundle;
+import android.util.Log;
+import io.flutter.embedding.engine.FlutterEngine;
+import io.flutter.embedding.engine.dart.DartExecutor.DartEntrypoint;
+
+// Builds and runs a FlutterEngine, and builds and runs a second, in the same
+// process, when started again.
+public class SecondEngineActivity extends Activity {
+    private FlutterEngine first;
+    private FlutterEngine second;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        first = new FlutterEngine(this);
+        first.getDartExecutor().executeDartEntrypoint(
+            DartEntrypoint.createDefault());
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (second != null) return;
+        second = new FlutterEngine(this);
+        Log.i("e2e", "$secondEngineRunning");
+        second.getDartExecutor().executeDartEntrypoint(
+            DartEntrypoint.createDefault());
     }
 }
 ''',

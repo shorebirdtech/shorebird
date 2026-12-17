@@ -18,16 +18,25 @@
 //      an ELF of the same size, and the app crashes building its root
 //      isolate, before main(): a crash on boot
 //   4. launches the app: it must crash
-//   5. launches it again: it must run patch 1, the last patch that booted
-//   6. makes a release with the default, a Shorebird-managed key, and a 16 MiB
+//   5. publishes patch 3 (good) and launches it again: it must run patch 1,
+//      the last patch that booted, and its update check must finish, so the
+//      launch after it runs patch 3: a crash must not stop the app from
+//      getting the next patch
+//   6. zeros the ELF header of installed patch 3 and publishes patch 4. The
+//      file keeps its size, so the updater's boot check (size only, unsigned)
+//      passes it, and the engine fails to load it. That launch must run the
+//      release without crashing and finish its update check, and the launch
+//      after it runs patch 4
+//   7. makes a release with the default, a Shorebird-managed key, and a 16 MiB
 //      string in the app, installs it in place of the first, and times its
 //      launches and a patch's: the updater hashes a signed patch at every
 //      launch
 //
 // Step 5 is a known failure on Flutter revisions in [bootCrashNotRecovered],
-// as long as the app crashes again there.
+// as long as the app crashes again there; steps 5's update check and 6 are
+// skipped then.
 //
-// In steps 2 and 6 the patch's third-fastest launch may take at most
+// In steps 2 and 7 the patch's third-fastest launch may take at most
 // [maxBootRatio] times the release's. The app only prints, so step 2 times the
 // engine's and updater's own startup with a patch. Step 6 adds a bigger app
 // and the hash; it bounds their cost but doesn't separate the two.
@@ -75,6 +84,12 @@ const maxBootRatio = 1.5;
 int typical(List<int> boots) => (boots.toList()..sort())[2];
 
 final labelPattern = RegExp('e2e-label: ');
+
+/// Matches a log once it has both a label and an update check that ended.
+final labelAndUpdatePattern = RegExp(
+  r'^(?=[\s\S]*e2e-label: )'
+  r'(?=[\s\S]*(?:Update thread finished|Update failed))',
+);
 
 Future<void> main(List<String> args) async {
   final install = switch (args.firstOrNull) {
@@ -139,7 +154,9 @@ Future<void> run(Directory work, Install install, String? flutter) async {
 
   checkBootTime('boot time', releaseBoots, patchBoots);
 
-  await checkCrashRecovery(install, flutter, () => patch('broken'));
+  if (await checkCrashRecovery(install, flutter, patch)) {
+    await checkFailedLoad(install, patch);
+  }
   await checkSignedBootTime(app, install, flutter);
 }
 
@@ -164,13 +181,14 @@ void checkBootTime(
 }
 
 /// Publishes patch 2 with [publish], breaks it once installed, and checks the
-/// app crashes on it and then recovers.
-Future<void> checkCrashRecovery(
+/// app crashes on it, then recovers and gets patch 3, published after the
+/// crash. Returns whether it recovered and runs patch 3.
+Future<bool> checkCrashRecovery(
   Install install,
   String? flutter,
-  Future<void> Function() publish,
+  Future<void> Function(String label) publish,
 ) async {
-  await publish();
+  await publish('broken');
   final (updated, updateLog) = await install.launch(
     until: RegExp('Update thread finished|Update failed'),
     timeout: updateTimeout,
@@ -189,7 +207,7 @@ Future<void> checkCrashRecovery(
     );
   }
   try {
-    await install.breakPatch(2);
+    await install.breakPatch(2, zeroSnapshot);
   } on Exception {
     print('--- launch installing patch 2\n$updateLog');
     rethrow;
@@ -204,10 +222,14 @@ Future<void> checkCrashRecovery(
   if (!crash.crashed) {
     failed = true;
     print('--- launch with patch 2 broken\n${crash.log}');
-    return;
+    return false;
   }
 
-  final next = await install.run(until: labelPattern, timeout: bootTimeout);
+  await publish('next');
+  final next = await install.run(
+    until: labelAndUpdatePattern,
+    timeout: updateTimeout,
+  );
   final recovered = labelIn(next.log) == 'good';
   final String verdict;
   switch ((
@@ -231,6 +253,87 @@ Future<void> checkCrashRecovery(
     print('--- launch with patch 2 broken\n${crash.log}');
     print('--- next launch\n${next.log}');
   }
+  if (!recovered) return false;
+  return checkGetsPatch(
+    install,
+    'next launch',
+    next.log,
+    'patch 3 (published after the crash)',
+    'next',
+  );
+}
+
+/// Records that a launch whose output is [log] finished its update check,
+/// and that the launch after it runs [label], the patch that check got.
+Future<bool> checkGetsPatch(
+  Install install,
+  String name,
+  String log,
+  String patch,
+  String label,
+) async {
+  final updated = updateResult(log);
+  results.add(
+    '| $name: update check | finished | $updated '
+    '| ${updated == 'finished' ? 'PASS' : 'FAIL'} |',
+  );
+  final after = await install.run(until: labelPattern, timeout: bootTimeout);
+  final gets = labelIn(after.log) == label;
+  results.add(
+    '| launch after it | runs $label, $patch | ${after.description} '
+    '| ${gets ? 'PASS' : 'FAIL'} |',
+  );
+  if (updated != 'finished' || !gets) {
+    failed = true;
+    print('--- $name\n$log');
+    print('--- launch after it\n${after.log}');
+  }
+  return updated == 'finished' && gets;
+}
+
+/// How the update check in [log] ended, for a row.
+String updateResult(String log) => log.contains('Update failed')
+    ? 'failed'
+    : log.contains('Update thread finished')
+    ? 'finished'
+    : 'not finished';
+
+/// With patch 3 installed and booted: zeros its ELF header
+/// ([zeroElfHeader]), so the updater's boot check passes it (the release is
+/// unsigned, so the check is its size) and the engine fails to load it, and
+/// publishes patch 4. That launch must run the release, not crash, and get
+/// patch 4.
+Future<void> checkFailedLoad(
+  Install install,
+  Future<void> Function(String label) publish,
+) async {
+  await install.breakPatch(3, zeroElfHeader);
+  await publish('last');
+  final launch = await install.run(
+    until: labelAndUpdatePattern,
+    timeout: updateTimeout,
+  );
+  // The updater's line (lifecycle.rs) when a patch fails its boot check: then
+  // the engine never tried to load it, and this proves nothing.
+  final refused = launch.log.contains('Patch 3 failed validation');
+  final runs = labelIn(launch.log);
+  final pass = runs == 'release' && !launch.crashed && !refused;
+  results.add(
+    '| launch with patch 3 failing to load | runs release, no crash '
+    '| ${launch.description}${refused ? ', refused by the updater' : ''} '
+    '| ${pass ? 'PASS' : 'FAIL'} |',
+  );
+  if (!pass) {
+    failed = true;
+    print('--- launch with patch 3 failing to load\n${launch.log}');
+  }
+  await checkGetsPatch(
+    install,
+    'launch with patch 3 failing to load',
+    launch.log,
+    'patch 4',
+    'last',
+  );
 }
 
 /// Size of the string [checkSignedBootTime] builds into the app.
@@ -337,8 +440,9 @@ abstract class Install {
     return (launched.matched, launched.log);
   }
 
-  /// Zeros the snapshot in installed patch [number] (see [zeroSnapshot]).
-  Future<void> breakPatch(int number);
+  /// Breaks installed patch [number] in place with [damage], such as
+  /// [zeroSnapshot].
+  Future<void> breakPatch(int number, void Function(File) damage);
 }
 
 /// A copy of the release's build, with its updater state in its own HOME.
@@ -411,10 +515,10 @@ class LinuxInstall extends Install {
   }
 
   @override
-  Future<void> breakPatch(int number) async {
+  Future<void> breakPatch(int number, void Function(File) damage) async {
     final suffix = '/patches/$number/dlc.vmcode';
     for (final file in _home.listSync(recursive: true).whereType<File>()) {
-      if (file.path.endsWith(suffix)) return zeroSnapshot(file);
+      if (file.path.endsWith(suffix)) return damage(file);
     }
     throw Exception('Patch $number is not installed under $_home.');
   }
@@ -526,7 +630,10 @@ class AndroidInstall extends Install {
           : pid == null
           ? 'exited right after it started'
           : 'no crash logged',
-      elapsed: matched ? _bootTime(log, until) : null,
+      // Only a launch that waited for the label alone is timed.
+      elapsed: matched && until == labelPattern
+          ? _bootTime(log, labelPattern)
+          : null,
     );
   }
 
@@ -543,10 +650,10 @@ class AndroidInstall extends Install {
     return Duration(microseconds: ((end - start) * 1e6).round());
   }
 
-  /// Copies the patch off the device, zeros it, and writes it back through
+  /// Copies the patch off the device, damages it, and writes it back through
   /// the existing file, which keeps its owner, mode and SELinux label.
   @override
-  Future<void> breakPatch(int number) async {
+  Future<void> breakPatch(int number, void Function(File) damage) async {
     final found = await Process.run('adb', [
       'shell',
       'find',
@@ -560,7 +667,7 @@ class AndroidInstall extends Install {
     }
     final local = File('${work.path}/dlc.vmcode');
     await sh(work, 'adb', ['pull', path, local.path]);
-    zeroSnapshot(local);
+    damage(local);
     const staged = '/data/local/tmp/dlc.vmcode';
     await sh(work, 'adb', ['push', local.path, staged]);
     await sh(work, 'adb', ['shell', 'cat $staged > $path && rm $staged']);
@@ -619,6 +726,15 @@ void expect(String name, String want, String? actual) {
   );
   print('$name: expected $want, runs $actual');
   if (!pass) failed = true;
+}
+
+/// Overwrites the ELF header of [file] with zeros, in place: the file keeps
+/// its size, and no ELF loader takes it.
+void zeroElfHeader(File file) {
+  const elf64HeaderBytes = 64;
+  final bytes = file.readAsBytesSync()..fillRange(0, elf64HeaderBytes, 0);
+  file.writeAsBytesSync(bytes);
+  print('Zeroed the ELF header of ${file.path}.');
 }
 
 /// Overwrites the VM snapshot in the ELF [file] with zeros, in place. Dart
