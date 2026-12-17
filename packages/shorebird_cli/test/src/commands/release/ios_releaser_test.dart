@@ -713,6 +713,59 @@ $body
         });
       });
 
+      group('when codesigning and an .ipa exists', () {
+        late File archiveInfoPlist;
+        late File ipa;
+
+        setUp(() {
+          archiveInfoPlist = File(
+            p.join(xcarchiveDirectory.path, 'Info.plist'),
+          )..createSync();
+          ipa = File(
+            p.join(Directory.systemTemp.createTempSync().path, 'app.ipa'),
+          )..createSync();
+          when(() => artifactManager.getIpa()).thenReturn(ipa);
+        });
+
+        group('when it is older than the xcarchive', () {
+          setUp(() {
+            ipa.setLastModifiedSync(
+              archiveInfoPlist.lastModifiedSync().subtract(
+                const Duration(hours: 1),
+              ),
+            );
+          });
+
+          test('exits with an error saying the .ipa is left over', () async {
+            await expectLater(
+              () => runWithOverrides(iosReleaser.buildReleaseArtifacts),
+              exitsWithError(
+                message: contains('is older than the .xcarchive'),
+                hint: contains('Delete the .ipa'),
+                exitCode: ExitCode.software,
+              ),
+            );
+          });
+        });
+
+        group('when it is newer than the xcarchive', () {
+          setUp(() {
+            ipa.setLastModifiedSync(
+              archiveInfoPlist.lastModifiedSync().add(
+                const Duration(hours: 1),
+              ),
+            );
+          });
+
+          test('returns the xcarchive path', () async {
+            expect(
+              await runWithOverrides(iosReleaser.buildReleaseArtifacts),
+              equals(xcarchiveDirectory),
+            );
+          });
+        });
+      });
+
       group('when not codesigning and ipa not found after build', () {
         setUp(() {
           when(() => argResults['codesign']).thenReturn(false);
