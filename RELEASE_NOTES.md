@@ -4,6 +4,21 @@
 cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkishan appbundle proto tlsv kingdomseed Peetee Aditya serde bipatch GLES lipo impellerc cmdline symbolicate VoiceOver OverlayPortal Reorderable XCUITest rustls webpki xcconfig boringssl NSURLSession HttpURLConnection DWARF dSYM notarization ContextMenuButtonKind monorepos symlinked GHSA
  -->
 
+## 1.6.159 (December 17, 2026)
+
+- ✨ `shorebird patch` skips assets matching `assets.ignore`, stops before upload
+  when changed assets exceed `assets.max_size_bytes`, warns above
+  `assets.warn_size_bytes`, and lists per-asset size changes and skipped native
+  files
+- 🐛 `shorebird login` on Windows opens the whole sign-in URL instead of one cut
+  off at the first `&`, so sign-in completes
+- 🐛 On Windows, looking up a Flutter revision that isn't installed no longer
+  runs a slow `git fetch` every time
+- 🐛 Building with a Flutter commit that has no release version shows `Flutter
+  revision <hash>` instead of `null` or `unknown`
+
+Flutter 3.50.3 and Dart 3.14.3 are unchanged from 1.6.158.
+
 ## 1.6.158 (December 16, 2026)
 
 - ✨ The first build on a new Flutter version downloads far less: only the
