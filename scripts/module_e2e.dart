@@ -12,7 +12,7 @@
 // version keeps it, and what each host's updater sends.
 //
 // Usage: dart scripts/module_e2e.dart [--host-versions] [--flavor]
-//            [<flutter-version>]
+//            [--require-never-run-check] [<flutter-version>]
 //
 //   <flutter-version>  Flutter version or commit to release and patch with.
 //                      Default: the Flutter the CLI pins. The module and its
@@ -27,6 +27,13 @@
 //                      the module (3.50.0 or newer); the AAR's shorebird.yaml
 //                      is checked to carry it, and the hosts get the patch
 //                      only if they check under it.
+//   --require-never-run-check
+//                      Fail if an engine that is built and never run doesn't
+//                      check for updates ("Built, never run" below). The
+//                      Flutter release gate passes it for its candidate.
+//                      Without it a Flutter that doesn't check is reported
+//                      and let through: the one the CLI pins may predate
+//                      shorebirdtech/flutter#469.
 //
 // Module versions (the default): the module is released as 1.0.0+1. Both
 // hosts boot the patch, A keeps it once updated to a new version, and each
@@ -35,18 +42,21 @@
 // three fields, read from the same config (updater events.rs); the updater's
 // fixtures cover their encoding.
 //
-// Built, never run: between host A downloading the patch and booting it, a
-// launch of A builds a FlutterEngine and never runs it (add-to-app hosts may
-// keep one warm), then the process is killed. That launch loaded the patch,
-// so the updater armed its boot breadcrumb, and building the Shell must clear
-// it: the next launch boots the patch rather than marking it bad. The
-// never-run launch's log must show the updater armed the breadcrumb (launch
-// start) and cleared it (launch paused), and reported no launch success, which
-// would clear it too and hide a missing pause. Engines with
-// shorebirdtech/flutter#469 also check for updates once the engine is built,
-// and that check must name the patch the launch loaded; older ones don't check
-// until an engine runs. TODO(eseidel): require the check once the Flutter the
-// CLI pins has #469.
+// Built, never run: an add-to-app host may build a FlutterEngine to keep it
+// warm and never run it, so a whole session passes with no Dart. Such a
+// session must still update the app. With the engine built and never run, then
+// the process killed:
+//   - a newly published patch is downloaded, and the next launch boots it;
+//   - a patch that launch loaded stays good. Loading it armed the updater's
+//     boot breadcrumb, and building the Shell must clear it, or the next
+//     launch marks the patch bad. The log must show the breadcrumb armed
+//     (launch start) and cleared (launch paused), and no launch success, which
+//     would clear it too and hide a missing pause;
+//   - a patch rolled back on the server is gone on the next launch.
+// Each launch's patch check must name the patch it loaded. Engines from
+// 3.50.1 until shorebirdtech/flutter#469 check only once an engine runs.
+// TODO(eseidel): require the check on every run, and drop the flag, once the
+// Flutter the CLI pins has #469.
 // The host versions leg skips this: its older Flutter reports success when
 // the engine is built, so it has no pause to check.
 //
@@ -90,6 +100,15 @@ const neverRunActivity = 'com.example.host.NeverRunActivity';
 /// What [neverRunActivity] prints once its FlutterEngine is built.
 const neverRunBuilt = 'e2e-never-run: engine built';
 
+/// How long a launch that never runs its engine gets to finish an update
+/// check it must make. The updater first sends up to three queued events,
+/// each with a 30 s timeout.
+const neverRunCheckTimeout = Duration(minutes: 2);
+
+/// How long to look for that check when the Flutter may not make it, so a
+/// Flutter that doesn't costs little.
+const neverRunOptionalCheckTimeout = Duration(seconds: 20);
+
 /// Host A updated: a new versionName and versionCode, the same app.
 const hostA2 = Host('A updated', 'com.example.host_a', '3.2.0', 32);
 
@@ -99,17 +118,20 @@ const flavor = 'internal';
 late Directory work;
 
 Future<void> main(List<String> args) async {
-  const flags = {'--host-versions', '--flavor'};
+  const flags = {'--host-versions', '--flavor', '--require-never-run-check'};
   final hostVersions = args.contains('--host-versions');
   final flavored = args.contains('--flavor');
+  final requireNeverRunCheck = args.contains('--require-never-run-check');
   final positional = args.where((a) => !a.startsWith('-')).toList();
   if (positional.length > 1 ||
       args.any((a) => a.startsWith('-') && !flags.contains(a)) ||
       // A Flutter from before module versions can't bake a flavor's app ID.
-      (hostVersions && flavored)) {
+      (hostVersions && flavored) ||
+      // The host versions leg never builds an engine without running it.
+      (hostVersions && requireNeverRunCheck)) {
     print(
       'Usage: dart scripts/module_e2e.dart [--host-versions] [--flavor] '
-      '[<flutter-version>]',
+      '[--require-never-run-check] [<flutter-version>]',
     );
     exit(64);
   }
@@ -122,8 +144,12 @@ Future<void> main(List<String> args) async {
         '${hostVersions ? 'host versions' : 'module versions'}'
         '${flavored ? ', flavor $flavor' : ''})',
     columns: const ['Check', 'Expected', 'Actual', 'Result'],
-    body: () =>
-        run(flutterVersion, hostVersions: hostVersions, flavored: flavored),
+    body: () => run(
+      flutterVersion,
+      hostVersions: hostVersions,
+      flavored: flavored,
+      requireNeverRunCheck: requireNeverRunCheck,
+    ),
     tearDown: () async {
       for (final host in [hostA, hostB]) {
         await Process.run('adb', ['uninstall', host.id]);
@@ -142,6 +168,7 @@ Future<void> run(
   String? flutterVersion, {
   required bool hostVersions,
   required bool flavored,
+  required bool requireNeverRunCheck,
 }) async {
   final module = await createModule(work, version: moduleVersion);
   final flavorAppId = flavored ? await addFlavor(module, flavor) : null;
@@ -210,15 +237,24 @@ Future<void> run(
     ]),
   );
 
+  if (!hostVersions) {
+    await checkNeverRunGetsPatch(hostA, mustCheck: requireNeverRunCheck);
+  }
   for (final host in [hostA, hostB]) {
     // updateAndBoot throws on a failed update, so with host versions B's
     // patch check finding no release is the server's answer.
-    final (:updateLog, bootLog: _, :label) = await updateAndBoot(
+    final (updateLog: _, bootLog: _, :label) = await updateAndBoot(
       'host ${host.name}',
       launcher(host),
-      // Between downloading the patch and booting it.
+      // With the patch downloaded: this launch loads it and never runs it,
+      // and the next must still boot it.
       beforeBoot: host == hostA && !hostVersions
-          ? () => checkBuiltNeverRun(host)
+          ? () => launchNeverRun(
+              host,
+              'patch 1 loaded',
+              loaded: 1,
+              mustCheck: requireNeverRunCheck,
+            )
           : null,
     );
     // With host versions only A's version has the release.
@@ -256,67 +292,167 @@ Future<void> run(
         : 'Update failed: no update check within $updateTimeout\n$updateLog',
   );
   checkPatchCheck(hostA2, updateLog, releaseVersion, hostVersions);
+
+  if (!hostVersions) {
+    await sh(module, 'shorebird', [
+      'patches',
+      'rollback',
+      '--release-version=$releaseVersion',
+      '--patch-number=1',
+      '--require-change',
+      if (flavorAppId != null) '--app-id=$flavorAppId',
+    ]);
+    await checkNeverRunDropsPatch(hostA2, mustCheck: requireNeverRunCheck);
+  }
 }
 
+/// With patch 1 just published and [host] on its release: a launch that
+/// builds an engine and never runs it must download the patch, so the next
+/// launch boots it. Nothing else checks for updates in between: the next
+/// launch prints the label of what was installed before it started.
+Future<void> checkNeverRunGetsPatch(
+  Host host, {
+  required bool mustCheck,
+}) async {
+  final checked = await launchNeverRun(
+    host,
+    'patch 1 published',
+    loaded: null,
+    mustCheck: mustCheck,
+  );
+  await checkNextLaunch(
+    host,
+    'patch 1 published',
+    'patch',
+    ran: checked || mustCheck,
+  );
+}
+
+/// With patch 1, which [host] runs, just rolled back: a launch that builds an
+/// engine and never runs it must drop the patch, so the next launch boots the
+/// release.
+Future<void> checkNeverRunDropsPatch(
+  Host host, {
+  required bool mustCheck,
+}) async {
+  final checked = await launchNeverRun(
+    host,
+    'patch 1 rolled back',
+    loaded: 1,
+    mustCheck: mustCheck,
+  );
+  await checkNextLaunch(
+    host,
+    'patch 1 rolled back',
+    'release',
+    ran: checked || mustCheck,
+  );
+}
+
+/// Records that [host]'s launch after the never-run one of [when] prints
+/// [want]. When that launch made no check and didn't have to ([ran] is
+/// false), there is nothing to see, and the row says so.
+Future<void> checkNextLaunch(
+  Host host,
+  String when,
+  String want, {
+  required bool ran,
+}) async {
+  final name = '${neverRunName(host, when)}: next launch';
+  if (!ran) {
+    results.add('| $name | $want | (not required on this Flutter) | - |');
+    return;
+  }
+  final (booted, log) = await launcher(host)(
+    until: RegExp('e2e-label: '),
+    timeout: bootTimeout,
+  );
+  final actual = booted
+      ? labelIn(log)!
+      : '(no label: exited or ran past $bootTimeout)';
+  check(name, want, actual);
+  if (actual != want) print('$name: its output:\n$log');
+}
+
+String neverRunName(Host host, String when) =>
+    'host ${host.name} engine built, never run, $when';
+
 /// Launches [host]'s [neverRunActivity], which builds a FlutterEngine and
-/// never runs it, and kills the process once the engine is built and a few
-/// seconds have passed. Records, from the launch's log, that the engine was
-/// built, that the updater armed and then cleared the boot breadcrumb
-/// (updater.rs `report_launch_start`, `report_launch_paused`), and that it
-/// reported no launch success. If it sent a patch check, that must name the
-/// loaded patch. Whether the patch survived shows in the next launch's label.
-Future<void> checkBuiltNeverRun(Host host) async {
-  final pid = await startAndroidApp(host.id, activity: neverRunActivity);
+/// never runs it, and kills the process once its update check finishes, or
+/// none has in the time [mustCheck] gives it. Records, from the launch's log,
+/// that the engine was built and that its patch check named [loaded], the
+/// patch the launch loaded (null for the release), and finished. No patch
+/// check fails the run only if [mustCheck]. With a patch loaded, also records
+/// that the updater armed and then cleared the boot breadcrumb (updater.rs
+/// `report_launch_start`, `report_launch_paused`) and reported no launch
+/// success; whether the patch survived shows in the next launch's label.
+/// Returns whether it sent a patch check.
+Future<bool> launchNeverRun(
+  Host host,
+  String when, {
+  required int? loaded,
+  required bool mustCheck,
+}) async {
   var log = 'host ${host.name} exited at launch';
-  var built = false;
+  final pid = await startAndroidApp(host.id, activity: neverRunActivity);
   if (pid != null) {
     try {
       final logcat = await Process.start('adb', ['logcat', '--pid=$pid']);
-      (built, log) = await watch(
+      (_, log) = await watch(
         logcat,
-        until: RegExp(neverRunBuilt),
-        timeout: bootTimeout,
+        until: RegExp('Update thread finished'),
+        timeout: mustCheck
+            ? neverRunCheckTimeout
+            : neverRunOptionalCheckTimeout,
       );
-      if (built) {
-        // Give anything the built engine starts on its own (an update check),
-        // and a launch success that must not appear, time to log.
-        await Future<void>.delayed(const Duration(seconds: 5));
-        final dump = await Process.run('adb', ['logcat', '-d', '--pid=$pid']);
-        if (dump.exitCode != 0) {
-          throw Exception('adb logcat -d: ${dump.stderr}');
-        }
-        log = dump.stdout as String;
-      }
     } finally {
       await stopAndroidApp(host.id);
     }
   }
-  final name = 'host ${host.name} engine built, never run';
+  final name = neverRunName(host, when);
   String seen(String line) => log.contains(line) ? 'logged' : 'not logged';
-  check(name, 'built', built ? 'built' : 'not built');
-  check('$name: launch start', 'logged', seen('Reporting launch start'));
-  check('$name: launch paused', 'logged', seen('Reporting launch paused.'));
-  check(
-    '$name: launch success',
-    'not logged',
-    seen('Reporting successful launch'),
-  );
+  check(name, 'built', log.contains(neverRunBuilt) ? 'built' : 'not built');
+  if (loaded != null) {
+    check('$name: launch start', 'logged', seen('Reporting launch start'));
+    check('$name: launch paused', 'logged', seen('Reporting launch paused.'));
+    check(
+      '$name: launch success',
+      'not logged',
+      seen('Reporting successful launch'),
+    );
+  }
   final patchCheck = RegExp(
     'Sending patch check request: (.*)',
   ).firstMatch(log)?.group(1);
-  if (patchCheck == null) {
-    results.add('| $name: patch check | (not required yet) | none | - |');
+  if (patchCheck == null && !mustCheck) {
+    results.add(
+      '| $name: patch check | (not required on this Flutter) | none | - |',
+    );
   } else {
     check(
       '$name: patch check current_patch_number',
-      '1',
-      RegExp(
-            r'current_patch_number: Some\((\d+)\)',
-          ).firstMatch(patchCheck)?.group(1) ??
-          '(none)',
+      loaded == null ? 'None' : 'Some($loaded)',
+      patchCheck == null
+          ? '(no patch check in ${neverRunCheckTimeout.inSeconds} s)'
+          : RegExp(
+                  r'current_patch_number: (None|Some\(\d+\))',
+                ).firstMatch(patchCheck)?.group(1) ??
+                '(not in the request)',
+    );
+  }
+  if (patchCheck != null) {
+    check(
+      '$name: update check',
+      'finished',
+      log.contains('Update failed')
+          ? 'failed'
+          : log.contains('Update thread finished')
+          ? 'finished'
+          : 'not finished',
     );
   }
   if (failed) print('$name: its output:\n$log');
+  return patchCheck != null;
 }
 
 /// Records whether the update check in [log] finished, rather than failing

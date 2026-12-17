@@ -79,6 +79,16 @@ on:
           which release with their own Flutter.
         required: false
         type: string
+      never_run_check:
+        description: >-
+          Fail the module versions leg if an add-to-app engine that is built
+          and never run doesn't check for updates (shorebirdtech/flutter#469).
+          The Flutter release gate sets it for a candidate that must have the
+          change. Without it a Flutter that doesn't check is reported and let
+          through: the one the CLI pins may predate it.
+        required: false
+        type: boolean
+        default: false
       cache_key:
         description: >-
           The Flutter release gate's cache key for this run: a hash of its
@@ -1050,6 +1060,8 @@ jobs:
       CLI_VERSION: ${{ inputs.cli_version }}
       FLUTTER_VERSION: ${{ inputs.flutter_version }}
       MODULE_ARGS: ${{ matrix.leg == 'host versions' && '--host-versions 3.47.5' || '--flavor' }}
+      # Apart from MODULE_ARGS, which keys the Gradle cache.
+      NEVER_RUN_ARGS: ${{ matrix.leg == 'module versions' && inputs.never_run_check && '--require-never-run-check' || '' }}
 
     steps:
       - name: 📚 Git Checkout
@@ -1143,7 +1155,7 @@ jobs:
           target: default
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
           disable-animations: true
-          script: ./scripts/no_android_sdk_downloads.sh dart scripts/module_e2e.dart $MODULE_ARGS ${FLUTTER_VERSION:+"$FLUTTER_VERSION"}
+          script: ./scripts/no_android_sdk_downloads.sh dart scripts/module_e2e.dart $MODULE_ARGS $NEVER_RUN_ARGS ${FLUTTER_VERSION:+"$FLUTTER_VERSION"}
 
   # Tests this checkout's CLI on the Flutter it pins: not on a cli_version or
   # flutter_version dispatch, which test another CLI or Flutter.
