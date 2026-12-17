@@ -571,7 +571,7 @@ void main() {
       ];
       final s = BuildTraceSummary.fromEvents(events, platform: 'android');
       final j = s.toJson();
-      expect(j['version'], 13);
+      expect(j['version'], 14);
       expect(j['platform'], 'android');
       expect(j['android'], isA<Map<String, Object?>>());
       expect(j.containsKey('ios'), isFalse);
@@ -1615,6 +1615,251 @@ void main() {
         expect(s.network.duration.inMilliseconds, 1440);
         expect(s.setup.total.inMilliseconds, 5654);
         expectStagesFitTheirParents(s);
+      });
+    });
+
+    group('nativeFingerprint', () {
+      final hashA = 'a' * 64;
+      final hashB = 'b' * 64;
+      final shellHash = 'c' * 64;
+
+      test(
+        'forwards valid fingerprint, sources, shellHash, and signals',
+        () {
+          final events = [
+            _event(
+              name: 'flutter build appbundle',
+              cat: 'flutter',
+              ts: 0,
+              dur: 5_000_000,
+              tid: 1,
+              args: <String, Object?>{
+                'native_fingerprint': hashA,
+                'native_fingerprint_version': 2,
+                'native_sources': <String, Object?>{
+                  'engine_revision': hashB,
+                  'dart_defines': 'none',
+                  'bad/key': hashB,
+                  'UPPER_KEY': hashB,
+                  'bad_val': '/Users/secret/path',
+                },
+                'native_shell_hash': shellHash,
+                'native_build_signals': <String, Object?>{
+                  'android_has_key_properties': true,
+                  'apple_target_count': 2,
+                  'custom_xcode_script_count': 0,
+                },
+              },
+            ),
+          ];
+
+          final summary = BuildTraceSummary.fromEvents(
+            events,
+            platform: 'android',
+          );
+          final json = summary.toJson();
+          final fp = json['nativeFingerprint']! as Map<String, Object?>;
+          expect(fp['version'], 2);
+          expect(fp['hash'], hashA);
+          expect(fp['shellHash'], shellHash);
+          expect(fp['sources'], <String, String>{
+            'engine_revision': hashB,
+            'dart_defines': 'none',
+          });
+          expect(fp['signals'], <String, Object?>{
+            'androidHasKeyProperties': true,
+            'appleTargetCount': 2,
+            'customXcodeScriptCount': 0,
+          });
+        },
+      );
+
+      test('omits nativeFingerprint when absent or invalid', () {
+        final events = [
+          _event(
+            name: 'flutter build ios',
+            cat: 'flutter',
+            ts: 0,
+            dur: 5_000_000,
+            tid: 1,
+            args: const <String, Object?>{
+              'native_fingerprint': 'not-a-sha256',
+            },
+          ),
+        ];
+
+        final summary = BuildTraceSummary.fromEvents(events, platform: 'ios');
+        expect(summary.nativeFingerprint, isNull);
+        expect(summary.toJson().containsKey('nativeFingerprint'), isFalse);
+      });
+
+      test('drops invalid signals, shellHash, and non-positive version', () {
+        final events = [
+          _event(
+            name: 'flutter build ios',
+            cat: 'flutter',
+            ts: 0,
+            dur: 5_000_000,
+            tid: 1,
+            args: <String, Object?>{
+              'native_fingerprint': hashA,
+              'native_fingerprint_version': 0,
+              'native_shell_hash': '/Users/secret/Runner.app',
+              'native_build_signals': <String, Object?>{
+                'android_has_key_properties': 'yes',
+                'apple_target_count': -1,
+                'custom_xcode_script_count': 'secret',
+              },
+            },
+          ),
+        ];
+
+        final summary = BuildTraceSummary.fromEvents(events, platform: 'ios');
+        final fp =
+            summary.toJson()['nativeFingerprint']! as Map<String, Object?>;
+        expect(fp['version'], 1);
+        expect(fp.containsKey('shellHash'), isFalse);
+        expect(fp.containsKey('signals'), isFalse);
+        expect(jsonEncode(fp).contains('secret'), isFalse);
+      });
+
+      test('ignores fingerprint args on non-umbrella flutter spans', () {
+        final events = [
+          _event(
+            name: 'pre-gradle setup',
+            cat: 'flutter',
+            ts: 0,
+            dur: 1_000_000,
+            tid: 1,
+            args: <String, Object?>{'native_fingerprint': hashA},
+          ),
+        ];
+
+        final summary = BuildTraceSummary.fromEvents(
+          events,
+          platform: 'android',
+        );
+        expect(summary.nativeFingerprint, isNull);
+      });
+    });
+
+    group('nativeCache', () {
+      test('forwards valid outcomes, timings, and fallbackReason', () {
+        for (final outcome in const [
+          'hit',
+          'miss',
+          'fallback',
+          'bypass_ci',
+          'disabled',
+        ]) {
+          final events = [
+            _event(
+              name: 'flutter build appbundle',
+              cat: 'flutter',
+              ts: 0,
+              dur: 5_000_000,
+              tid: 1,
+              args: <String, Object?>{
+                'native_cache': <String, Object?>{
+                  'outcome': outcome,
+                  'swap_ms': 420,
+                  'sign_ms': 180,
+                  'assemble_ms': 1200,
+                  if (outcome == 'fallback') 'fallback_reason': 'sign_failed',
+                },
+              },
+            ),
+          ];
+
+          final summary = BuildTraceSummary.fromEvents(
+            events,
+            platform: 'android',
+          );
+          final cache =
+              summary.toJson()['nativeCache']! as Map<String, Object?>;
+          expect(cache['outcome'], outcome);
+          expect(cache['swapMs'], 420);
+          expect(cache['signMs'], 180);
+          expect(cache['assembleMs'], 1200);
+          if (outcome == 'fallback') {
+            expect(cache['fallbackReason'], 'sign_failed');
+          } else {
+            expect(cache.containsKey('fallbackReason'), isFalse);
+          }
+        }
+      });
+
+      test('accepts camelCase timing and fallbackReason wire keys', () {
+        final events = [
+          _event(
+            name: 'flutter build ios',
+            cat: 'flutter',
+            ts: 0,
+            dur: 5_000_000,
+            tid: 1,
+            args: const <String, Object?>{
+              'native_cache': <String, Object?>{
+                'outcome': 'fallback',
+                'swapMs': 0,
+                'signMs': 55,
+                'assembleMs': 900,
+                'fallbackReason': 'codesign_verify_failed',
+              },
+            },
+          ),
+        ];
+
+        final summary = BuildTraceSummary.fromEvents(events, platform: 'ios');
+        expect(summary.toJson()['nativeCache'], <String, Object?>{
+          'outcome': 'fallback',
+          'swapMs': 0,
+          'signMs': 55,
+          'assembleMs': 900,
+          'fallbackReason': 'codesign_verify_failed',
+        });
+      });
+
+      test('drops invalid outcomes, negative timings, and PII reasons', () {
+        final invalidOutcome = BuildTraceSummary.fromEvents([
+          _event(
+            name: 'flutter build appbundle',
+            cat: 'flutter',
+            ts: 0,
+            dur: 5_000_000,
+            tid: 1,
+            args: const <String, Object?>{
+              'native_cache': <String, Object?>{
+                'outcome': '/Users/secret/outcome',
+              },
+            },
+          ),
+        ], platform: 'android');
+        expect(invalidOutcome.nativeCache, isNull);
+        expect(invalidOutcome.toJson().containsKey('nativeCache'), isFalse);
+
+        final sanitized = BuildTraceSummary.fromEvents([
+          _event(
+            name: 'flutter build appbundle',
+            cat: 'flutter',
+            ts: 0,
+            dur: 5_000_000,
+            tid: 1,
+            args: const <String, Object?>{
+              'native_cache': <String, Object?>{
+                'outcome': 'fallback',
+                'swap_ms': -1,
+                'sign_ms': '100',
+                'assemble_ms': 1.5,
+                'fallback_reason': 'error in /Users/alice/my_app/keystore.jks',
+              },
+            },
+          ),
+        ], platform: 'android');
+        final json = sanitized.toJson();
+        expect(json['nativeCache'], <String, Object?>{'outcome': 'fallback'});
+        final encoded = jsonEncode(json).toLowerCase();
+        expect(encoded.contains('alice'), isFalse);
+        expect(encoded.contains('keystore'), isFalse);
       });
     });
   });

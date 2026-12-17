@@ -895,7 +895,7 @@ void main() {
                 jsonDecode(summaryFile.readAsStringSync())
                     as Map<String, Object?>;
             expect(summary['platform'], 'android');
-            expect(summary['version'], 13);
+            expect(summary['version'], 14);
             // 500ms kernel + 200ms aot
             expect((summary['dart']! as Map)['totalMs'], 700);
             // The flutter process span, not the 3s umbrella the fake

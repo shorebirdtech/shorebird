@@ -34,6 +34,8 @@ class BuildTraceSummary {
     this.android,
     this.ios,
     this.environment,
+    this.nativeFingerprint,
+    this.nativeCache,
     this.flutterTraced = true,
   });
 
@@ -109,6 +111,8 @@ class BuildTraceSummary {
       android: platform == 'android' ? _androidStats(acc) : null,
       ios: xcodePlatforms.contains(platform) ? _iosStats(acc) : null,
       environment: environment,
+      nativeFingerprint: acc.nativeFingerprint,
+      nativeCache: acc.nativeCache,
       flutterTraced: flutterTraced,
     );
   }
@@ -125,7 +129,7 @@ class BuildTraceSummary {
     final ts = (e['ts'] as num?)?.toInt();
     switch (TraceCategory.parse(e['cat'] as String?)) {
       case TraceCategory.flutter:
-        _processFlutterEvent(acc, name: name, ts: ts, dur: dur);
+        _processFlutterEvent(acc, name: name, ts: ts, dur: dur, args: args);
       case TraceCategory.subprocess:
         _processSubprocessEvent(acc, name: name, ts: ts, dur: dur);
       case TraceCategory.gradle:
@@ -160,6 +164,7 @@ class BuildTraceSummary {
     required String name,
     required int? ts,
     required Duration dur,
+    required Map<Object?, Object?> args,
   }) {
     // Flutter emits exactly one `flutter build <target>` umbrella span
     // per invocation and zero-or-more flutter-tool sub-spans
@@ -168,6 +173,14 @@ class BuildTraceSummary {
     if (name.startsWith(TraceNames.flutterBuildSpanPrefix)) {
       acc.flutterBuild += dur;
       acc.flutterBuildSpans.add(ts, dur);
+      final parsedFingerprint = NativeFingerprintSummary.tryParseArgs(args);
+      if (parsedFingerprint != null) {
+        acc.nativeFingerprint = parsedFingerprint;
+      }
+      final parsedCache = NativeCacheSummary.tryParseArgs(args);
+      if (parsedCache != null) {
+        acc.nativeCache = parsedCache;
+      }
     } else {
       acc.flutterTool += dur;
     }
@@ -459,6 +472,15 @@ class BuildTraceSummary {
   /// "slow despite caching being on" in field data.
   final BuildEnvironment? environment;
 
+  /// Deterministic native-input fingerprint, optional shell digest, and
+  /// zero-PII readiness signals emitted by `flutter_tools` on the
+  /// `flutter build` umbrella span.
+  final NativeFingerprintSummary? nativeFingerprint;
+
+  /// Local native build cache outcome and swap/sign/assemble timings emitted
+  /// by `flutter_tools` on the `flutter build` umbrella span.
+  final NativeCacheSummary? nativeCache;
+
   /// Whether Flutter and aot_tools wrote their own spans into the trace.
   /// False on a Flutter too old to trace: the summary then holds only
   /// shorebird_cli's side, and the buckets from inside Flutter are zeros
@@ -527,7 +549,11 @@ class BuildTraceSummary {
       // environment are real, and the buckets from inside Flutter (dart,
       // flutterAssemble, native, setup downloads, android, ios) are zeros
       // that mean "not traced", not "took no time".
-      'version': 13,
+      // 14: nativeFingerprint (opaque SHA-256 hashes, fixed bucket names,
+      // and build-structure readiness signals) and nativeCache (outcome,
+      // fallback reason, and swap/sign/assemble timings), forwarded from
+      // flutter_tools' `flutter build` umbrella span args when present.
+      'version': 14,
       'platform': platform,
       'flutterTraced': flutterTraced,
       'totalMs': flutterBuildMs + (overheadMs ?? 0),
@@ -543,6 +569,8 @@ class BuildTraceSummary {
       'android': ?android?.toJson(),
       'ios': ?ios?.toJson(),
       'environment': ?environment?.toJson(),
+      'nativeFingerprint': ?nativeFingerprint?.toJson(),
+      'nativeCache': ?nativeCache?.toJson(),
     };
   }
 }
@@ -1096,6 +1124,223 @@ class _Accumulator {
 
   /// The artifact cache's downloads (`download` spans).
   final downloads = _Downloads();
+
+  /// Native-input fingerprint from the `flutter build` umbrella span, if any.
+  NativeFingerprintSummary? nativeFingerprint;
+
+  /// Local native cache outcome and timings from the `flutter build` span.
+  NativeCacheSummary? nativeCache;
+}
+
+/// Zero-PII build-structure signals emitted alongside
+/// [NativeFingerprintSummary] to measure readiness across Android and Apple
+/// projects (`key.properties`, Apple targets, and custom Xcode script phases).
+class NativeBuildSignalsSummary {
+  /// Creates a [NativeBuildSignalsSummary].
+  NativeBuildSignalsSummary({
+    this.androidHasKeyProperties,
+    this.appleTargetCount,
+    this.customXcodeScriptCount,
+  });
+
+  /// Parses `native_build_signals` from span `args`. Returns null if absent
+  /// or if no valid fields are present.
+  static NativeBuildSignalsSummary? tryParse(Object? raw) {
+    if (raw is! Map<Object?, Object?>) return null;
+    final rawKeyProps = raw['android_has_key_properties'];
+    final androidHasKeyProperties = rawKeyProps is bool ? rawKeyProps : null;
+
+    final rawTargets = raw['apple_target_count'];
+    final appleTargetCount = rawTargets is int && rawTargets >= 0
+        ? rawTargets
+        : null;
+
+    final rawScripts = raw['custom_xcode_script_count'];
+    final customXcodeScriptCount = rawScripts is int && rawScripts >= 0
+        ? rawScripts
+        : null;
+
+    if (androidHasKeyProperties == null &&
+        appleTargetCount == null &&
+        customXcodeScriptCount == null) {
+      return null;
+    }
+    return NativeBuildSignalsSummary(
+      androidHasKeyProperties: androidHasKeyProperties,
+      appleTargetCount: appleTargetCount,
+      customXcodeScriptCount: customXcodeScriptCount,
+    );
+  }
+
+  /// Whether `android/key.properties` exists in the project.
+  final bool? androidHasKeyProperties;
+
+  /// Number of `PBXNativeTarget` blocks in `project.pbxproj`.
+  final int? appleTargetCount;
+
+  /// Number of non-Flutter, non-CocoaPods `PBXShellScriptBuildPhase` blocks.
+  final int? customXcodeScriptCount;
+
+  /// JSON form.
+  Map<String, Object?> toJson() => <String, Object?>{
+    'androidHasKeyProperties': ?androidHasKeyProperties,
+    'appleTargetCount': ?appleTargetCount,
+    'customXcodeScriptCount': ?customXcodeScriptCount,
+  };
+}
+
+/// Deterministic native-input fingerprint and optional shell digest forwarded
+/// from `flutter_tools` build traces. Only opaque SHA-256 hex digests and
+/// fixed snake_case bucket names are accepted so nothing identifying can leave
+/// the machine.
+class NativeFingerprintSummary {
+  /// Creates a [NativeFingerprintSummary].
+  NativeFingerprintSummary({
+    required this.version,
+    required this.hash,
+    required this.sources,
+    this.shellHash,
+    this.signals,
+  });
+
+  static final _sha256Hex = RegExp(r'^[0-9a-f]{64}$');
+  static final _bucketName = RegExp(r'^[a-z0-9_]{1,64}$');
+
+  /// Parses `native_fingerprint*` keys from a `flutter build` span's `args`.
+  /// Returns null when the span carries no valid fingerprint.
+  static NativeFingerprintSummary? tryParseArgs(Map<Object?, Object?> args) {
+    final hash = args['native_fingerprint'];
+    if (hash is! String || !_sha256Hex.hasMatch(hash)) return null;
+
+    final rawVersion = args['native_fingerprint_version'];
+    final version = rawVersion is int && rawVersion > 0 ? rawVersion : 1;
+
+    final sources = <String, String>{};
+    final rawSources = args['native_sources'];
+    if (rawSources is Map<Object?, Object?>) {
+      for (final entry in rawSources.entries) {
+        final key = entry.key;
+        final value = entry.value;
+        if (key is String &&
+            _bucketName.hasMatch(key) &&
+            value is String &&
+            (value == 'none' || _sha256Hex.hasMatch(value))) {
+          sources[key] = value;
+        }
+      }
+    }
+
+    final rawShell = args['native_shell_hash'];
+    final shellHash = rawShell is String && _sha256Hex.hasMatch(rawShell)
+        ? rawShell
+        : null;
+
+    final signals = NativeBuildSignalsSummary.tryParse(
+      args['native_build_signals'],
+    );
+
+    return NativeFingerprintSummary(
+      version: version,
+      hash: hash,
+      sources: Map.unmodifiable(sources),
+      shellHash: shellHash,
+      signals: signals,
+    );
+  }
+
+  /// Schema version of the fingerprint calculator.
+  final int version;
+
+  /// Top-level SHA-256 hex digest of all native input buckets.
+  final String hash;
+
+  /// Per-bucket SHA-256 hex digests (or `'none'` when empty).
+  final Map<String, String> sources;
+
+  /// Optional SHA-256 hex digest of the native shell portion of the artifact.
+  final String? shellHash;
+
+  /// Optional zero-PII build-structure signals.
+  final NativeBuildSignalsSummary? signals;
+
+  /// JSON form.
+  Map<String, Object?> toJson() => <String, Object?>{
+    'version': version,
+    'hash': hash,
+    'sources': sources,
+    'shellHash': ?shellHash,
+    'signals': ?signals?.toJson(),
+  };
+}
+
+/// Local native build cache outcome and timings forwarded from `flutter_tools`.
+/// Strictly validates enum strings and non-negative integer durations.
+class NativeCacheSummary {
+  /// Creates a [NativeCacheSummary].
+  NativeCacheSummary({
+    required this.outcome,
+    this.swapMs,
+    this.signMs,
+    this.assembleMs,
+    this.fallbackReason,
+  });
+
+  static const _validOutcomes = <String>{
+    'hit',
+    'miss',
+    'fallback',
+    'bypass_ci',
+    'disabled',
+  };
+  static final _reasonToken = RegExp(r'^[a-z0-9_]{1,64}$');
+
+  /// Parses `native_cache` from a `flutter build` span's `args`.
+  static NativeCacheSummary? tryParseArgs(Map<Object?, Object?> args) {
+    final raw = args['native_cache'];
+    if (raw is! Map<Object?, Object?>) return null;
+    final outcome = raw['outcome'];
+    if (outcome is! String || !_validOutcomes.contains(outcome)) return null;
+
+    int? nonNegInt(Object? v) => v is int && v >= 0 ? v : null;
+    final rawReason = raw['fallback_reason'] ?? raw['fallbackReason'];
+    final fallbackReason =
+        rawReason is String && _reasonToken.hasMatch(rawReason)
+        ? rawReason
+        : null;
+
+    return NativeCacheSummary(
+      outcome: outcome,
+      swapMs: nonNegInt(raw['swap_ms'] ?? raw['swapMs']),
+      signMs: nonNegInt(raw['sign_ms'] ?? raw['signMs']),
+      assembleMs: nonNegInt(raw['assemble_ms'] ?? raw['assembleMs']),
+      fallbackReason: fallbackReason,
+    );
+  }
+
+  /// Cache evaluation outcome (`hit`, `miss`, `fallback`, `bypass_ci`, or
+  /// `disabled`).
+  final String outcome;
+
+  /// Time spent swapping Dart/assets into the cached native shell.
+  final int? swapMs;
+
+  /// Time spent re-signing and verifying the swapped artifact.
+  final int? signMs;
+
+  /// Time spent in `flutter assemble` on the cache hit path.
+  final int? assembleMs;
+
+  /// Fixed snake_case reason when [outcome] is `fallback`.
+  final String? fallbackReason;
+
+  /// JSON form.
+  Map<String, Object?> toJson() => <String, Object?>{
+    'outcome': outcome,
+    'swapMs': ?swapMs,
+    'signMs': ?signMs,
+    'assembleMs': ?assembleMs,
+    'fallbackReason': ?fallbackReason,
+  };
 }
 
 /// Totals of the `download` spans flutter_tools writes during precache,
