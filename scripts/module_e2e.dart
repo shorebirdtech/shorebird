@@ -702,8 +702,17 @@ Launch launcher(Host host) =>
       final pid = await startAndroidApp(host.id, activity: hostActivity);
       if (pid == null) return (false, 'host ${host.name} exited at launch');
       try {
-        final logcat = await Process.start('adb', ['logcat', '--pid=$pid']);
-        return await watch(logcat, until: until, timeout: timeout);
+        // Polls dumps rather than following logcat, which misses lines
+        // (see [dumpLog]): a followed logcat missed the label in about one
+        // launch in 40.
+        final stopwatch = Stopwatch()..start();
+        var log = '';
+        while (stopwatch.elapsed < timeout) {
+          await Future<void>.delayed(const Duration(milliseconds: 500));
+          log = await dumpLog(pid);
+          if (until.hasMatch(log)) return (true, log);
+        }
+        return (false, log);
       } finally {
         await stopAndroidApp(host.id);
       }
