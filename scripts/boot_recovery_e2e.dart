@@ -24,17 +24,17 @@
 //      getting the next patch
 //   6. zeros the ELF header of installed patch 3 and publishes patch 4. The
 //      file keeps its size, so the updater's boot check (size only, unsigned)
-//      passes it, and the engine fails to load it. That launch must run the
-//      release without crashing and finish its update check, and the launch
-//      after it runs patch 4
+//      passes it, and the engine fails to load it. That launch must log the
+//      engine's failed load, run the release without crashing and finish its
+//      update check, and the launch after it runs patch 4
 //   7. makes a release with the default, a Shorebird-managed key, and a 16 MiB
 //      string in the app, installs it in place of the first, and times its
 //      launches and a patch's: the updater hashes a signed patch at every
 //      launch
 //
 // Step 5 is a known failure on Flutter revisions in [bootCrashNotRecovered],
-// as long as the app crashes again there; steps 5's update check and 6 are
-// skipped then.
+// as long as the app crashes again there; step 5's update check and step 6
+// are skipped then, and the report says so.
 //
 // In steps 2 and 7 the patch's third-fastest launch may take at most
 // [maxBootRatio] times the release's. The app only prints, so step 2 times the
@@ -156,6 +156,11 @@ Future<void> run(Directory work, Install install, String? flutter) async {
 
   if (await checkCrashRecovery(install, flutter, patch)) {
     await checkFailedLoad(install, patch);
+  } else {
+    results.add(
+      '| launch with patch 3 failing to load | runs release, no crash '
+      '| (skipped: the app did not recover and run patch 3) | - |',
+    );
   }
   await checkSignedBootTime(app, install, flutter);
 }
@@ -313,14 +318,19 @@ Future<void> checkFailedLoad(
     until: labelAndUpdatePattern,
     timeout: updateTimeout,
   );
-  // The updater's line (lifecycle.rs) when a patch fails its boot check: then
-  // the engine never tried to load it, and this proves nothing.
-  final refused = launch.log.contains('Patch 3 failed validation');
+  // The engine's line (shorebird.cc) when the patch it was given won't load.
+  // Without it something else kept patch 3 from booting (the updater's boot
+  // check, say), and this proves nothing about a failed load.
+  final loadFailed = launch.log.contains(
+    'Shorebird: patch load failed, running base code',
+  );
   final runs = labelIn(launch.log);
-  final pass = runs == 'release' && !launch.crashed && !refused;
+  final pass = runs == 'release' && !launch.crashed && loadFailed;
   results.add(
-    '| launch with patch 3 failing to load | runs release, no crash '
-    '| ${launch.description}${refused ? ', refused by the updater' : ''} '
+    '| launch with patch 3 failing to load | engine fails to load it, '
+    'runs release, no crash '
+    '| ${launch.description}'
+    '${loadFailed ? '' : ', engine logged no failed load'} '
     '| ${pass ? 'PASS' : 'FAIL'} |',
   );
   if (!pass) {
@@ -412,7 +422,7 @@ abstract class Install {
 
   List<String> get releaseArgs => const [];
 
-  /// The bound for step 6, a signed patch's boot against its release's.
+  /// The bound for step 7, a signed patch's boot against its release's.
   double get maxSignedBootRatio => maxBootRatio;
 
   late Directory work;

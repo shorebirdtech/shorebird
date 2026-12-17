@@ -70,7 +70,11 @@
 //   - an engine run at once, then a second engine built and run once the
 //     update check has finished. The second must run the same code as the
 //     first: one patch per process (shorebirdtech/flutter#470).
-// Both are required on every Flutter the leg runs.
+// Both are required on every Flutter the leg runs. On a Flutter from before
+// #469 the late run's engine starts no check before it runs, so the run
+// shows only that a late run checks, boots what it was built with and
+// reports success; and an Android engine already picks its patch once per
+// process, so the second engine's row guards against that changing.
 //
 // Host versions (--host-versions): the module is released as host A's
 // version. A boots the patch; B, a version with no release, keeps running
@@ -261,10 +265,10 @@ Future<void> run(
   if (!hostVersions) {
     await checkNeverRunGetsPatch(hostA, mustCheck: requireNeverRunCheck);
     await checkLateRun(hostB);
-    // Back on the release, with patch 1 not yet downloaded.
-    await Process.run('adb', ['uninstall', hostB.id]);
-    await sh(work, 'adb', ['install', apks[hostB]!.path]);
+    // Each starts B back on the release, with patch 1 not yet downloaded.
+    await reinstall(apks[hostB]!);
     await checkSecondEngine(hostB);
+    await reinstall(apks[hostB]!);
   }
   for (final host in [hostA, hostB]) {
     // updateAndBoot throws on a failed update, so with host versions B's
@@ -500,6 +504,12 @@ Future<bool> launchNeverRun(
   return patchCheck != null;
 }
 
+/// Installs host B's [apk] afresh, with no updater state.
+Future<void> reinstall(File apk) async {
+  await Process.run('adb', ['uninstall', hostB.id]);
+  await sh(work, 'adb', ['install', apk.path]);
+}
+
 /// With patch 1 just published and [host] on its release: [lateRunActivity]
 /// builds an engine, and runs it once the update check has finished (or after
 /// [optionalCheckTimeout] if no check started). It must run the release it was
@@ -516,7 +526,10 @@ Future<void> checkLateRun(Host host) async {
         ? null
         : false,
     marker: lateRunRunning,
-    done: (log, after) => labelIn(after) != null && updateEnded(log),
+    done: (log, after) =>
+        labelIn(after) != null &&
+        updateEnded(log) &&
+        log.contains('Reporting successful launch'),
   );
   final after = log.split(lateRunRunning).skip(1).join(lateRunRunning);
   check('$name: runs', 'release', labelIn(after) ?? '(no label after the run)');
@@ -526,7 +539,9 @@ Future<void> checkLateRun(Host host) async {
     'logged',
     log.contains('Reporting successful launch') ? 'logged' : 'not logged',
   );
-  if (failed) print('$name: its output:\n$log');
+  if (results.any((r) => r.contains(name) && r.endsWith('❌ |'))) {
+    print('$name: its output:\n$log');
+  }
   await checkLaunch(host, '$name: next launch', 'patch');
 }
 
@@ -549,7 +564,12 @@ Future<void> checkSecondEngine(Host host) async {
     'release',
     labelIn(parts.first) ?? '(no label)',
   );
-  check('$name: update check before engine 2', 'finished', updateResult(log));
+  // Only before engine 2: a check that ends after it proves nothing.
+  check(
+    '$name: update check before engine 2',
+    'finished',
+    updateResult(parts.first),
+  );
   check(
     '$name: engine 2 runs',
     'release',
@@ -557,7 +577,9 @@ Future<void> checkSecondEngine(Host host) async {
         ? '(engine 2 never ran)'
         : labelIn(parts.skip(1).join(secondEngineRunning)) ?? '(no label)',
   );
-  if (failed) print('$name: its output:\n$log');
+  if (results.any((r) => r.contains(name) && r.endsWith('❌ |'))) {
+    print('$name: its output:\n$log');
+  }
   await checkLaunch(host, '$name: next launch', 'patch');
 }
 
