@@ -238,5 +238,44 @@ void main() {
       expect(data['track'], equals('stable'));
       expect(data['changed'], isTrue);
     });
+
+    test('--patch-group promotes to stable by default', () async {
+      final codePushClient = MockCodePushClient();
+      final progress = MockProgress();
+      when(
+        () => codePushClientWrapper.codePushClient,
+      ).thenReturn(codePushClient);
+      when(() => logger.progress(any())).thenReturn(progress);
+      when(
+        () => codePushClient.promotePatchGroup(
+          appId: any(named: 'appId'),
+          groupName: any(named: 'groupName'),
+          channel: any(named: 'channel'),
+          rolloutPercentage: any(named: 'rolloutPercentage'),
+          platforms: any(named: 'platforms'),
+        ),
+      ).thenAnswer(
+        (_) async => const PromotePatchGroupResponse(
+          patchIds: [1],
+          channel: 'stable',
+          releaseVersions: ['1.0.0'],
+        ),
+      );
+      command.testArgResults = command.argParser.parse([
+        '--patch-group',
+        'prod',
+      ]);
+
+      final exitCode = await runWithOverrides(command.run);
+
+      expect(exitCode, equals(ExitCode.success.code));
+      verify(
+        () => codePushClient.promotePatchGroup(
+          appId: appId,
+          groupName: 'prod',
+          channel: 'stable',
+        ),
+      ).called(1);
+    });
   });
 }

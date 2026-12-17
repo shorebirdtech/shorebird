@@ -56,4 +56,23 @@ class RollbackCommand extends PatchRollbackStateCommand {
     patchNumber: patchNumber,
     platforms: platforms,
   );
+
+  @override
+  Future<PatchGroupRollbackResult> changePatchGroupState({
+    required String appId,
+    required String groupName,
+    List<ReleasePlatform>? platforms,
+  }) async {
+    final response = await codePushClientWrapper.codePushClient
+        .rollbackPatchGroup(
+          appId: appId,
+          groupName: groupName,
+          platforms: platforms,
+        );
+    return (
+      patchIds: response.patchIds,
+      releaseVersions: response.releaseVersions,
+      cacheRefreshFailed: response.cacheRefreshFailed,
+    );
+  }
 }

@@ -204,5 +204,42 @@ void main() {
         'Failed to roll back patch $patchNumber of release "$releaseVersion".',
       );
     });
+
+    test('--patch-group routes to rollbackPatchGroup', () async {
+      final codePushClient = MockCodePushClient();
+      final progress = MockProgress();
+      when(
+        () => codePushClientWrapper.codePushClient,
+      ).thenReturn(codePushClient);
+      when(() => logger.progress(any())).thenReturn(progress);
+      when(() => argResults['release-version']).thenReturn(null);
+      when(() => argResults['patch-number']).thenReturn(null);
+      when(() => argResults['patch-group']).thenReturn('prod');
+      when(() => argResults['platforms']).thenReturn(['android']);
+      when(
+        () => codePushClient.rollbackPatchGroup(
+          appId: any(named: 'appId'),
+          groupName: any(named: 'groupName'),
+          platforms: any(named: 'platforms'),
+        ),
+      ).thenAnswer(
+        (_) async => const RollbackPatchGroupResponse(
+          patchIds: [42],
+          isRolledBack: true,
+          releaseVersions: ['1.0.0'],
+        ),
+      );
+
+      final exitCode = await runWithOverrides(command.run);
+
+      expect(exitCode, equals(ExitCode.success.code));
+      verify(
+        () => codePushClient.rollbackPatchGroup(
+          appId: appId,
+          groupName: 'prod',
+          platforms: [ReleasePlatform.android],
+        ),
+      ).called(1);
+    });
   });
 }

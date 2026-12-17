@@ -1584,5 +1584,167 @@ void main() {
         expect(error['hint'], contains('--platforms=android,ios'));
       });
     });
+
+    group('--patch-group', () {
+      late CodePushClient codePushClient;
+      late Progress progress;
+
+      setUp(() {
+        codePushClient = MockCodePushClient();
+        progress = MockProgress();
+        when(
+          () => codePushClientWrapper.codePushClient,
+        ).thenReturn(codePushClient);
+        when(() => logger.progress(any())).thenReturn(progress);
+        when(() => argResults['release-version']).thenReturn(null);
+        when(() => argResults['patch-number']).thenReturn(null);
+        when(() => argResults['patch-group']).thenReturn('prod');
+      });
+
+      test('release-version and patch-number are not mandatory', () {
+        expect(
+          command.argParser.options['release-version']!.mandatory,
+          isFalse,
+        );
+        expect(command.argParser.options['patch-number']!.mandatory, isFalse);
+      });
+
+      test('routes to promotePatchGroup and logs success + warnings', () async {
+        when(() => argResults['rollout']).thenReturn('25');
+        when(() => argResults['platforms']).thenReturn(['android']);
+        when(
+          () => codePushClient.promotePatchGroup(
+            appId: any(named: 'appId'),
+            groupName: any(named: 'groupName'),
+            channel: any(named: 'channel'),
+            rolloutPercentage: any(named: 'rolloutPercentage'),
+            platforms: any(named: 'platforms'),
+          ),
+        ).thenAnswer(
+          (_) async => const PromotePatchGroupResponse(
+            patchIds: [10, 11],
+            channel: 'new-channel',
+            releaseVersions: ['1.0.0+1', '1.0.1+2'],
+            cacheRefreshFailed: ['1.0.1+2'],
+          ),
+        );
+
+        final exitCode = await runWithOverrides(command.run);
+
+        expect(exitCode, equals(ExitCode.success.code));
+        verify(
+          () => codePushClient.promotePatchGroup(
+            appId: appId,
+            groupName: 'prod',
+            channel: targetChannel.name,
+            rolloutPercentage: 25,
+            platforms: [ReleasePlatform.android],
+          ),
+        ).called(1);
+        verify(
+          () => logger.success(
+            'Promoted latest patches for patch group "prod" '
+            '(1.0.0+1, 1.0.1+2) to channel new-channel.',
+          ),
+        ).called(1);
+        verify(() => logger.info(rolloutOlderDevicesNote)).called(1);
+        verify(() => logger.warn(any(that: contains('1.0.1+2')))).called(1);
+      });
+
+      test('emits JSON envelope in --json mode', () async {
+        when(
+          () => codePushClient.promotePatchGroup(
+            appId: any(named: 'appId'),
+            groupName: any(named: 'groupName'),
+            channel: any(named: 'channel'),
+            rolloutPercentage: any(named: 'rolloutPercentage'),
+            platforms: any(named: 'platforms'),
+          ),
+        ).thenAnswer(
+          (_) async => const PromotePatchGroupResponse(
+            patchIds: [10, 11],
+            channel: 'new-channel',
+            releaseVersions: ['1.0.0+1', '1.0.1+2'],
+          ),
+        );
+
+        final (:exitCode, :json) = await captureJson(
+          () => runScoped(
+            command.run,
+            values: {
+              codePushClientWrapperRef.overrideWith(
+                () => codePushClientWrapper,
+              ),
+              isJsonModeRef.overrideWith(() => true),
+              loggerRef.overrideWith(() => logger),
+              shorebirdEnvRef.overrideWith(() => shorebirdEnv),
+              shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
+            },
+          ),
+        );
+
+        expect(exitCode, equals(ExitCode.success.code));
+        final data = json['data'] as Map<String, dynamic>;
+        expect(data['patch_group'], equals('prod'));
+        expect(data['track'], equals('new-channel'));
+        expect(data['patch_ids'], equals([10, 11]));
+        expect(data['release_versions'], equals(['1.0.0+1', '1.0.1+2']));
+      });
+
+      test('rejects --rollout-steps with --patch-group', () async {
+        when(() => argResults['rollout-steps']).thenReturn('10%:1h,100%');
+
+        final exitCode = await runWithOverrides(command.run);
+
+        expect(exitCode, equals(ExitCode.usage.code));
+        verifyNever(
+          () => codePushClient.promotePatchGroup(
+            appId: any(named: 'appId'),
+            groupName: any(named: 'groupName'),
+            channel: any(named: 'channel'),
+          ),
+        );
+      });
+
+      test('reports CodePushException on protected track conflict', () async {
+        when(
+          () => codePushClient.promotePatchGroup(
+            appId: any(named: 'appId'),
+            groupName: any(named: 'groupName'),
+            channel: any(named: 'channel'),
+            rolloutPercentage: any(named: 'rolloutPercentage'),
+            platforms: any(named: 'platforms'),
+          ),
+        ).thenThrow(
+          const CodePushConflictException(
+            message: 'Approval required for protected track.',
+            response: ErrorResponse(
+              code: 'approval_required',
+              message: 'Approval required for protected track.',
+            ),
+          ),
+        );
+
+        final (:exitCode, :json) = await captureJson(
+          () => runScoped(
+            command.run,
+            values: {
+              codePushClientWrapperRef.overrideWith(
+                () => codePushClientWrapper,
+              ),
+              isJsonModeRef.overrideWith(() => true),
+              loggerRef.overrideWith(() => logger),
+              shorebirdEnvRef.overrideWith(() => shorebirdEnv),
+              shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
+            },
+          ),
+        );
+
+        expect(exitCode, equals(ExitCode.software.code));
+        final error = json['error'] as Map<String, dynamic>;
+        expect(error['api_code'], equals('approval_required'));
+        expect(error['message'], contains('Approval required'));
+      });
+    });
   });
 }

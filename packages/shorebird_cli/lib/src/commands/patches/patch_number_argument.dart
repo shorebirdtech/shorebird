@@ -12,7 +12,14 @@ mixin PatchNumberArgument on ShorebirdCommand {
   /// `(patchNumber: null, errorCode: <code>)` after reporting the failure.
   ({int? patchNumber, int? errorCode}) resolvePatchNumber() {
     const option = CommonArguments.patchNumberArg;
-    final arg = results[option.name] as String;
+    final arg = results[option.name] as String?;
+    if (arg == null) {
+      final errorCode = reportError(
+        message: 'Option --${option.name} is required.',
+        hint: 'Pass --${option.name} <number> (e.g. --${option.name} 1).',
+      );
+      return (patchNumber: null, errorCode: errorCode);
+    }
     final patchNumber = int.tryParse(arg);
     if (patchNumber != null) return (patchNumber: patchNumber, errorCode: null);
 
