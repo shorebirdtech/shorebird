@@ -53,7 +53,13 @@ void main() {
 
       when(() => shorebirdEnv.isRunningOnCI).thenReturn(false);
       when(() => result.exitCode).thenReturn(0);
-      when(() => process.run(any(), any())).thenAnswer((_) async => result);
+      when(
+        () => process.run(
+          any(),
+          any(),
+          runInShell: any(named: 'runInShell'),
+        ),
+      ).thenAnswer((_) async => result);
     });
 
     group('canOpen', () {
@@ -94,24 +100,30 @@ void main() {
     group('open', () {
       test('uses open on macOS', () async {
         expect(await runWithOverrides(() => browser.open(url)), isTrue);
-        verify(() => process.run('open', [url.toString()])).called(1);
+        verify(
+          () => process.run('open', [url.toString()], runInShell: false),
+        ).called(1);
       });
 
-      test('uses the URL protocol handler on Windows', () async {
+      test('uses the URL protocol handler on Windows, without cmd', () async {
+        // cmd cuts the URL at its first `&`.
         platform = platformFor(NativePlatform.windows);
         expect(await runWithOverrides(() => browser.open(url)), isTrue);
         verify(
-          () => process.run('rundll32', [
-            'url.dll,FileProtocolHandler',
-            url.toString(),
-          ]),
+          () => process.run(
+            'rundll32',
+            ['url.dll,FileProtocolHandler', url.toString()],
+            runInShell: false,
+          ),
         ).called(1);
       });
 
       test('uses xdg-open on Linux', () async {
         platform = platformFor(NativePlatform.linux);
         expect(await runWithOverrides(() => browser.open(url)), isTrue);
-        verify(() => process.run('xdg-open', [url.toString()])).called(1);
+        verify(
+          () => process.run('xdg-open', [url.toString()], runInShell: false),
+        ).called(1);
       });
 
       test('returns false when the opener fails', () async {
@@ -122,7 +134,11 @@ void main() {
 
       test('returns false when the opener cannot run', () async {
         when(
-          () => process.run(any(), any()),
+          () => process.run(
+            any(),
+            any(),
+            runInShell: any(named: 'runInShell'),
+          ),
         ).thenThrow(const ProcessException('open', []));
         expect(await runWithOverrides(() => browser.open(url)), isFalse);
         verify(
