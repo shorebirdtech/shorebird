@@ -39,10 +39,11 @@ on:
           and pins the cli job to the dev API, so such a dispatch never
           writes to production. To test a change to this workflow or its
           scripts, dispatch from its branch with cli_ref set to that branch
-          (`gh workflow run e2e.yaml --ref <branch> -f cli_ref=<branch>`):
-          the dev Shorebird E2E project's (437) trust rule admits every
-          branch, while the prod project's (60197), which the stable cli leg
-          uses, admits only main.
+          (`gh workflow run e2e.yaml --ref <branch> -f cli_ref=<branch>`).
+          A dispatch from a branch without cli_ref runs every job but the
+          cli job's stable leg: the dev Shorebird E2E project's (437) trust
+          rule admits every branch, while the prod project's (60197), which
+          the stable cli leg uses, admits only main.
         required: false
         type: string
       patch_matrix:
@@ -135,6 +136,15 @@ jobs:
         if: ${{ inputs.stable_only && inputs.cli_ref }}
         run: |
           echo "::error::stable_only runs the released CLI against prod; it can't test a cli_ref."
+          exit 1
+
+      # Prod's E2E project's trust rule admits only main.
+      - name: 🔎 Reject stable_only from a ref other than main
+        if: ${{ inputs.stable_only && github.ref != 'refs/heads/main' }}
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          echo "::error::stable_only signs in to prod, whose E2E project admits only main; dispatch it from main, not $REF."
           exit 1
 
   patch:
@@ -1160,9 +1170,11 @@ jobs:
         os: [macos-latest-xlarge, nscloud-windows-2022-amd64-8x16, ubuntu-latest]
         # branch selects the API host as well as the ref, so a cli_ref dispatch
         # drops the stable leg rather than pointing unreleased code at prod.
+        # So does a dispatch from any ref but main: prod's E2E project admits
+        # only main, so the leg could only fail to sign in.
         # A stable_only dispatch keeps only the stable leg (check_cli_ref
-        # refuses it with a cli_ref).
-        branch: ${{ inputs.stable_only && fromJSON('["stable"]') || inputs.cli_ref && fromJSON('["main"]') || fromJSON('["stable", "main"]') }}
+        # refuses it with a cli_ref or from another ref).
+        branch: ${{ inputs.stable_only && fromJSON('["stable"]') || (inputs.cli_ref || github.ref != 'refs/heads/main') && fromJSON('["main"]') || fromJSON('["stable", "main"]') }}
         # The stable leg runs the released, unchanging CLI against prod, so it
         # checks the server. One OS answers that.
         exclude:
