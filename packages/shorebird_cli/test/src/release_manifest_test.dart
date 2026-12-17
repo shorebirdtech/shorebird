@@ -316,6 +316,35 @@ void main() {
       expect(read.symbols, equals(symbols));
     });
 
+    test('keeps the native dependency hashes, read back or exported', () {
+      File(inProject('build/Runner.app'))
+        ..createSync(recursive: true)
+        ..writeAsStringSync('app');
+      Directory(
+        inProject('build/android/shorebird'),
+      ).createSync(recursive: true);
+      final artifact = ReleaseArtifactSource(
+        path: inProject('build/Runner.app'),
+        name: 'runner.app',
+        arch: 'runner',
+        platform: ReleasePlatform.android,
+        canSideload: true,
+        podfileLockHash: 'podfile-lock-hash',
+        packageResolvedHash: 'package-resolved-hash',
+        nativePluginsHash: 'native-plugins-hash',
+      );
+      final written = manifest(artifacts: [artifact])..write();
+      expect(ReleaseManifest.read(file).artifacts.single, equals(artifact));
+
+      final exported = written
+          .exportTo(Directory(p.join(projectRoot.path, 'export')))
+          .artifacts
+          .single;
+      expect(exported.podfileLockHash, equals('podfile-lock-hash'));
+      expect(exported.packageResolvedHash, equals('package-resolved-hash'));
+      expect(exported.nativePluginsHash, equals('native-plugins-hash'));
+    });
+
     test('reads a manifest moved with its project', () {
       manifest().write();
       final moved = Directory.systemTemp.createTempSync();

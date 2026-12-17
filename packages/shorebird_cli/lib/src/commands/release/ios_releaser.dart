@@ -181,6 +181,8 @@ The likely cause is Xcode 27's linker with a Flutter version that doesn't suppor
   Future<List<ReleaseArtifactSource>> releaseArtifactSources() async {
     final xcarchiveDirectory = artifactManager.getXcarchiveDirectory()!;
     final podfileLockHash = shorebirdEnv.iosPodfileLockHash;
+    final packageResolvedHash = shorebirdEnv.iosPackageResolvedHash;
+    final nativePluginsHash = shorebirdEnv.iosNativePluginsHash;
     return [
       // Uploaded without its .dylib files, to reduce its size.
       ReleaseArtifactSource(
@@ -191,6 +193,8 @@ The likely cause is Xcode 27's linker with a Flutter version that doesn't suppor
         platform: ReleasePlatform.ios,
         canSideload: false,
         podfileLockHash: podfileLockHash,
+        packageResolvedHash: packageResolvedHash,
+        nativePluginsHash: nativePluginsHash,
       ),
       ReleaseArtifactSource(
         path: artifactManager
@@ -203,6 +207,8 @@ The likely cause is Xcode 27's linker with a Flutter version that doesn't suppor
         platform: ReleasePlatform.ios,
         canSideload: argResults.appleCodesign,
         podfileLockHash: podfileLockHash,
+        packageResolvedHash: packageResolvedHash,
+        nativePluginsHash: nativePluginsHash,
       ),
     ];
   }

@@ -2069,6 +2069,8 @@ Building patch with Flutter $flutterVersionString
           size: bundle.size,
           hashSignature: bundle.hashSignature,
           podfileLockHash: bundle.podfileLockHash,
+          packageResolvedHash: bundle.packageResolvedHash,
+          nativePluginsHash: bundle.nativePluginsHash,
         );
       } else {
         staged[arch] = bundle;
