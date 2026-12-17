@@ -439,9 +439,10 @@ Future<String> dumpAndroidLog(
   return dump.stdout as String;
 }
 
-/// Reads [process]'s output until a line matches [until], it exits, or
-/// [timeout] passes, then kills it. Returns whether a line matched, and the
-/// output.
+/// Reads [process]'s output until it matches [until], it exits, or
+/// [timeout] passes, then kills it. [until] is matched against all the output
+/// so far, so it may need lines in any order (see boot_recovery_e2e.dart's
+/// `labelAndUpdatePattern`). Returns whether it matched, and the output.
 Future<(bool, String)> watch(
   Process process, {
   required RegExp until,
@@ -451,7 +452,9 @@ Future<(bool, String)> watch(
   final matched = Completer<bool>();
   void onLine(String line) {
     output.writeln(line);
-    if (!matched.isCompleted && until.hasMatch(line)) matched.complete(true);
+    if (!matched.isCompleted && until.hasMatch(output.toString())) {
+      matched.complete(true);
+    }
   }
 
   // adb logcat sometimes lets through bytes that aren't UTF-8.
