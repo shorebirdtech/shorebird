@@ -93,6 +93,7 @@ words:
   - LOCALAPPDATA
   - lockfiles
   - logcat
+  - logd # Android's log daemon
   - longpaths
   - lookback # active-hours "best time to release" lookback window
   - lproj
