@@ -167,6 +167,12 @@ void main() {
         () => shorebirdEnv.flutterRevision,
       ).thenReturn('5c1dcc19ebcee3565c65262dd95970186e4d81cc');
       when(() => shorebirdEnv.macosPodfileLockHash).thenReturn(null);
+      when(
+        () => shorebirdEnv.macosPackageResolvedHash,
+      ).thenReturn(ShorebirdEnv.noFileHash);
+      when(
+        () => shorebirdEnv.macosNativePluginsHash,
+      ).thenReturn(ShorebirdEnv.noFileHash);
 
       appDirectory = Directory(
         p.join(
@@ -456,6 +462,45 @@ void main() {
           },
         );
 
+        test('names every dependency that changed in the note', () async {
+          when(
+            () => shorebirdEnv.macosPackageResolvedHash,
+          ).thenReturn('new-package-resolved-hash');
+          when(
+            () => shorebirdEnv.macosNativePluginsHash,
+          ).thenReturn('new-native-plugins-hash');
+
+          await runWithOverrides(
+            () => patcher.assertUnpatchableDiffs(
+              releaseArtifact: const ReleaseArtifact(
+                id: 0,
+                releaseId: 0,
+                arch: 'aarch64',
+                platform: ReleasePlatform.macos,
+                hash: '#',
+                size: 42,
+                url: 'https://example.com',
+                podfileLockHash: podfileLockHash,
+                packageResolvedHash: 'package-resolved-hash',
+                nativePluginsHash: 'native-plugins-hash',
+                canSideload: true,
+              ),
+              releaseArchive: File(''),
+              patchArchive: File(''),
+            ),
+          );
+
+          verify(
+            () => logger.info(
+              'Your '
+              'macos/Runner.xcworkspace/xcshareddata/swiftpm/Package.resolved '
+              'and Flutter plugins with native code changed from the release, '
+              'but all compiled native binaries are identical.',
+            ),
+          ).called(1);
+          verifyNever(() => logger.warn(any()));
+        });
+
         test('forwards bundleAssets and confirmAssetChanges', () async {
           patcher
             ..bundleAssets = true
@@ -639,6 +684,229 @@ This may indicate that the patch contains native changes, which cannot be applie
             verifyNever(() => logger.warn(any()));
           },
         );
+
+        group('when release has a Package.resolved hash', () {
+          const packageResolvedHash = 'package-resolved-hash';
+          const packageResolvedPath =
+              'macos/Runner.xcworkspace/xcshareddata/swiftpm/Package.resolved';
+
+          ReleaseArtifact releaseArtifact({
+            String? releasePodfileLockHash = podfileLockHash,
+            String? releasePackageResolvedHash = packageResolvedHash,
+          }) => ReleaseArtifact(
+            id: 0,
+            releaseId: 0,
+            arch: 'aarch64',
+            platform: ReleasePlatform.macos,
+            hash: '#',
+            size: 42,
+            url: 'https://example.com',
+            podfileLockHash: releasePodfileLockHash,
+            packageResolvedHash: releasePackageResolvedHash,
+            canSideload: true,
+          );
+
+          setUp(() {
+            when(() => argResults['allow-native-diffs']).thenReturn(true);
+            when(
+              () => shorebirdEnv.macosPackageResolvedHash,
+            ).thenReturn(packageResolvedHash);
+          });
+
+          Future<void> assertUnpatchableDiffs(ReleaseArtifact artifact) =>
+              runWithOverrides(
+                () => patcher.assertUnpatchableDiffs(
+                  releaseArtifact: artifact,
+                  releaseArchive: File(''),
+                  patchArchive: File(''),
+                ),
+              );
+
+          void verifyNativeChangeWarning(String? warning) => verify(
+            () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+              localArchive: any(named: 'localArchive'),
+              releaseArchive: any(named: 'releaseArchive'),
+              archiveDiffer: any(named: 'archiveDiffer'),
+              allowAssetChanges: any(named: 'allowAssetChanges'),
+              allowNativeChanges: any(named: 'allowNativeChanges'),
+              bundleAssets: any(named: 'bundleAssets'),
+              confirmAssetChanges: any(named: 'confirmAssetChanges'),
+              // A known dependency change still blocks the patch in CI.
+              warnOnlyOnNativeDiffsInCi: warning == null,
+              nativeChangeWarning: warning,
+            ),
+          ).called(1);
+
+          void verifyWarned(String differences) => verifyNativeChangeWarning(
+            '''
+$differences
+This may indicate that the patch contains native changes, which cannot be applied with a patch. Proceeding may result in unexpected behavior or crashes.''',
+          );
+
+          test('does not warn when both hashes match', () async {
+            await assertUnpatchableDiffs(releaseArtifact());
+            verifyNativeChangeWarning(null);
+          });
+
+          test('names Package.resolved when only it changed', () async {
+            when(
+              () => shorebirdEnv.macosPackageResolvedHash,
+            ).thenReturn('changed-package-resolved-hash');
+            await assertUnpatchableDiffs(releaseArtifact());
+            verifyWarned(
+              'Your $packageResolvedPath is different from the one used to '
+              'build the release.',
+            );
+          });
+
+          test('names both in one warning when both changed', () async {
+            when(
+              () => shorebirdEnv.macosPackageResolvedHash,
+            ).thenReturn('changed-package-resolved-hash');
+            await assertUnpatchableDiffs(
+              releaseArtifact(releasePodfileLockHash: 'old-podfile-lock-hash'),
+            );
+            verifyWarned(
+              '''
+Your macos/Podfile.lock is different from the one used to build the release.
+Your $packageResolvedPath is different from the one used to build the release.''',
+            );
+          });
+
+          test('says Package.resolved is gone', () async {
+            when(
+              () => shorebirdEnv.macosPackageResolvedHash,
+            ).thenReturn(ShorebirdEnv.noFileHash);
+            await assertUnpatchableDiffs(releaseArtifact());
+            verifyWarned(
+              'This project has no $packageResolvedPath, but the release was '
+              'built with one.',
+            );
+          });
+
+          test('says Podfile.lock is gone', () async {
+            when(() => shorebirdEnv.macosPodfileLockHash).thenReturn(null);
+            await assertUnpatchableDiffs(releaseArtifact());
+            verifyWarned(
+              'This project has no macos/Podfile.lock, but the release was '
+              'built with one.',
+            );
+          });
+
+          test('says Package.resolved is new', () async {
+            await assertUnpatchableDiffs(
+              releaseArtifact(
+                releasePackageResolvedHash: ShorebirdEnv.noFileHash,
+              ),
+            );
+            verifyWarned(
+              'This project has a $packageResolvedPath, but the release was '
+              'built without one.',
+            );
+          });
+
+          test('says Podfile.lock is new', () async {
+            await assertUnpatchableDiffs(
+              releaseArtifact(releasePodfileLockHash: null),
+            );
+            verifyWarned(
+              'This project has a macos/Podfile.lock, but the release was '
+              'built without one.',
+            );
+          });
+
+          test(
+            'checks only Podfile.lock for a release made by an older CLI',
+            () async {
+              when(
+                () => shorebirdEnv.macosPackageResolvedHash,
+              ).thenReturn('changed-package-resolved-hash');
+              await assertUnpatchableDiffs(
+                releaseArtifact(releasePackageResolvedHash: null),
+              );
+              verifyNativeChangeWarning(null);
+            },
+          );
+
+          group('when the release recorded its native plugins', () {
+            const pluginHash = 'native-plugins-hash';
+
+            ReleaseArtifact withPlugins(String hash) => ReleaseArtifact(
+              id: 0,
+              releaseId: 0,
+              arch: 'aarch64',
+              platform: releaseArtifact().platform,
+              hash: '#',
+              size: 42,
+              url: 'https://example.com',
+              podfileLockHash: podfileLockHash,
+              packageResolvedHash: packageResolvedHash,
+              nativePluginsHash: hash,
+              canSideload: true,
+            );
+
+            setUp(() {
+              when(
+                () => shorebirdEnv.macosNativePluginsHash,
+              ).thenReturn(pluginHash);
+            });
+
+            test('does not warn when the plugins match', () async {
+              await assertUnpatchableDiffs(withPlugins(pluginHash));
+              verifyNativeChangeWarning(null);
+            });
+
+            test('warns when the plugins changed', () async {
+              await assertUnpatchableDiffs(withPlugins('old-plugin-hash'));
+              verifyWarned(
+                '''The Flutter plugins with native code in this project, or their versions, are different from the ones used to build the release.''',
+              );
+            });
+
+            test('warns when the app no longer has any', () async {
+              when(
+                () => shorebirdEnv.macosNativePluginsHash,
+              ).thenReturn(ShorebirdEnv.noFileHash);
+              await assertUnpatchableDiffs(withPlugins(pluginHash));
+              verifyWarned(
+                '''This project has no Flutter plugins with native code, but the release was built with some.''',
+              );
+            });
+
+            test('warns when the release had none', () async {
+              await assertUnpatchableDiffs(
+                withPlugins(ShorebirdEnv.noFileHash),
+              );
+              verifyWarned(
+                '''This project has Flutter plugins with native code, but the release was built without any.''',
+              );
+            });
+
+            test(
+              'skips the check for a release that did not record it',
+              () async {
+                await assertUnpatchableDiffs(releaseArtifact());
+                verifyNativeChangeWarning(null);
+              },
+            );
+          });
+
+          group('when the release had no Podfile.lock', () {
+            test('checks Package.resolved alone', () async {
+              when(() => shorebirdEnv.macosPodfileLockHash).thenReturn(null);
+              when(
+                () => shorebirdEnv.macosPackageResolvedHash,
+              ).thenReturn('changed-package-resolved-hash');
+              await assertUnpatchableDiffs(
+                releaseArtifact(releasePodfileLockHash: null),
+              );
+              verifyWarned(
+                'Your $packageResolvedPath is different from the one used to '
+                'build the release.',
+              );
+            });
+          });
+        });
       });
     });
 
@@ -1976,6 +2244,44 @@ This may indicate that the patch contains native changes, which cannot be applie
           expect(artifacts.keys, containsAll([Arch.x86_64, Arch.arm64]));
           expect(artifacts[Arch.x86_64]!.podfileLockHash, 'podfile-lock-hash');
           expect(artifacts[Arch.arm64]!.podfileLockHash, 'podfile-lock-hash');
+        });
+      });
+
+      group('when there are a Package.resolved and native plugins', () {
+        setUp(() {
+          when(
+            () => shorebirdEnv.macosPackageResolvedHash,
+          ).thenReturn('package-resolved-hash');
+          when(
+            () => shorebirdEnv.macosNativePluginsHash,
+          ).thenReturn('native-plugins-hash');
+        });
+
+        test('returns artifact bundles with their hashes', () async {
+          final artifacts = await runWithOverrides(
+            () => patcher.createPatchArtifacts(
+              appId: appId,
+              releaseId: releaseId,
+              releaseArtifact: releaseArtifactFile,
+            ),
+          );
+
+          expect(
+            artifacts[Arch.x86_64]!.packageResolvedHash,
+            'package-resolved-hash',
+          );
+          expect(
+            artifacts[Arch.arm64]!.packageResolvedHash,
+            'package-resolved-hash',
+          );
+          expect(
+            artifacts[Arch.x86_64]!.nativePluginsHash,
+            'native-plugins-hash',
+          );
+          expect(
+            artifacts[Arch.arm64]!.nativePluginsHash,
+            'native-plugins-hash',
+          );
         });
       });
 

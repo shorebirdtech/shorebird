@@ -3335,6 +3335,8 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               platform: ReleasePlatform.ios,
               canSideload: true,
               podfileLockHash: 'podfile-lock-hash',
+              packageResolvedHash: 'package-resolved-hash',
+              nativePluginsHash: 'native-plugins-hash',
             ),
             ReleaseArtifactSource(
               path: secondFile.path,
@@ -3372,6 +3374,8 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               hash: any(named: 'hash'),
               canSideload: any(named: 'canSideload'),
               podfileLockHash: any(named: 'podfileLockHash'),
+              packageResolvedHash: any(named: 'packageResolvedHash'),
+              nativePluginsHash: any(named: 'nativePluginsHash'),
             ),
           );
           if (error == null) {
@@ -3417,6 +3421,8 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
                 hash: any(named: 'hash'),
                 canSideload: any(named: 'canSideload'),
                 podfileLockHash: any(named: 'podfileLockHash'),
+                packageResolvedHash: any(named: 'packageResolvedHash'),
+                nativePluginsHash: any(named: 'nativePluginsHash'),
               ),
             ).thenAnswer((invocation) async {
               final arch = invocation.namedArguments[#arch] as String;
@@ -3548,6 +3554,8 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
                 platform: ReleasePlatform.ios,
                 canSideload: false,
                 podfileLockHash: 'podfile-lock-hash',
+                packageResolvedHash: 'package-resolved-hash',
+                nativePluginsHash: 'native-plugins-hash',
               ),
             ]);
 
@@ -3564,6 +3572,8 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
                 hash: any(named: 'hash'),
                 canSideload: false,
                 podfileLockHash: 'podfile-lock-hash',
+                packageResolvedHash: 'package-resolved-hash',
+                nativePluginsHash: 'native-plugins-hash',
               ),
             ).called(1);
             final names = zipEntries(uploadedFiles['xcarchive']!);
@@ -3717,6 +3727,8 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
                 hash: any(named: 'hash'),
                 canSideload: any(named: 'canSideload'),
                 podfileLockHash: any(named: 'podfileLockHash'),
+                packageResolvedHash: any(named: 'packageResolvedHash'),
+                nativePluginsHash: any(named: 'nativePluginsHash'),
               ),
             ).thenThrow(Exception('oh no'));
             final release = directory(p.join('build', 'Release'));
@@ -3753,6 +3765,8 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               hash: '${crypto.sha256.convert(utf8.encode('runner'))}',
               canSideload: true,
               podfileLockHash: 'podfile-lock-hash',
+              packageResolvedHash: 'package-resolved-hash',
+              nativePluginsHash: 'native-plugins-hash',
             ),
           ).called(1);
           verify(
@@ -3786,6 +3800,8 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               hash: any(named: 'hash'),
               canSideload: any(named: 'canSideload'),
               podfileLockHash: any(named: 'podfileLockHash'),
+              packageResolvedHash: any(named: 'packageResolvedHash'),
+              nativePluginsHash: any(named: 'nativePluginsHash'),
               signing: any(named: 'signing'),
             ),
           ).thenAnswer((_) async {});
@@ -3809,6 +3825,8 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               hash: any(named: 'hash'),
               canSideload: any(named: 'canSideload'),
               podfileLockHash: any(named: 'podfileLockHash'),
+              packageResolvedHash: any(named: 'packageResolvedHash'),
+              nativePluginsHash: any(named: 'nativePluginsHash'),
               signing: signing,
             ),
           ).called(2);
@@ -3826,6 +3844,8 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
             hash: any(named: 'hash'),
             canSideload: any(named: 'canSideload'),
             podfileLockHash: any(named: 'podfileLockHash'),
+            packageResolvedHash: any(named: 'packageResolvedHash'),
+            nativePluginsHash: any(named: 'nativePluginsHash'),
           );
           verifyInOrder([
             () => uploadOf('runner'),
@@ -3857,6 +3877,8 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               hash: any(named: 'hash'),
               canSideload: any(named: 'canSideload'),
               podfileLockHash: any(named: 'podfileLockHash'),
+              packageResolvedHash: any(named: 'packageResolvedHash'),
+              nativePluginsHash: any(named: 'nativePluginsHash'),
             ),
           );
           verify(() => progress.complete()).called(1);
@@ -3889,6 +3911,8 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               hash: any(named: 'hash'),
               canSideload: any(named: 'canSideload'),
               podfileLockHash: any(named: 'podfileLockHash'),
+              packageResolvedHash: any(named: 'packageResolvedHash'),
+              nativePluginsHash: any(named: 'nativePluginsHash'),
             ),
           ).called(1);
           verify(() => progress.complete()).called(1);
@@ -3931,6 +3955,8 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
               hash: any(named: 'hash'),
               canSideload: any(named: 'canSideload'),
               podfileLockHash: any(named: 'podfileLockHash'),
+              packageResolvedHash: any(named: 'packageResolvedHash'),
+              nativePluginsHash: any(named: 'nativePluginsHash'),
             ),
           );
         });
@@ -4913,6 +4939,54 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
       });
 
       group('createPatchArtifacts', () {
+        test('forwards the native lockfile hashes', () async {
+          when(
+            () => codePushClient.createPatchArtifact(
+              appId: any(named: 'appId'),
+              patchId: any(named: 'patchId'),
+              artifactPath: any(named: 'artifactPath'),
+              arch: any(named: 'arch'),
+              platform: any(named: 'platform'),
+              hash: any(named: 'hash'),
+              podfileLockHash: any(named: 'podfileLockHash'),
+              packageResolvedHash: any(named: 'packageResolvedHash'),
+              nativePluginsHash: any(named: 'nativePluginsHash'),
+            ),
+          ).thenAnswer((_) async {});
+          const bundle = PatchArtifactBundle(
+            arch: 'aarch64',
+            path: 'path',
+            hash: 'hash',
+            size: 4,
+            podfileLockHash: 'podfile-lock-hash',
+            packageResolvedHash: 'package-resolved-hash',
+            nativePluginsHash: 'native-plugins-hash',
+          );
+
+          await runWithOverrides(
+            () => codePushClientWrapper.createPatchArtifacts(
+              appId: appId,
+              patch: patch,
+              platform: ReleasePlatform.ios,
+              patchArtifactBundles: {Arch.arm64: bundle},
+            ),
+          );
+
+          verify(
+            () => codePushClient.createPatchArtifact(
+              appId: appId,
+              artifactPath: bundle.path,
+              patchId: patchId,
+              arch: bundle.arch,
+              platform: ReleasePlatform.ios,
+              hash: bundle.hash,
+              podfileLockHash: 'podfile-lock-hash',
+              packageResolvedHash: 'package-resolved-hash',
+              nativePluginsHash: 'native-plugins-hash',
+            ),
+          ).called(1);
+        });
+
         test('exits with code 70 when creating patch artifact fails', () async {
           const error = 'something went wrong';
           when(

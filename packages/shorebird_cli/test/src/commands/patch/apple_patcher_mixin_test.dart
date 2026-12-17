@@ -36,7 +36,7 @@ class _TestApplePatcher extends Patcher
     with
         ApplePatcherMixin,
         AppleLinkerPatcherMixin,
-        ApplePodfileLockPatcherMixin {
+        AppleLockFilesPatcherMixin {
   _TestApplePatcher({
     required super.argParser,
     required super.argResults,
@@ -48,6 +48,16 @@ class _TestApplePatcher extends Patcher
 
   @override
   String get podfileLockRelativePath => 'ios/Podfile.lock';
+
+  @override
+  String get localPackageResolvedHash => ShorebirdEnv.noFileHash;
+
+  @override
+  String get packageResolvedRelativePath =>
+      ShorebirdEnv.packageResolvedRelativePath('ios');
+
+  @override
+  String get localNativePluginsHash => ShorebirdEnv.noFileHash;
 
   @override
   List<Validator> get applePlatformValidators => const [];
@@ -633,7 +643,7 @@ void main() {
     });
   });
 
-  group(ApplePodfileLockPatcherMixin, () {
+  group(AppleLockFilesPatcherMixin, () {
     late ArgParser argParser;
     late ArgResults argResults;
     late ShorebirdLogger logger;

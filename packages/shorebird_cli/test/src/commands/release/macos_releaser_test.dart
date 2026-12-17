@@ -836,6 +836,12 @@ void main() {
         when(
           () => shorebirdEnv.macosPodfileLockHash,
         ).thenReturn('${sha256.convert(utf8.encode(podfileLockContent))}');
+        when(
+          () => shorebirdEnv.macosPackageResolvedHash,
+        ).thenReturn('package-resolved-hash');
+        when(
+          () => shorebirdEnv.macosNativePluginsHash,
+        ).thenReturn('native-plugins-hash');
       });
 
       group('when app directory does not exist', () {
@@ -876,6 +882,8 @@ void main() {
               canSideload: true,
               podfileLockHash:
                   '${sha256.convert(utf8.encode(podfileLockContent))}',
+              packageResolvedHash: 'package-resolved-hash',
+              nativePluginsHash: 'native-plugins-hash',
             ),
           ]),
         );

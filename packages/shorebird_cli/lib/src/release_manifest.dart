@@ -287,6 +287,8 @@ class ReleaseManifest {
           platform: artifact.platform,
           canSideload: artifact.canSideload,
           podfileLockHash: artifact.podfileLockHash,
+          packageResolvedHash: artifact.packageResolvedHash,
+          nativePluginsHash: artifact.nativePluginsHash,
         );
     final exported = ReleaseManifest(
       file: File(p.join(target, p.basename(file.path))),
@@ -361,6 +363,8 @@ class ReleaseManifest {
     'arch': artifact.arch,
     'can_sideload': artifact.canSideload,
     'podfile_lock_hash': artifact.podfileLockHash,
+    'package_resolved_hash': artifact.packageResolvedHash,
+    'native_plugins_hash': artifact.nativePluginsHash,
   };
 
   /// This manifest as JSON. The first fields are for a person who opens it.
@@ -583,6 +587,8 @@ class ReleaseManifest {
           platform: platform,
           canSideload: json['can_sideload'] as bool,
           podfileLockHash: json['podfile_lock_hash'] as String?,
+          packageResolvedHash: json['package_resolved_hash'] as String?,
+          nativePluginsHash: json['native_plugins_hash'] as String?,
         );
       }
 
