@@ -40,8 +40,8 @@ on:
           writes to production. To test a change to this workflow or its
           scripts, dispatch from its branch with cli_ref set to that branch
           (`gh workflow run e2e.yaml --ref <branch> -f cli_ref=<branch>`).
-          A dispatch from a branch without cli_ref runs every job but the
-          cli job's stable leg: the dev Shorebird E2E project's (437) trust
+          A dispatch from a branch without cli_ref drops the cli job's
+          stable leg, and its other legs still check out main: the dev Shorebird E2E project's (437) trust
           rule admits every branch, while the prod project's (60197), which
           the stable cli leg uses, admits only main.
         required: false
@@ -94,7 +94,8 @@ on:
           branch) against the prod API, which checks the server rather than
           the CLI. Deploy All to Prod (_shorebird deploy_servers.yaml)
           dispatches it on main after each deploy; prod's E2E project admits
-          only main. Refused with cli_ref; not for use with cli_version or
+          only main. Refused with cli_ref or from a ref other than main;
+          not for use with cli_version or
           flutter_version, which skip the cli job.
         required: false
         type: boolean
