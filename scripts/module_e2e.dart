@@ -42,9 +42,11 @@
 // it: the next launch boots the patch rather than marking it bad. The
 // never-run launch's log must show the updater armed the breadcrumb (launch
 // start) and cleared it (launch paused), and reported no launch success, which
-// would clear it too and hide a missing pause. It also starts no update check,
-// because only a run reports the launch outcome that starts the update thread;
-// an engine that starts one for built, never run engines changes that row.
+// would clear it too and hide a missing pause. Engines with
+// shorebirdtech/flutter#469 also check for updates once the engine is built,
+// and that check must name the patch the launch loaded; older ones don't check
+// until an engine runs. TODO(eseidel): require the check once the Flutter the
+// CLI pins has #469.
 // The host versions leg skips this: its older Flutter reports success when
 // the engine is built, so it has no pause to check.
 //
@@ -261,8 +263,8 @@ Future<void> run(
 /// seconds have passed. Records, from the launch's log, that the engine was
 /// built, that the updater armed and then cleared the boot breadcrumb
 /// (updater.rs `report_launch_start`, `report_launch_paused`), and that it
-/// reported no launch success and sent no patch check. Whether the patch
-/// survived shows in the next launch's label.
+/// reported no launch success. If it sent a patch check, that must name the
+/// loaded patch. Whether the patch survived shows in the next launch's label.
 Future<void> checkBuiltNeverRun(Host host) async {
   final pid = await startAndroidApp(host.id, activity: neverRunActivity);
   var log = 'host ${host.name} exited at launch';
@@ -276,8 +278,8 @@ Future<void> checkBuiltNeverRun(Host host) async {
         timeout: bootTimeout,
       );
       if (built) {
-        // The rows below check for lines that must not appear: give anything
-        // the built engine starts on its own (an update check) time to log.
+        // Give anything the built engine starts on its own (an update check),
+        // and a launch success that must not appear, time to log.
         await Future<void>.delayed(const Duration(seconds: 5));
         final dump = await Process.run('adb', ['logcat', '-d', '--pid=$pid']);
         if (dump.exitCode != 0) {
@@ -299,11 +301,21 @@ Future<void> checkBuiltNeverRun(Host host) async {
     'not logged',
     seen('Reporting successful launch'),
   );
-  check(
-    '$name: patch check',
-    'not logged',
-    seen('Sending patch check request'),
-  );
+  final patchCheck = RegExp(
+    'Sending patch check request: (.*)',
+  ).firstMatch(log)?.group(1);
+  if (patchCheck == null) {
+    results.add('| $name: patch check | (either) | not logged | ✅ |');
+  } else {
+    check(
+      '$name: patch check current_patch_number',
+      '1',
+      RegExp(
+            r'current_patch_number: Some\((\d+)\)',
+          ).firstMatch(patchCheck)?.group(1) ??
+          '(none)',
+    );
+  }
   if (failed) print('$name: its output:\n$log');
 }
 
