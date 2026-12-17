@@ -305,7 +305,7 @@ Future<void> checkBuiltNeverRun(Host host) async {
     'Sending patch check request: (.*)',
   ).firstMatch(log)?.group(1);
   if (patchCheck == null) {
-    results.add('| $name: patch check | (either) | not logged | ✅ |');
+    results.add('| $name: patch check | (not required yet) | none | - |');
   } else {
     check(
       '$name: patch check current_patch_number',
