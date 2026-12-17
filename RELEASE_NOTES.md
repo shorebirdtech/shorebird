@@ -4,6 +4,21 @@
 cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkishan appbundle proto tlsv kingdomseed Peetee Aditya serde bipatch GLES lipo impellerc cmdline symbolicate VoiceOver OverlayPortal Reorderable XCUITest rustls webpki xcconfig boringssl NSURLSession HttpURLConnection DWARF dSYM notarization ContextMenuButtonKind monorepos symlinked GHSA
  -->
 
+## 1.6.159 (December 17, 2026)
+
+- ❓ Feat(shorebird_cli): wire asset guardrails and diff summaries
+- ❓ Chore: prepare for release 1.6.158
+- ❓ Ci: pull actionlint through mirror.gcr.io, not Docker Hub
+- ❓ Fix(shorebird_cli): name the revision when a Flutter commit has no version
+- ❓ Ci: use an sdkmanager that checks its downloads
+- ❓ Ci: pull redis-stack-server through mirror.gcr.io, pinned by digest
+- ❓ Feat(shorebird_code_push_protocol): sync patch groups API and client
+- ❓ Fix(shorebird_cli): run git without cmd on Windows so ^{commit} survives
+- ❓ Fix(shorebird_cli): open the whole sign-in URL on Windows
+- ❓ Chore(shorebird_ci): prepare for release 0.3.6
+
+Flutter 3.50.3 and Dart 3.14.3 are unchanged from 1.6.158.
+
 ## 1.6.158 (December 16, 2026)
 
 - ✨ The first build on a new Flutter version downloads far less: only the
