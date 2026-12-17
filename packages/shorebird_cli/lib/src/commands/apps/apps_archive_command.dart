@@ -8,7 +8,7 @@ import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
 
 /// {@template apps_archive_command}
 /// `shorebird apps archive`
-/// Stop an app serving patches, keeping its releases and patches.
+/// Stop an app serving patches and take it out of the plan's app limit.
 /// {@endtemplate}
 class AppsArchiveCommand extends ShorebirdCommand with AppScopedCommand {
   /// {@macro apps_archive_command}
@@ -21,11 +21,12 @@ class AppsArchiveCommand extends ShorebirdCommand with AppScopedCommand {
 
   @override
   String get description =>
-      'Stops an app serving patches and takes it out of your app quota.\n\n'
-      'Its releases, patches and artifacts are kept, and a device that '
-      'checks in keeps the patch it has. Creating a release or a patch on an '
-      'archived app is refused. Run "shorebird apps unarchive" to bring it '
-      'back.\n\n'
+      "Stops an app serving patches and takes it out of your plan's app "
+      'limit.\n\n'
+      'A device that checks in keeps the patch it has. Creating a release or '
+      'a patch on an archived app is refused. Run "shorebird apps unarchive" '
+      'within 29 days to bring it back. After that, its releases, patches '
+      'and artifacts are deleted and it can no longer be unarchived.\n\n'
       '${ShorebirdCommand.jsonHint(
         'shorebird apps archive --app-id <id> --json',
       )}';
