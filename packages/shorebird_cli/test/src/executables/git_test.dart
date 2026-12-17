@@ -35,6 +35,7 @@ void main() {
           any(),
           any(),
           workingDirectory: any(named: 'workingDirectory'),
+          runInShell: any(named: 'runInShell'),
         ),
       ).thenAnswer((_) async => processResult);
       when(() => processResult.exitCode).thenReturn(ExitCode.success.code);
@@ -116,6 +117,21 @@ void main() {
       });
     });
 
+    test('passes runInShell: false so cmd never sees the arguments', () async {
+      // On Windows, `cmd /c` strips the `^` from `<rev>^{commit}`.
+      await runWithOverrides(
+        () => git.revParse(revision: 'abc^{commit}', directory: 'repo'),
+      );
+      verify(
+        () => process.run(
+          'git',
+          ['rev-parse', '--verify', 'abc^{commit}'],
+          workingDirectory: 'repo',
+          runInShell: false,
+        ),
+      ).called(1);
+    });
+
     group('clone', () {
       const url = 'https://github.com/shorebirdtech/shorebird';
       const outputDirectory = './output';
@@ -125,7 +141,11 @@ void main() {
           () => git.clone(url: url, outputDirectory: outputDirectory),
         );
         verify(
-          () => process.run('git', ['clone', url, outputDirectory]),
+          () => process.run(
+            'git',
+            ['clone', url, outputDirectory],
+            runInShell: false,
+          ),
         ).called(1);
       });
 
@@ -139,7 +159,11 @@ void main() {
           ),
         );
         verify(
-          () => process.run('git', ['clone', url, ...args, outputDirectory]),
+          () => process.run(
+            'git',
+            ['clone', url, ...args, outputDirectory],
+            runInShell: false,
+          ),
         ).called(1);
       });
 
@@ -167,14 +191,18 @@ void main() {
           () => git.checkout(directory: directory, revision: revision),
         );
         verify(
-          () => process.run('git', [
-            '-C',
-            directory,
-            '-c',
-            'advice.detachedHead=false',
-            'checkout',
-            revision,
-          ]),
+          () => process.run(
+            'git',
+            [
+              '-C',
+              directory,
+              '-c',
+              'advice.detachedHead=false',
+              'checkout',
+              revision,
+            ],
+            runInShell: false,
+          ),
         ).called(1);
       });
 
@@ -187,14 +215,18 @@ void main() {
           ),
         );
         verify(
-          () => process.run('git', [
-            '-C',
-            directory,
-            'checkout',
-            '-B',
-            'stable',
-            revision,
-          ]),
+          () => process.run(
+            'git',
+            [
+              '-C',
+              directory,
+              'checkout',
+              '-B',
+              'stable',
+              revision,
+            ],
+            runInShell: false,
+          ),
         ).called(1);
       });
 
@@ -221,7 +253,12 @@ void main() {
           completes,
         );
         verify(
-          () => process.run('git', ['fetch'], workingDirectory: directory),
+          () => process.run(
+            'git',
+            ['fetch'],
+            workingDirectory: directory,
+            runInShell: false,
+          ),
         ).called(1);
       });
 
@@ -232,10 +269,15 @@ void main() {
           completes,
         );
         verify(
-          () => process.run('git', [
-            'fetch',
-            ...args,
-          ], workingDirectory: directory),
+          () => process.run(
+            'git',
+            [
+              'fetch',
+              ...args,
+            ],
+            workingDirectory: directory,
+            runInShell: false,
+          ),
         ).called(1);
       });
 
@@ -278,12 +320,17 @@ origin/flutter_release/3.10.6''';
           completion(equals(output.trim())),
         );
         verify(
-          () => process.run('git', [
-            'for-each-ref',
-            '--format',
-            format,
-            pattern,
-          ], workingDirectory: directory),
+          () => process.run(
+            'git',
+            [
+              'for-each-ref',
+              '--format',
+              format,
+              pattern,
+            ],
+            workingDirectory: directory,
+            runInShell: false,
+          ),
         ).called(1);
       });
 
@@ -302,14 +349,19 @@ origin/flutter_release/3.10.6''';
           completion(equals(output.trim())),
         );
         verify(
-          () => process.run('git', [
-            'for-each-ref',
-            '--contains',
-            contains,
-            '--format',
-            format,
-            pattern,
-          ], workingDirectory: directory),
+          () => process.run(
+            'git',
+            [
+              'for-each-ref',
+              '--contains',
+              contains,
+              '--format',
+              format,
+              pattern,
+            ],
+            workingDirectory: directory,
+            runInShell: false,
+          ),
         ).called(1);
       });
 
@@ -344,10 +396,15 @@ origin/flutter_release/3.10.6''';
           completes,
         );
         verify(
-          () => process.run('git', [
-            'reset',
-            revision,
-          ], workingDirectory: directory),
+          () => process.run(
+            'git',
+            [
+              'reset',
+              revision,
+            ],
+            workingDirectory: directory,
+            runInShell: false,
+          ),
         ).called(1);
       });
 
@@ -361,11 +418,16 @@ origin/flutter_release/3.10.6''';
           completes,
         );
         verify(
-          () => process.run('git', [
-            'reset',
-            ...args,
-            revision,
-          ], workingDirectory: directory),
+          () => process.run(
+            'git',
+            [
+              'reset',
+              ...args,
+              revision,
+            ],
+            workingDirectory: directory,
+            runInShell: false,
+          ),
         ).called(1);
       });
 
@@ -393,7 +455,12 @@ origin/flutter_release/3.10.6''';
           completes,
         );
         verify(
-          () => process.run('git', ['remote'], workingDirectory: directory),
+          () => process.run(
+            'git',
+            ['remote'],
+            workingDirectory: directory,
+            runInShell: false,
+          ),
         ).called(1);
       });
 
@@ -404,10 +471,15 @@ origin/flutter_release/3.10.6''';
           completes,
         );
         verify(
-          () => process.run('git', [
-            'remote',
-            ...args,
-          ], workingDirectory: directory),
+          () => process.run(
+            'git',
+            [
+              'remote',
+              ...args,
+            ],
+            workingDirectory: directory,
+            runInShell: false,
+          ),
         ).called(1);
       });
 
@@ -438,11 +510,16 @@ origin/flutter_release/3.10.6''';
           completion(equals(output)),
         );
         verify(
-          () => process.run('git', [
-            'rev-parse',
-            '--verify',
-            revision,
-          ], workingDirectory: directory),
+          () => process.run(
+            'git',
+            [
+              'rev-parse',
+              '--verify',
+              revision,
+            ],
+            workingDirectory: directory,
+            runInShell: false,
+          ),
         ).called(1);
       });
 
@@ -472,10 +549,15 @@ origin/flutter_release/3.10.6''';
           completion(equals(output)),
         );
         verify(
-          () => process.run('git', [
-            'status',
-            '--porcelain',
-          ], workingDirectory: directory),
+          () => process.run(
+            'git',
+            [
+              'status',
+              '--porcelain',
+            ],
+            workingDirectory: directory,
+            runInShell: false,
+          ),
         ).called(1);
       });
     });
@@ -495,10 +577,15 @@ origin/flutter_release/3.10.6''';
           completion(equals('refs/heads/main')),
         );
         verify(
-          () => process.run('git', [
-            'symbolic-ref',
-            '1234',
-          ], workingDirectory: directory.path),
+          () => process.run(
+            'git',
+            [
+              'symbolic-ref',
+              '1234',
+            ],
+            workingDirectory: directory.path,
+            runInShell: false,
+          ),
         ).called(1);
       });
 
@@ -509,10 +596,15 @@ origin/flutter_release/3.10.6''';
           completion(equals('refs/heads/main')),
         );
         verify(
-          () => process.run('git', [
-            'symbolic-ref',
-            'HEAD',
-          ], workingDirectory: directory.path),
+          () => process.run(
+            'git',
+            [
+              'symbolic-ref',
+              'HEAD',
+            ],
+            workingDirectory: directory.path,
+            runInShell: false,
+          ),
         ).called(1);
       });
     });

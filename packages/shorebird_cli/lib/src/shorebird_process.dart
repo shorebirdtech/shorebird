@@ -252,9 +252,10 @@ class ShorebirdProcess {
     // path through `cmd.exe /c` (runInShell: true) fails whenever both the
     // executable path and any argument contain spaces, because `cmd /c`
     // strips the first and last quote on lines with more than two quotes.
-    // Bare command names (such as `git`, `fvm`, `start`, or system `flutter`)
-    // have no directory component and still need the shell on Windows for
-    // file extension and built-in resolution.
+    // Bare command names (such as `fvm`, `start`, or system `flutter`) have no
+    // directory component and still need the shell on Windows for file
+    // extension and built-in resolution. (`git` is a bare name too, but `Git`
+    // passes runInShell: false: git.exe is on PATH, and cmd strips `^`.)
     return !resolvedExecutable.contains('/') &&
         !resolvedExecutable.contains(r'\');
   }
