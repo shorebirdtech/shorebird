@@ -210,5 +210,42 @@ void main() {
         'of release "$releaseVersion".',
       );
     });
+
+    test('--patch-group routes to rollforwardPatchGroup', () async {
+      final codePushClient = MockCodePushClient();
+      final progress = MockProgress();
+      when(
+        () => codePushClientWrapper.codePushClient,
+      ).thenReturn(codePushClient);
+      when(() => logger.progress(any())).thenReturn(progress);
+      when(() => argResults['release-version']).thenReturn(null);
+      when(() => argResults['patch-number']).thenReturn(null);
+      when(() => argResults['patch-group']).thenReturn('prod');
+      when(() => argResults['platforms']).thenReturn(['ios']);
+      when(
+        () => codePushClient.rollforwardPatchGroup(
+          appId: any(named: 'appId'),
+          groupName: any(named: 'groupName'),
+          platforms: any(named: 'platforms'),
+        ),
+      ).thenAnswer(
+        (_) async => const RollforwardPatchGroupResponse(
+          patchIds: [42],
+          isRolledBack: false,
+          releaseVersions: ['1.0.0'],
+        ),
+      );
+
+      final exitCode = await runWithOverrides(command.run);
+
+      expect(exitCode, equals(ExitCode.success.code));
+      verify(
+        () => codePushClient.rollforwardPatchGroup(
+          appId: appId,
+          groupName: 'prod',
+          platforms: [ReleasePlatform.ios],
+        ),
+      ).called(1);
+    });
   });
 }

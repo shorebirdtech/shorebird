@@ -30,8 +30,15 @@ typedef _ChangeCall = ({
 /// tests cover only the shared behavior.
 class _TestCommand extends PatchRollbackStateCommand {
   final calls = <_ChangeCall>[];
+  final groupCalls =
+      <({String appId, String groupName, List<ReleasePlatform>? platforms})>[];
   final platformsSent = <List<ReleasePlatform>?>[];
   Future<bool> Function() onChange = () async => true;
+  Future<PatchGroupRollbackResult> Function() onGroupChange = () async => (
+    patchIds: [1, 2],
+    releaseVersions: ['1.0.0+1', '1.0.1+2'],
+    cacheRefreshFailed: null,
+  );
 
   @override
   String get name => 'flip';
@@ -73,6 +80,16 @@ class _TestCommand extends PatchRollbackStateCommand {
       patchNumber: patchNumber,
     ));
     return onChange();
+  }
+
+  @override
+  Future<PatchGroupRollbackResult> changePatchGroupState({
+    required String appId,
+    required String groupName,
+    List<ReleasePlatform>? platforms,
+  }) {
+    groupCalls.add((appId: appId, groupName: groupName, platforms: platforms));
+    return onGroupChange();
   }
 }
 
@@ -652,6 +669,97 @@ void main() {
             throwsA(isA<ApiErrorExit>()),
           );
         });
+      });
+    });
+
+    group('--patch-group', () {
+      late Progress progress;
+
+      setUp(() {
+        progress = MockProgress();
+        when(() => logger.progress(any())).thenReturn(progress);
+        when(() => argResults['release-version']).thenReturn(null);
+        when(() => argResults['patch-number']).thenReturn(null);
+        when(() => argResults['patch-group']).thenReturn('prod');
+      });
+
+      test('release-version and patch-number are not mandatory', () {
+        expect(
+          command.argParser.options['release-version']!.mandatory,
+          isFalse,
+        );
+        expect(command.argParser.options['patch-number']!.mandatory, isFalse);
+      });
+
+      test('routes to changePatchGroupState with platforms', () async {
+        when(() => argResults['platforms']).thenReturn(['android']);
+        command.onGroupChange = () async => (
+          patchIds: [1, 2],
+          releaseVersions: ['1.0.0+1', '1.0.1+2'],
+          cacheRefreshFailed: ['1.0.1+2'],
+        );
+
+        final exitCode = await runWithOverrides(command.run);
+
+        expect(exitCode, equals(ExitCode.success.code));
+        expect(command.groupCalls, hasLength(1));
+        expect(command.groupCalls.single.groupName, equals('prod'));
+        expect(
+          command.groupCalls.single.platforms,
+          equals([ReleasePlatform.android]),
+        );
+        verify(
+          () => logger.success(
+            'Latest patches for patch group "prod" (1.0.0+1, 1.0.1+2) '
+            'have been flipped.',
+          ),
+        ).called(1);
+        verify(() => logger.warn(any(that: contains('1.0.1+2')))).called(1);
+      });
+
+      test('honors --require-change when patchIds is empty', () async {
+        when(() => argResults['require-change']).thenReturn(true);
+        command.onGroupChange = () async => (
+          patchIds: <int>[],
+          releaseVersions: <String>[],
+          cacheRefreshFailed: null,
+        );
+
+        final exitCode = await runWithOverrides(command.run);
+
+        expect(exitCode, equals(ExitCode.usage.code));
+        verify(
+          () => logger.err('Patch group "prod" is already flipped.'),
+        ).called(1);
+      });
+
+      test('emits JSON envelope in --json mode', () async {
+        final (:exitCode, :json) = await runJson();
+
+        expect(exitCode, equals(ExitCode.success.code));
+        final data = json['data'] as Map<String, dynamic>;
+        expect(data['patch_group'], equals('prod'));
+        expect(data['changed'], isTrue);
+        expect(data['patch_ids'], equals([1, 2]));
+        expect(data['release_versions'], equals(['1.0.0+1', '1.0.1+2']));
+      });
+
+      test('reports CodePushException in --json mode', () async {
+        command.onGroupChange = () async => throw CodePushNotFoundException(
+          message: 'Not found.',
+          response: const ErrorResponse(
+            code: 'not_found',
+            message: 'Not found.',
+          ),
+        );
+
+        final (:exitCode, :json) = await runJson();
+
+        expect(exitCode, equals(ExitCode.software.code));
+        expect(
+          (json['error'] as Map<String, dynamic>)['api_code'],
+          equals('not_found'),
+        );
       });
     });
   });

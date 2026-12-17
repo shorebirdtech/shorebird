@@ -3,6 +3,7 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:shorebird_cli/src/api_error_exit.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/commands/app_scoped_command.dart';
+import 'package:shorebird_cli/src/commands/patches/patch_group_target.dart';
 import 'package:shorebird_cli/src/commands/patches/patch_lookup.dart';
 import 'package:shorebird_cli/src/commands/patches/patch_number_argument.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
@@ -31,7 +32,7 @@ const _jsonExample =
 ///
 /// {@endtemplate}
 class SetTrackCommand extends ShorebirdCommand
-    with AppScopedCommand, PatchNumberArgument, PatchLookup {
+    with AppScopedCommand, PatchGroupTarget, PatchNumberArgument, PatchLookup {
   /// {@macro set_track_command}
   ///
   /// When [defaultTrack] is set, `--track` is optional and defaults to it.
@@ -43,13 +44,11 @@ class SetTrackCommand extends ShorebirdCommand
         CommonArguments.releaseVersionArg.name,
         aliases: const ['release'],
         help: CommonArguments.patchReleaseVersionDescription,
-        mandatory: true,
       )
       ..addOption(
         CommonArguments.patchNumberArg.name,
         aliases: const ['patch'],
         help: 'The patch number to set the track for (e.g. "1").',
-        mandatory: true,
       )
       // Agents and older docs call tracks channels, so --channel works too.
       ..addOption(
@@ -82,6 +81,7 @@ class SetTrackCommand extends ShorebirdCommand
         help: timezoneHelp,
         valueHelp: 'name',
       );
+    addPatchGroupOption(action: 'move');
     addPlatformsOption(action: 'move');
     addAppScopeOptions();
   }
@@ -101,11 +101,9 @@ class SetTrackCommand extends ShorebirdCommand
     final (:appId, :errorCode) = await resolveAppId();
     if (errorCode != null) return errorCode;
 
-    final (:patchNumber, errorCode: patchNumberError) = resolvePatchNumber();
-    if (patchNumberError != null) return patchNumberError;
+    final target = resolvePatchTarget();
+    if (target.errorCode case final targetError?) return targetError;
 
-    final releaseVersion =
-        results[CommonArguments.releaseVersionArg.name] as String;
     final targetChannel = results['track'] as String;
 
     final nameError = CommonArguments.nameError(
@@ -130,6 +128,31 @@ class SetTrackCommand extends ShorebirdCommand
       percentageArgName: rolloutArgName,
     );
     if (scheduleError != null) return reportError(message: scheduleError);
+
+    if (target.patchGroup case final patchGroup?) {
+      if (schedule != null) {
+        return reportError(
+          message:
+              '--$rolloutStepsArgName is not supported with '
+              '--${PatchGroupTarget.patchGroupArgName}.',
+          hint:
+              'Pass --$rolloutArgName=<percentage> for a group rollout, or '
+              'schedule each release individually with --release-version and '
+              '--patch-number.',
+        );
+      }
+      return _runForPatchGroup(
+        appId: appId,
+        patchGroup: patchGroup,
+        targetChannel: targetChannel,
+        rolloutPercentage: rolloutPercentage,
+      );
+    }
+
+    final (:patchNumber, errorCode: patchNumberError) = resolvePatchNumber();
+    if (patchNumberError != null) return patchNumberError;
+
+    final releaseVersion = target.releaseVersion!;
     // A schedule starts the rollout at its first step, so that is where the
     // patch lands either way.
     final requestedPercentage =
@@ -407,6 +430,54 @@ class SetTrackCommand extends ShorebirdCommand
       logger.info(rolloutOlderDevicesNote);
     }
 
+    return ExitCode.success.code;
+  }
+
+  Future<int> _runForPatchGroup({
+    required String appId,
+    required String patchGroup,
+    required String targetChannel,
+    required double? rolloutPercentage,
+  }) async {
+    final (:result, :errorCode) = await runPatchGroupCall(
+      () => codePushClientWrapper.codePushClient.promotePatchGroup(
+        appId: appId,
+        groupName: patchGroup,
+        channel: targetChannel,
+        rolloutPercentage: rolloutPercentage,
+        platforms: requestedPlatforms,
+      ),
+      progressMessage: 'Promoting patch group "$patchGroup" to $targetChannel',
+      failureMessage:
+          'Failed to promote patch group "$patchGroup" to "$targetChannel".',
+    );
+    if (errorCode != null) return errorCode;
+    final response = result!;
+
+    if (isJsonMode) {
+      emitJsonSuccess({
+        'app_id': appId,
+        'patch_group': patchGroup,
+        'track': response.channel,
+        'patch_ids': response.patchIds,
+        'release_versions': response.releaseVersions,
+        'rollout_percentage': ?rolloutPercentage,
+        if (response.cacheRefreshFailed case final failed?
+            when failed.isNotEmpty)
+          'cache_refresh_failed': failed,
+      });
+      return ExitCode.success.code;
+    }
+
+    logger.success(
+      'Promoted latest patches for patch group "$patchGroup" '
+      '${formatReleaseVersionsSuffix(response.releaseVersions)}'
+      'to channel ${response.channel}.',
+    );
+    if (rolloutPercentage != null && rolloutPercentage < 100) {
+      logger.info(rolloutOlderDevicesNote);
+    }
+    logCacheRefreshWarning(response.cacheRefreshFailed);
     return ExitCode.success.code;
   }
 

@@ -1073,5 +1073,141 @@ void main() {
         });
       });
     });
+
+    group('--patch-group', () {
+      late CodePushClient codePushClient;
+      late Progress progress;
+
+      setUp(() {
+        codePushClient = MockCodePushClient();
+        progress = MockProgress();
+        when(
+          () => codePushClientWrapper.codePushClient,
+        ).thenReturn(codePushClient);
+        when(() => logger.progress(any())).thenReturn(progress);
+        when(() => argResults['release-version']).thenReturn(null);
+        when(() => argResults['patch-number']).thenReturn(null);
+        when(() => argResults['patch-group']).thenReturn('prod');
+      });
+
+      test('release-version and patch-number are not mandatory', () {
+        expect(
+          command.argParser.options['release-version']!.mandatory,
+          isFalse,
+        );
+        expect(command.argParser.options['patch-number']!.mandatory, isFalse);
+      });
+
+      test('routes to setPatchGroupRollout and logs success', () async {
+        when(() => argResults['platforms']).thenReturn(['ios']);
+        when(
+          () => codePushClient.setPatchGroupRollout(
+            appId: any(named: 'appId'),
+            groupName: any(named: 'groupName'),
+            rolloutPercentage: any(named: 'rolloutPercentage'),
+            platforms: any(named: 'platforms'),
+          ),
+        ).thenAnswer(
+          (_) async => const SetPatchGroupRolloutResponse(
+            patchIds: [10, 11],
+            channel: 'stable',
+            rolloutBasisPoints: 5000,
+            releaseVersions: ['1.0.0+1', '1.0.1+2'],
+            cacheRefreshFailed: ['1.0.0+1'],
+          ),
+        );
+
+        final exitCode = await runWithOverrides(command.run);
+
+        expect(exitCode, equals(ExitCode.success.code));
+        verify(
+          () => codePushClient.setPatchGroupRollout(
+            appId: appId,
+            groupName: 'prod',
+            rolloutPercentage: 50,
+            platforms: [ReleasePlatform.ios],
+          ),
+        ).called(1);
+        verify(
+          () => logger.success(
+            'Patch group "prod" (1.0.0+1, 1.0.1+2) is now rolling out to '
+            '50% of devices on stable.',
+          ),
+        ).called(1);
+        verify(() => logger.info(rolloutOlderDevicesNote)).called(1);
+        verify(() => logger.warn(any(that: contains('1.0.0+1')))).called(1);
+      });
+
+      test('emits JSON envelope in --json mode', () async {
+        when(
+          () => codePushClient.setPatchGroupRollout(
+            appId: any(named: 'appId'),
+            groupName: any(named: 'groupName'),
+            rolloutPercentage: any(named: 'rolloutPercentage'),
+            platforms: any(named: 'platforms'),
+          ),
+        ).thenAnswer(
+          (_) async => const SetPatchGroupRolloutResponse(
+            patchIds: [10, 11],
+            channel: 'stable',
+            rolloutBasisPoints: 5000,
+            releaseVersions: ['1.0.0+1', '1.0.1+2'],
+          ),
+        );
+
+        final (:exitCode, :json) = await runJson();
+
+        expect(exitCode, equals(ExitCode.success.code));
+        final data = json['data'] as Map<String, dynamic>;
+        expect(data['patch_group'], equals('prod'));
+        expect(data['track'], equals('stable'));
+        expect(data['rollout_percentage'], equals(50.0));
+        expect(data['rollout_basis_points'], equals(5000));
+        expect(data['patch_ids'], equals([10, 11]));
+      });
+
+      test('rejects --rollout-steps with --patch-group', () async {
+        when(() => argResults['percentage']).thenReturn(null);
+        when(() => argResults['rollout-steps']).thenReturn('10%:1h,100%');
+
+        final exitCode = await runWithOverrides(command.run);
+
+        expect(exitCode, equals(ExitCode.usage.code));
+        verifyNever(
+          () => codePushClient.setPatchGroupRollout(
+            appId: any(named: 'appId'),
+            groupName: any(named: 'groupName'),
+            rolloutPercentage: any(named: 'rolloutPercentage'),
+          ),
+        );
+      });
+
+      test('reports CodePushException in --json mode', () async {
+        when(
+          () => codePushClient.setPatchGroupRollout(
+            appId: any(named: 'appId'),
+            groupName: any(named: 'groupName'),
+            rolloutPercentage: any(named: 'rolloutPercentage'),
+            platforms: any(named: 'platforms'),
+          ),
+        ).thenThrow(
+          CodePushNotFoundException(
+            message: 'Patch group not found.',
+            response: const ErrorResponse(
+              code: 'not_found',
+              message: 'Patch group not found.',
+            ),
+          ),
+        );
+
+        final (:exitCode, :json) = await runJson();
+
+        expect(exitCode, equals(ExitCode.software.code));
+        expect(
+          (json['error'] as Map<String, dynamic>)['api_code'],
+          equals('not_found'),
+        );
+      });
+    });
   });
 }

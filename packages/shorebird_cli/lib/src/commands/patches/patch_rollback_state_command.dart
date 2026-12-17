@@ -2,6 +2,7 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:meta/meta.dart';
 import 'package:shorebird_cli/src/api_error_exit.dart';
 import 'package:shorebird_cli/src/commands/app_scoped_command.dart';
+import 'package:shorebird_cli/src/commands/patches/patch_group_target.dart';
 import 'package:shorebird_cli/src/commands/patches/patch_lookup.dart';
 import 'package:shorebird_cli/src/commands/patches/patch_number_argument.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
@@ -12,26 +13,32 @@ import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
 import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
 
+/// The result of a patch-group rollback or rollforward call.
+typedef PatchGroupRollbackResult = ({
+  List<int> patchIds,
+  List<String> releaseVersions,
+  List<String>? cacheRefreshFailed,
+});
+
 /// {@template patch_rollback_state_command}
 /// Shared implementation of `shorebird patches rollback` and
 /// `shorebird patches rollforward`, which set a patch's rolled-back state to
 /// [targetIsRolledBack] and differ only in wording and the API call.
 /// {@endtemplate}
 abstract class PatchRollbackStateCommand extends ShorebirdCommand
-    with AppScopedCommand, PatchNumberArgument, PatchLookup {
+    with AppScopedCommand, PatchGroupTarget, PatchNumberArgument, PatchLookup {
   /// {@macro patch_rollback_state_command}
   PatchRollbackStateCommand() {
     argParser
       ..addOption(
         CommonArguments.releaseVersionArg.name,
         help: CommonArguments.patchReleaseVersionDescription,
-        mandatory: true,
       )
       ..addOption(
         CommonArguments.patchNumberArg.name,
         help: 'The patch number to $verb (e.g. "1").',
-        mandatory: true,
       );
+    addPatchGroupOption(action: verb);
     addPlatformsOption(action: verb);
     addAppScopeOptions();
     argParser.addFlag(
@@ -76,6 +83,15 @@ abstract class PatchRollbackStateCommand extends ShorebirdCommand
     List<ReleasePlatform>? platforms,
   });
 
+  /// Asks the server to change the state of each member release's latest patch
+  /// in [groupName], only [platforms]' when given.
+  @protected
+  Future<PatchGroupRollbackResult> changePatchGroupState({
+    required String appId,
+    required String groupName,
+    List<ReleasePlatform>? platforms,
+  });
+
   @override
   String get description =>
       '$descriptionLead\n\n'
@@ -95,8 +111,13 @@ abstract class PatchRollbackStateCommand extends ShorebirdCommand
     final (:appId, :errorCode) = await resolveAppId();
     if (errorCode != null) return errorCode;
 
-    final releaseVersion =
-        results[CommonArguments.releaseVersionArg.name] as String;
+    final target = resolvePatchTarget();
+    if (target.errorCode case final targetError?) return targetError;
+    if (target.patchGroup case final patchGroup?) {
+      return _runForPatchGroup(appId: appId, patchGroup: patchGroup);
+    }
+
+    final releaseVersion = target.releaseVersion!;
     final (:patchNumber, errorCode: patchNumberError) = resolvePatchNumber();
     if (patchNumber == null) return patchNumberError!;
 
@@ -210,6 +231,59 @@ abstract class PatchRollbackStateCommand extends ShorebirdCommand
       if (several) logger.info('${PatchNumber.platformName(p)}:');
       formatPatchDetails(p).forEach(several ? _indented : logger.info);
     }
+    return ExitCode.success.code;
+  }
+
+  Future<int> _runForPatchGroup({
+    required String appId,
+    required String patchGroup,
+  }) async {
+    final (:result, :errorCode) = await runPatchGroupCall(
+      () => changePatchGroupState(
+        appId: appId,
+        groupName: patchGroup,
+        platforms: requestedPlatforms,
+      ),
+      progressMessage:
+          '${verb[0].toUpperCase()}${verb.substring(1)} patch group '
+          '"$patchGroup"',
+      failureMessage: 'Failed to $verb patch group "$patchGroup".',
+    );
+    if (errorCode != null) return errorCode;
+    final groupResult = result!;
+    final changed = groupResult.patchIds.isNotEmpty;
+
+    if (!changed && results['require-change'] as bool) {
+      return reportError(
+        message: 'Patch group "$patchGroup" is already $pastParticiple.',
+      );
+    }
+
+    if (isJsonMode) {
+      emitJsonSuccess({
+        'app_id': appId,
+        'patch_group': patchGroup,
+        'action': name,
+        'changed': changed,
+        'patch_ids': groupResult.patchIds,
+        'release_versions': groupResult.releaseVersions,
+        if (groupResult.cacheRefreshFailed case final failed?
+            when failed.isNotEmpty)
+          'cache_refresh_failed': failed,
+      });
+      return ExitCode.success.code;
+    }
+
+    if (changed) {
+      logger.success(
+        'Latest patches for patch group "$patchGroup" '
+        '${formatReleaseVersionsSuffix(groupResult.releaseVersions)}have '
+        'been $pastParticiple.',
+      );
+    } else {
+      logger.info('Patch group "$patchGroup" is already $pastParticiple.');
+    }
+    logCacheRefreshWarning(groupResult.cacheRefreshFailed);
     return ExitCode.success.code;
   }
 

@@ -3,6 +3,7 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:shorebird_cli/src/api_error_exit.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/commands/app_scoped_command.dart';
+import 'package:shorebird_cli/src/commands/patches/patch_group_target.dart';
 import 'package:shorebird_cli/src/commands/patches/patch_lookup.dart';
 import 'package:shorebird_cli/src/commands/patches/patch_number_argument.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
@@ -31,19 +32,17 @@ const _jsonExample =
 /// ```
 /// {@endtemplate}
 class RolloutCommand extends ShorebirdCommand
-    with AppScopedCommand, PatchNumberArgument, PatchLookup {
+    with AppScopedCommand, PatchGroupTarget, PatchNumberArgument, PatchLookup {
   /// {@macro rollout_command}
   RolloutCommand() {
     argParser
       ..addOption(
         CommonArguments.releaseVersionArg.name,
         help: CommonArguments.patchReleaseVersionDescription,
-        mandatory: true,
       )
       ..addOption(
         CommonArguments.patchNumberArg.name,
         help: 'The patch number to roll out further (e.g. "1").',
-        mandatory: true,
       )
       ..addOption(
         _percentageArgName,
@@ -73,6 +72,7 @@ class RolloutCommand extends ShorebirdCommand
         help: timezoneHelp,
         valueHelp: 'name',
       );
+    addPatchGroupOption(action: 'roll out further');
     addPlatformsOption(action: 'roll out further');
     addAppScopeOptions();
   }
@@ -105,10 +105,8 @@ class RolloutCommand extends ShorebirdCommand
     final (:appId, :errorCode) = await resolveAppId();
     if (errorCode != null) return errorCode;
 
-    final releaseVersion =
-        results[CommonArguments.releaseVersionArg.name] as String;
-    final (:patchNumber, errorCode: patchNumberError) = resolvePatchNumber();
-    if (patchNumber == null) return patchNumberError!;
+    final target = resolvePatchTarget();
+    if (target.errorCode case final targetError?) return targetError;
 
     final (:schedule, error: scheduleError) = readRolloutSchedule(
       results,
@@ -144,6 +142,29 @@ class RolloutCommand extends ShorebirdCommand
             '--$rolloutStepsArgName=$rolloutStepsExample.',
       );
     }
+
+    if (target.patchGroup case final patchGroup?) {
+      if (schedule != null) {
+        return reportError(
+          message:
+              '--$rolloutStepsArgName is not supported with '
+              '--${PatchGroupTarget.patchGroupArgName}.',
+          hint:
+              'Pass --$_percentageArgName=<percentage> for a group rollout, '
+              'or schedule each release individually with --release-version '
+              'and --patch-number.',
+        );
+      }
+      return _runForPatchGroup(
+        appId: appId,
+        patchGroup: patchGroup,
+        percentage: percentage!,
+      );
+    }
+
+    final releaseVersion = target.releaseVersion!;
+    final (:patchNumber, errorCode: patchNumberError) = resolvePatchNumber();
+    if (patchNumber == null) return patchNumberError!;
 
     final fetched = await fetchReleasePatches(
       appId: appId,
@@ -362,6 +383,55 @@ class RolloutCommand extends ShorebirdCommand
       if (several) logger.info('${PatchNumber.platformName(p)}:');
       formatPatchDetails(p).forEach(logger.info);
     }
+    return ExitCode.success.code;
+  }
+
+  Future<int> _runForPatchGroup({
+    required String appId,
+    required String patchGroup,
+    required double percentage,
+  }) async {
+    final (:result, :errorCode) = await runPatchGroupCall(
+      () => codePushClientWrapper.codePushClient.setPatchGroupRollout(
+        appId: appId,
+        groupName: patchGroup,
+        rolloutPercentage: percentage,
+        platforms: requestedPlatforms,
+      ),
+      progressMessage:
+          'Setting rollout of patch group "$patchGroup" to '
+          '${formatRolloutPercentage(percentage)}',
+      failureMessage: 'Failed to set the rollout of patch group "$patchGroup".',
+    );
+    if (errorCode != null) return errorCode;
+    final response = result!;
+    final effectivePercentage = response.rolloutBasisPoints / 100;
+
+    if (isJsonMode) {
+      emitJsonSuccess({
+        'app_id': appId,
+        'patch_group': patchGroup,
+        'action': name,
+        'track': response.channel,
+        'rollout_percentage': effectivePercentage,
+        'rollout_basis_points': response.rolloutBasisPoints,
+        'patch_ids': response.patchIds,
+        'release_versions': response.releaseVersions,
+        if (response.cacheRefreshFailed case final failed?
+            when failed.isNotEmpty)
+          'cache_refresh_failed': failed,
+      });
+      return ExitCode.success.code;
+    }
+
+    logger.success(
+      'Patch group "$patchGroup" '
+      '${formatReleaseVersionsSuffix(response.releaseVersions)}is now '
+      'rolling out to ${formatRolloutPercentage(effectivePercentage)} of '
+      'devices on ${response.channel}.',
+    );
+    if (effectivePercentage < 100) logger.info(rolloutOlderDevicesNote);
+    logCacheRefreshWarning(response.cacheRefreshFailed);
     return ExitCode.success.code;
   }
 
