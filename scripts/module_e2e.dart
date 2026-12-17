@@ -68,6 +68,7 @@
 // `shorebird` on PATH and signed in, a booted emulator adb sees, Java), and
 // the Android SDK at ANDROID_HOME.
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'e2e_helpers.dart';
@@ -100,14 +101,10 @@ const neverRunActivity = 'com.example.host.NeverRunActivity';
 /// What [neverRunActivity] prints once its FlutterEngine is built.
 const neverRunBuilt = 'e2e-never-run: engine built';
 
-/// How long a launch that never runs its engine gets to finish an update
-/// check it must make. The updater first sends up to three queued events,
-/// each with a 30 s timeout.
-const neverRunCheckTimeout = Duration(minutes: 2);
-
-/// How long to look for that check when the Flutter may not make it, so a
-/// Flutter that doesn't costs little.
-const neverRunOptionalCheckTimeout = Duration(seconds: 20);
+/// How long to look for a never-run launch's patch check when the Flutter may
+/// not make one, so a Flutter that doesn't costs little. One that must gets
+/// [updateTimeout], as does finishing a check that was sent.
+const optionalCheckTimeout = Duration(seconds: 20);
 
 /// Host A updated: a new versionName and versionCode, the same app.
 const hostA2 = Host('A updated', 'com.example.host_a', '3.2.0', 32);
@@ -393,18 +390,24 @@ Future<bool> launchNeverRun(
   required int? loaded,
   required bool mustCheck,
 }) async {
-  var log = 'host ${host.name} exited at launch';
   final pid = await startAndroidApp(host.id, activity: neverRunActivity);
+  var log = 'host ${host.name} exited at launch';
   if (pid != null) {
     try {
-      final logcat = await Process.start('adb', ['logcat', '--pid=$pid']);
-      (_, log) = await watch(
-        logcat,
-        until: RegExp('Update thread finished'),
-        timeout: mustCheck
-            ? neverRunCheckTimeout
-            : neverRunOptionalCheckTimeout,
-      );
+      final stopwatch = Stopwatch()..start();
+      var done = false;
+      while (!done) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        log = await dumpLog(pid);
+        final limit = mustCheck || log.contains(patchCheckLine)
+            ? updateTimeout
+            : optionalCheckTimeout;
+        // The check may finish before the host logs that the engine is built.
+        done =
+            stopwatch.elapsed > limit ||
+            log.contains('Update thread finished') &&
+                log.contains(neverRunBuilt);
+      }
     } finally {
       await stopAndroidApp(host.id);
     }
@@ -422,7 +425,7 @@ Future<bool> launchNeverRun(
     );
   }
   final patchCheck = RegExp(
-    'Sending patch check request: (.*)',
+    '$patchCheckLine: (.*)',
   ).firstMatch(log)?.group(1);
   if (patchCheck == null && !mustCheck) {
     results.add(
@@ -433,7 +436,7 @@ Future<bool> launchNeverRun(
       '$name: patch check current_patch_number',
       loaded == null ? 'None' : 'Some($loaded)',
       patchCheck == null
-          ? '(no patch check in ${neverRunCheckTimeout.inSeconds} s)'
+          ? '(no patch check in ${updateTimeout.inSeconds} s)'
           : RegExp(
                   r'current_patch_number: (None|Some\(\d+\))',
                 ).firstMatch(patchCheck)?.group(1) ??
@@ -453,6 +456,22 @@ Future<bool> launchNeverRun(
   }
   if (failed) print('$name: its output:\n$log');
   return patchCheck != null;
+}
+
+/// The start of the line the updater logs with each patch check it sends.
+const patchCheckLine = 'Sending patch check request';
+
+/// Everything process [pid] has logged so far. A dump, not a followed logcat:
+/// logd files lines by timestamp, and a follower skips one filed behind what
+/// it already read.
+Future<String> dumpLog(String pid) async {
+  final dump = await Process.run(
+    'adb',
+    ['logcat', '-d', '--pid=$pid'],
+    stdoutEncoding: const Utf8Codec(allowMalformed: true),
+  );
+  if (dump.exitCode != 0) throw Exception('adb logcat -d: ${dump.stderr}');
+  return dump.stdout as String;
 }
 
 /// Records whether the update check in [log] finished, rather than failing

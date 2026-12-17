@@ -15,7 +15,7 @@ name: e2e
 #
 # A stable_only dispatch ends its name with " stable_only".
 run-name: >-
-  e2e${{ inputs.cli_ref && format(' cli_ref={0}', inputs.cli_ref) || '' }}${{ inputs.cli_ref && inputs.patch_matrix && ' patch_matrix' || '' }}${{ inputs.cli_version && format(' cli_version={0}', inputs.cli_version) || '' }}${{ inputs.flutter_version && format(' flutter_version={0}', inputs.flutter_version) || '' }}${{ inputs.cache_key && format(' key={0}', inputs.cache_key) || '' }}${{ inputs.stable_only && ' stable_only' || '' }}
+  e2e${{ inputs.cli_ref && format(' cli_ref={0}', inputs.cli_ref) || '' }}${{ inputs.cli_ref && inputs.patch_matrix && ' patch_matrix' || '' }}${{ inputs.cli_version && format(' cli_version={0}', inputs.cli_version) || '' }}${{ inputs.flutter_version && format(' flutter_version={0}', inputs.flutter_version) || '' }}${{ inputs.never_run_check && ' never_run_check' || '' }}${{ inputs.cache_key && format(' key={0}', inputs.cache_key) || '' }}${{ inputs.stable_only && ' stable_only' || '' }}
 
 concurrency:
   # A cli_ref dispatch tests one CLI ref (with the patch matrix only when
@@ -25,7 +25,7 @@ concurrency:
   # patch_matrix counts only with cli_ref. A stable_only dispatch (after a
   # prod deploy) has its own, so it neither cancels a plain dispatch nor is
   # cancelled by one.
-  group: ${{ github.workflow }}-${{ github.ref }}-e2e-${{ inputs.cli_ref }}-${{ inputs.cli_ref && inputs.patch_matrix && 'matrix' || '' }}-${{ inputs.cli_version }}-${{ inputs.flutter_version }}-${{ inputs.stable_only && 'stable' || '' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-e2e-${{ inputs.cli_ref }}-${{ inputs.cli_ref && inputs.patch_matrix && 'matrix' || '' }}-${{ inputs.cli_version }}-${{ inputs.flutter_version }}-${{ inputs.never_run_check && 'never_run_check' || '' }}-${{ inputs.stable_only && 'stable' || '' }}
   cancel-in-progress: true
 
 on:
