@@ -6,16 +6,16 @@ cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkisha
 
 ## 1.6.159 (December 17, 2026)
 
-- ❓ Feat(shorebird_cli): wire asset guardrails and diff summaries
-- ❓ Chore: prepare for release 1.6.158
-- ❓ Ci: pull actionlint through mirror.gcr.io, not Docker Hub
-- ❓ Fix(shorebird_cli): name the revision when a Flutter commit has no version
-- ❓ Ci: use an sdkmanager that checks its downloads
-- ❓ Ci: pull redis-stack-server through mirror.gcr.io, pinned by digest
-- ❓ Feat(shorebird_code_push_protocol): sync patch groups API and client
-- ❓ Fix(shorebird_cli): run git without cmd on Windows so ^{commit} survives
-- ❓ Fix(shorebird_cli): open the whole sign-in URL on Windows
-- ❓ Chore(shorebird_ci): prepare for release 0.3.6
+- ✨ `shorebird patch` skips assets matching `assets.ignore`, stops before upload
+  when changed assets exceed `assets.max_size_bytes`, warns above
+  `assets.warn_size_bytes`, and lists per-asset size changes and skipped native
+  files
+- 🐛 `shorebird login` on Windows opens the whole sign-in URL instead of one cut
+  off at the first `&`, so sign-in completes
+- 🐛 On Windows, looking up a Flutter revision that isn't installed no longer
+  runs a slow `git fetch` every time
+- 🐛 Building with a Flutter commit that has no release version shows `Flutter
+  revision <hash>` instead of `null` or `unknown`
 
 Flutter 3.50.3 and Dart 3.14.3 are unchanged from 1.6.158.
 
