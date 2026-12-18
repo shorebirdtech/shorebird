@@ -1027,15 +1027,19 @@ Reason: Exited with code $exitCode.''',
   }) {
     final flutterBuildDir = _flutterBuildDirectory(projectRoot);
     if (!flutterBuildDir.existsSync()) return null;
-    final stamps = flutterBuildDir
-        .listSync()
-        .whereType<Directory>()
-        .map((dir) => File(p.join(dir.path, '$aotTargetName.stamp')))
-        .where(
-          (stamp) =>
-              stamp.existsSync() && stamp.statSync().modified.isAfter(after),
-        )
-        .toList();
+    final stamps =
+        flutterBuildDir
+            .listSync()
+            .whereType<Directory>()
+            .map((dir) => File(p.join(dir.path, '$aotTargetName.stamp')))
+            .where(
+              (stamp) =>
+                  stamp.existsSync() &&
+                  stamp.statSync().modified.isAfter(after),
+            )
+            .toList()
+          // listSync's order depends on the filesystem.
+          ..sort((a, b) => a.path.compareTo(b.path));
     if (stamps.length > 1) {
       throw ArtifactBuildException(
         'Found kernels from more than one $description build in '
