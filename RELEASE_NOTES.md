@@ -4,6 +4,17 @@
 cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkishan appbundle proto tlsv kingdomseed Peetee Aditya serde bipatch GLES lipo impellerc cmdline symbolicate VoiceOver OverlayPortal Reorderable XCUITest rustls webpki xcconfig boringssl NSURLSession HttpURLConnection DWARF dSYM notarization ContextMenuButtonKind monorepos symlinked GHSA
  -->
 
+## 1.6.161 (December 22, 2026)
+
+- ✨ `shorebird release` takes `--patch-group`, repeatable, to tag a release into
+  patch groups so their patches can be managed together
+- ✨ `shorebird release` and `shorebird patch` take `--native-cache` to opt in to
+  Flutter's native shell cache on Flutter versions that support it
+- 🔧 `shorebird release` builds on Flutter 3.50.4 by default when
+  `flutter_version` isn't set
+
+Flutter 3.50.4 and Dart 3.14.4.
+
 ## 1.6.160 (December 22, 2026)
 
 - ✨ `shorebird patch`, `shorebird patches promote`, `set-track`, `rollout`,
