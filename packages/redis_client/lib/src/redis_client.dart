@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:resp_client/resp_client.dart';
 import 'package:resp_client/resp_commands.dart';
@@ -58,6 +59,7 @@ class RedisSocketOptions {
     this.timeout = const Duration(seconds: 30),
     this.retryInterval = const Duration(seconds: 1),
     this.retryAttempts = 10,
+    this.maxRetryInterval = const Duration(seconds: 30),
   });
 
   /// The host of the Redis server.
@@ -103,9 +105,21 @@ class RedisSocketOptions {
   /// Defaults to 1 second.
   final Duration retryInterval;
 
-  /// The maximum number of connection attempts.
+  /// How many failed connection attempts [RedisClient.connect] and commands
+  /// wait through before they fail with a [SocketException].
+  ///
+  /// The client never stops reconnecting on its own: past this many failed
+  /// attempts it keeps dialing, backing off up to [maxRetryInterval], and
+  /// commands succeed again once a connection opens. While it is still down,
+  /// `connect` and commands fail at once.
   /// Defaults to 10.
   final int retryAttempts;
+
+  /// The longest delay between connection attempts once [retryAttempts]
+  /// have failed. The delay doubles from [retryInterval] after each further
+  /// failure until it reaches this.
+  /// Defaults to 30 seconds.
+  final Duration maxRetryInterval;
 }
 
 /// {@template redis_command_options}
@@ -292,7 +306,11 @@ class RedisClient {
   }
 
   /// Establish a connection to the Redis server.
-  /// The delay between connection attempts.
+  ///
+  /// Completes once connected. Throws a [SocketException] once
+  /// [RedisSocketOptions.retryAttempts] attempts have failed; the client
+  /// keeps reconnecting in the background after that, so it can still be
+  /// used once the server is reachable.
   Future<void> connect() => _connection.connect();
 
   /// Terminate the connection to the Redis server.
