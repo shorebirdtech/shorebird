@@ -29,11 +29,12 @@
 //                      only if they check under it.
 //   --require-never-run-check
 //                      Fail if an engine that is built and never run doesn't
-//                      check for updates ("Built, never run" below). The
-//                      Flutter release gate passes it for its candidate.
-//                      Without it a Flutter that doesn't check is reported
-//                      and let through: the one the CLI pins may predate
-//                      shorebirdtech/flutter#469.
+//                      check for updates ("Built, never run" below). e2e.yaml
+//                      passes it unless its never_run_check input is false,
+//                      as the Flutter release gate sets it for a respin of a
+//                      line from before shorebirdtech/flutter#469. Without it
+//                      a Flutter that doesn't check is reported and let
+//                      through.
 //
 // Module versions (the default): the module is released as 1.0.0+1. Both
 // hosts boot the patch, A keeps it once updated to a new version, and each
@@ -55,8 +56,6 @@
 //   - a patch rolled back on the server is gone on the next launch.
 // Each launch's patch check must name the patch it loaded. Engines from
 // 3.50.1 until shorebirdtech/flutter#469 check only once an engine runs.
-// TODO(eseidel): require the check on every run, and drop the flag, once the
-// Flutter the CLI pins has #469.
 // The host versions leg skips this: its older Flutter reports success when
 // the engine is built, so it has no pause to check.
 //
