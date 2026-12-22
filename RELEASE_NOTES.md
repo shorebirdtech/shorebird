@@ -4,6 +4,75 @@
 cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkishan appbundle proto tlsv kingdomseed Peetee Aditya serde bipatch GLES lipo impellerc cmdline symbolicate VoiceOver OverlayPortal Reorderable XCUITest rustls webpki xcconfig boringssl NSURLSession HttpURLConnection DWARF dSYM notarization ContextMenuButtonKind monorepos symlinked GHSA
  -->
 
+## 1.6.160 (December 22, 2026)
+
+- ❓ Chore: bump shorebird_ci to 0.3.6 and regenerate CI workflows
+- ❓ Chore: prepare for release 1.6.159
+- ❓ Feat(shorebird_cli): add --patch-group to patch lifecycle commands
+- ❓ Feat(shorebird_cli): forward nativeFingerprint and nativeCache in v14
+- ❓ Feat(shorebird_cli): add sequential 2-phase --patch-group to patch
+- ❓ Test(e2e): add-to-app engine built but never run keeps its patch
+- ❓ Fix(e2e): poll Android log dumps instead of following logcat
+- ❓ Ci(e2e): drop the stable cli leg on a dispatch from a branch
+- ❓ Test(e2e): require a never-run add-to-app engine to check for updates,
+  behind a flag
+- ❓ Test(e2e): late run, second engine, crash recovery and failed load must
+  still get the next patch
+- ❓ Fix(shorebird_cli): sort build folder names in the multiple-kernels error
+- ❓ Chore: make Flutter 3.50.3 the CLI's default Flutter
+- ❓ Chore: release Flutter 3.50.3-rc7
+- ❓ Feat(shorebird): wire zone observer and isolate error coexistence
+- ❓ Ci(shorebird): pull actionlint through mirror.gcr.io, not Docker Hub
+- ❓ Feat(shorebird): add machine-bound NativeShellManifest verifier
+- ❓ Ci: use an sdkmanager that checks its downloads
+- ❓ Feat(shorebird): add Android native fingerprint walker and signals
+- ❓ Feat(shorebird): add zero-decompression artifact shell digest helper
+- ❓ Feat(shorebird): add Apple native tree fingerprinting and signals
+- ❓ Feat(shorebird): add NativeShellCacheStore with locking and 5 GB LRU
+- ❓ Feat(shorebird): emit native fingerprint and shell hash in traces
+- ❓ Feat(shorebird): add streaming Android native shell zip rewriter
+- ❓ Feat(shorebird): add Apple APFS shell restorer and codesign verifier
+- ❓ Refactor(shorebird): one launch state machine in the engine Updater
+- ❓ Feat(shorebird): add --shorebird-native-cache flag and coordinator
+- ❓ Feat(shorebird): add Android native shell signing helper
+- ❓ Feat(shorebird): add Apple native shell swapper
+- ❓ Ci(shorebird): download the Metal Toolchain when an iOS build node lacks it
+- ❓ Feat(shorebird): add Android native shell swapper
+- ❓ Feat(shorebird): expose native cache hooks and zip ABI guard
+- ❓ Fix(shorebird): choose the patch a process runs once, code and assets
+  together
+- ❓ Fix(shorebird): check for updates once the engine is built, run or not
+- ❓ Feat(shorebird): add native build cache session helper
+- ❓ Feat(shorebird): wire native build cache into iOS builds
+- ❓ Feat(shorebird): wire native build cache into Android builds
+- ❓ Feat(shorebird): wire native build cache into macOS builds
+- ❓ Fix(shorebird): overwrite stale macOS .app_filename on cache hit
+- ❓ Fix(shorebird): unblock macOS and iOS native build cache hits
+- ❓ Chore: bump Dart to fd202ea
+- ❓ Fix(shorebird): raise timeout on multi-process NativeShellCacheStore test
+- ❓ Fix(shorebird): resolve pub workspace package_config and cwd in cache store
+  test
+- ❓ Fix(updater): walk through Dart arm64 FFI exit frames
+- ❓ Fix(updater): detect kernel sigaction resets and block SA_NODEFER
+- ❓ Fix(updater): write crash record before chaining and preserve errno
+- ❓ Chore(deps): bump github/codeql-action/upload-sarif from 4.39.5 to 4.39.6 in
+  the gh-deps group across 1 directory
+- ❓ Fix(updater): standard HTTP resume; a whole download is never resumed past
+  its end
+- ❓ Feat(updater): require https for every URL the updater fetches
+- ❓ Fix(updater): fail a ureq request after 60 s without progress
+- ❓ Fix(updater): one update at a time per app across processes, so a concurrent
+  install can't mark a patch bad
+- ❓ Docs: boot state machine describes the cross-process locks
+- ❓ Docs: add the updater trust model
+- ❓ Feat(vm): expose has_error_listener and guarded zone error observer
+- ❓ Fix(aot_tools): make afterClassTable optional in DebugBundle
+- ❓ Fix(vm): key selector hash on normalized library URI
+- ❓ Fix(vm): hash pre-tree-shake canonical selector root member
+- ❓ Fix(vm): wire microtask loop in DartAPI_SetUncaughtZoneErrorObserver
+
+Flutter 3.50.3 and Dart 3.14.3.
+
 ## 1.6.159 (December 17, 2026)
 
 - ✨ `shorebird patch` skips assets matching `assets.ignore`, stops before upload
