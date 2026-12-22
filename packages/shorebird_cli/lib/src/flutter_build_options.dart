@@ -21,6 +21,7 @@ class FlutterBuildOption {
     this.name,
     this.kind, {
     this.abbr,
+    this.help,
     this.hide = true,
   });
 
@@ -32,6 +33,9 @@ class FlutterBuildOption {
 
   /// The single-letter abbreviation Flutter accepts, if any.
   final String? abbr;
+
+  /// Help text displayed when the option is visible in Shorebird command help.
+  final String? help;
 
   /// Whether the option is hidden from Shorebird command help.
   final bool hide;
@@ -58,6 +62,7 @@ const flutterBuildOptions = <FlutterBuildOption>[
   FlutterBuildOption(
     'native-cache',
     FlutterBuildOptionKind.flag,
+    help: "Opt in to Shorebird's local native build cache.",
     hide: false,
   ),
   FlutterBuildOption('analyze-size', FlutterBuildOptionKind.negatableFlag),
@@ -119,6 +124,7 @@ extension FlutterBuildOptionsArgParser on ArgParser {
           addFlag(
             option.name,
             abbr: option.abbr,
+            help: option.help,
             negatable: option.kind == FlutterBuildOptionKind.negatableFlag,
             hide: option.hide,
           );
@@ -126,6 +132,7 @@ extension FlutterBuildOptionsArgParser on ArgParser {
           addMultiOption(
             option.name,
             abbr: option.abbr,
+            help: option.help,
             splitCommas: false,
             hide: option.hide,
           );

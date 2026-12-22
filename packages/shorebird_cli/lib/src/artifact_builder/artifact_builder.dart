@@ -167,6 +167,12 @@ ${link(uri: Uri.parse('https://github.com/shorebirdtech/shorebird/issues/new'))}
   /// cache option, keyed by Flutter revision and command.
   final _nativeCacheSupport = <(String, String), bool>{};
 
+  // Flutter's ArgParser formats negatable flags as
+  // `--[no-]shorebird-native-cache`.
+  static final _nativeCacheFlagPattern = RegExp(
+    r'--(?:\[no-\])?shorebird-native-cache\b',
+  );
+
   /// Returns whether `flutter build <command>` accepts `--shorebird-trace`.
   ///
   /// Probes the command's help output and caches the result per Flutter
@@ -209,8 +215,8 @@ ${link(uri: Uri.parse('https://github.com/shorebirdtech/shorebird/issues/new'))}
         ['build', command, '-h', '-v'],
         runInShell: false,
       );
-      final supported = result.stdout.toString().contains(
-        '--shorebird-native-cache',
+      final supported = _nativeCacheFlagPattern.hasMatch(
+        result.stdout.toString(),
       );
       _nativeCacheSupport[key] = supported;
       return supported;
