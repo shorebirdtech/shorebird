@@ -1487,7 +1487,7 @@ Flutter, it must equal the version of the app that embeds the module.''',
       platform: platform,
       status: ReleaseStatus.active,
       metadata: metadata,
-      patchGroups: patchGroups,
+      patchGroups: patchGroups.isEmpty ? null : patchGroups,
     );
     if (manifest.buildRunId case final runId?) {
       await buildHistory.link(

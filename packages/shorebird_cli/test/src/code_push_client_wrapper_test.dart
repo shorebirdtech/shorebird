@@ -4274,7 +4274,7 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
     });
 
     group('patch groups', () {
-      const patchGroup = PatchGroup(
+      final patchGroup = PatchGroup(
         id: 1,
         appId: 'app-id',
         name: 'stable',
@@ -4283,8 +4283,9 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
       );
 
       test('forwards patch group operations', () async {
-        when(() => codePushClient.getPatchGroups(appId: any(named: 'appId')))
-            .thenAnswer((_) async => [patchGroup]);
+        when(
+          () => codePushClient.getPatchGroups(appId: any(named: 'appId')),
+        ).thenAnswer((_) async => [patchGroup]);
         when(
           () => codePushClient.getPatchGroup(
             appId: any(named: 'appId'),
@@ -4308,7 +4309,9 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
         ).thenAnswer((_) async {});
 
         await runWithOverrides(() async {
-          expect(await codePushClientWrapper.getPatchGroups(appId: app.appId), [patchGroup]);
+          expect(await codePushClientWrapper.getPatchGroups(appId: app.appId), [
+            patchGroup,
+          ]);
           expect(
             await codePushClientWrapper.getPatchGroup(
               appId: app.appId,

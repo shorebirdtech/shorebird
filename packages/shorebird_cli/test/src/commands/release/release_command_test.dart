@@ -259,6 +259,7 @@ void main() {
           platform: any(named: 'platform'),
           status: any(named: 'status'),
           metadata: any(named: 'metadata'),
+          patchGroups: any(named: 'patchGroups'),
         ),
       ).thenAnswer((_) async {});
 
