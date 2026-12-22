@@ -563,6 +563,7 @@ void main() {
         });
 
         test('uploads to it without making it a draft', () async {
+          when(() => argResults['patch-group']).thenReturn(['stable', 'beta']);
           final exitCode = await runWithOverrides(command.run);
 
           expect(exitCode, equals(ExitCode.success.code));
@@ -598,6 +599,7 @@ void main() {
               platform: ReleasePlatform.windows,
               status: ReleaseStatus.active,
               metadata: any(named: 'metadata'),
+              patchGroups: ['stable', 'beta'],
             ),
           ).called(1);
         });
@@ -1315,6 +1317,48 @@ void main() {
 
       setUp(() {
         when(() => argResults['upload']).thenReturn(false);
+      });
+
+      test('rejects patch groups without publishing', () async {
+        when(() => argResults['patch-group']).thenReturn(['stable']);
+        await expectLater(
+          runWithOverrides(command.run),
+          throwsA(
+            isA<UsageException>().having(
+              (error) => error.message,
+              'message',
+              contains('--patch-group requires publishing'),
+            ),
+          ),
+        );
+      });
+
+      test('rejects blank and excess patch groups', () async {
+        when(() => argResults['patch-group']).thenReturn(['  ']);
+        await expectLater(
+          runWithOverrides(command.run),
+          throwsA(
+            isA<UsageException>().having(
+              (error) => error.message,
+              'message',
+              contains('--patch-group cannot be empty'),
+            ),
+          ),
+        );
+
+        when(
+          () => argResults['patch-group'],
+        ).thenReturn(List.generate(11, (index) => 'group-$index'));
+        await expectLater(
+          runWithOverrides(command.run),
+          throwsA(
+            isA<UsageException>().having(
+              (error) => error.message,
+              'message',
+              contains('at most 10 groups'),
+            ),
+          ),
+        );
       });
 
       test('writes the manifest instead of publishing', () async {
