@@ -4279,7 +4279,7 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
         appId: 'app-id',
         name: 'stable',
         createdAt: DateTime(2024),
-        releases: [],
+        releases: const [],
       );
 
       test('forwards patch group operations', () async {

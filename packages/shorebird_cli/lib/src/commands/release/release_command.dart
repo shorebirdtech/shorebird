@@ -174,7 +174,8 @@ Also accepts the following special values:
         'patch-group',
         splitCommas: false,
         help:
-            'Attach the release to a patch group. May be repeated up to 10 times.',
+            'Attach the release to a patch group. '
+            'May be repeated up to 10 times.',
       )
       ..addFlag(
         'split-per-abi',
@@ -322,6 +323,7 @@ Flutter, it must equal the version of the app that embeds the module.''',
     return ExitCode.success.code;
   }
 
+  /// The patch groups to attach to the published release.
   List<String> get patchGroups =>
       (results['patch-group'] as List<String>?) ?? const [];
 
