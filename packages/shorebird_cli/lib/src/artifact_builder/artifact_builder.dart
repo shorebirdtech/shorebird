@@ -163,6 +163,10 @@ ${link(uri: Uri.parse('https://github.com/shorebirdtech/shorebird/issues/new'))}
   /// switching Flutter revisions in one CLI run re-probes.
   final _traceSupport = <(String, String), bool>{};
 
+  /// Cache of `flutter build <command>` help output checks for the native
+  /// cache option, keyed by Flutter revision and command.
+  final _nativeCacheSupport = <(String, String), bool>{};
+
   /// Returns whether `flutter build <command>` accepts `--shorebird-trace`.
   ///
   /// Probes the command's help output and caches the result per Flutter
@@ -192,6 +196,38 @@ ${link(uri: Uri.parse('https://github.com/shorebirdtech/shorebird/issues/new'))}
       _traceSupport[key] = false;
       return false;
     }
+  }
+
+  /// Returns whether `flutter build <command>` accepts the native cache flag.
+  Future<bool> _supportsNativeCacheFlag(String command) async {
+    final key = (shorebirdEnv.flutterRevision, command);
+    if (_nativeCacheSupport.containsKey(key)) return _nativeCacheSupport[key]!;
+
+    try {
+      final result = await process.run(
+        'flutter',
+        ['build', command, '-h', '-v'],
+        runInShell: false,
+      );
+      final supported = result.stdout.toString().contains(
+        '--shorebird-native-cache',
+      );
+      _nativeCacheSupport[key] = supported;
+      return supported;
+    } on Exception {
+      _nativeCacheSupport[key] = false;
+      return false;
+    }
+  }
+
+  /// Rewrites Shorebird's opt-in flag to Flutter's flag when supported.
+  Future<List<String>> _nativeCacheArgs(
+    String command,
+    List<String> args,
+  ) async {
+    if (!args.remove('--native-cache')) return args;
+    if (!await _supportsNativeCacheFlag(command)) return args;
+    return [...args, '--shorebird-native-cache'];
   }
 
   /// Returns the `--shorebird-trace` argument if the current
@@ -501,12 +537,13 @@ ${link(uri: Uri.parse('https://github.com/shorebirdtech/shorebird/issues/new'))}
         runVanillaFlutterBuildRecommendation,
   }) async {
     const executable = 'flutter';
+    final buildArgs = await _nativeCacheArgs(command, [...args]);
     final arguments = [
       'build',
       command,
       ...flags,
       ...await _traceArgs(command),
-      ...args,
+      ...buildArgs,
     ];
 
     final buildStart = clock.now();

@@ -14,10 +14,15 @@ enum FlutterBuildOptionKind {
 }
 
 /// A `flutter build` option that `shorebird release` and `shorebird patch`
-/// accept directly (without `--`) and forward to Flutter unchanged.
+/// accept directly (without `--`) and forward to Flutter.
 class FlutterBuildOption {
   /// Creates a [FlutterBuildOption].
-  const FlutterBuildOption(this.name, this.kind, {this.abbr});
+  const FlutterBuildOption(
+    this.name,
+    this.kind, {
+    this.abbr,
+    this.hide = true,
+  });
 
   /// The option's name, without the leading `--`.
   final String name;
@@ -27,6 +32,9 @@ class FlutterBuildOption {
 
   /// The single-letter abbreviation Flutter accepts, if any.
   final String? abbr;
+
+  /// Whether the option is hidden from Shorebird command help.
+  final bool hide;
 }
 
 /// The `flutter build` options Shorebird forwards without `--`.
@@ -44,8 +52,14 @@ class FlutterBuildOption {
 /// Shorebird reads the artifacts from where Flutter writes them by default.
 ///
 /// Taken from the visible options of `flutter build apk`, `appbundle`,
-/// `aar`, `ipa`, `ios-framework`, `macos`, `linux` and `windows`.
+/// `aar`, `ipa`, `ios-framework`, `macos`, `linux` and `windows`, plus
+/// Shorebird's `--native-cache` option.
 const flutterBuildOptions = <FlutterBuildOption>[
+  FlutterBuildOption(
+    'native-cache',
+    FlutterBuildOptionKind.flag,
+    hide: false,
+  ),
   FlutterBuildOption('analyze-size', FlutterBuildOptionKind.negatableFlag),
   FlutterBuildOption(
     'android-project-arg',
@@ -85,17 +99,18 @@ const flutterBuildOptions = <FlutterBuildOption>[
 
 /// The `--help` footer of `shorebird [command]` explaining that
 /// `flutter build` options are accepted.
-String flutterBuildOptionsUsage(String command) => '''
+String flutterBuildOptionsUsage(String command) =>
+    '''
 
 Common flutter build options, such as --no-tree-shake-icons, --no-pub or
 -P key=value, are passed to Flutter as given. Put any other flutter build
-option after --, for example: shorebird $command android -- --<option>''';
+option after --, for example: shorebird $command android -- --<option>.
+Use --native-cache to opt in to Shorebird's local native build cache.''';
 
-/// Adds [flutterBuildOptions] to an [ArgParser] as hidden options, so a
-/// command accepts them directly and forwards them with `forwardedArgs`.
+/// Adds [flutterBuildOptions] to an [ArgParser], so a command accepts them
+/// directly and forwards them with `forwardedArgs`.
 extension FlutterBuildOptionsArgParser on ArgParser {
-  /// Registers every option in [flutterBuildOptions], hidden from `--help`
-  /// (the command's description says they are accepted).
+  /// Registers every option in [flutterBuildOptions].
   void addFlutterBuildOptions() {
     for (final option in flutterBuildOptions) {
       switch (option.kind) {
@@ -105,14 +120,14 @@ extension FlutterBuildOptionsArgParser on ArgParser {
             option.name,
             abbr: option.abbr,
             negatable: option.kind == FlutterBuildOptionKind.negatableFlag,
-            hide: true,
+            hide: option.hide,
           );
         case FlutterBuildOptionKind.option:
           addMultiOption(
             option.name,
             abbr: option.abbr,
             splitCommas: false,
-            hide: true,
+            hide: option.hide,
           );
       }
     }
