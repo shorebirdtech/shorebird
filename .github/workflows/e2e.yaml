@@ -85,8 +85,9 @@ on:
           Fail the module versions leg if an add-to-app engine that is built
           and never run doesn't check for updates (shorebirdtech/flutter#469).
           The Flutter release gate sets it for a candidate that must have the
-          change. Without it a Flutter that doesn't check is reported and let
-          through: the one the CLI pins may predate it.
+          change. Without it a flutter_version that doesn't check is reported
+          and let through (an older line's); the Flutter the CLI pins must
+          always check.
         required: false
         type: boolean
         default: false
