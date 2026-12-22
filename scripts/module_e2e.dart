@@ -29,12 +29,11 @@
 //                      only if they check under it.
 //   --require-never-run-check
 //                      Fail if an engine that is built and never run doesn't
-//                      check for updates ("Built, never run" below). Always
-//                      so on the Flutter the CLI pins, which has
-//                      shorebirdtech/flutter#469. With a <flutter-version>,
-//                      only with this flag: the Flutter release gate passes
-//                      it for a candidate that must have #469, and leaves it
-//                      off for an older line's, which is reported and let
+//                      check for updates ("Built, never run" below). e2e.yaml
+//                      passes it unless its never_run_check input is false,
+//                      as the Flutter release gate sets it for a respin of a
+//                      line from before shorebirdtech/flutter#469. Without it
+//                      a Flutter that doesn't check is reported and let
 //                      through.
 //
 // Module versions (the default): the module is released as 1.0.0+1. Both
@@ -56,8 +55,7 @@
 //     would clear it too and hide a missing pause;
 //   - a patch rolled back on the server is gone on the next launch.
 // Each launch's patch check must name the patch it loaded. Engines from
-// 3.50.1 until shorebirdtech/flutter#469 check only once an engine runs, so
-// the check is required only as --require-never-run-check says.
+// 3.50.1 until shorebirdtech/flutter#469 check only once an engine runs.
 // The host versions leg skips this: its older Flutter reports success when
 // the engine is built, so it has no pause to check.
 //
@@ -147,24 +145,21 @@ Future<void> main(List<String> args) async {
   const flags = {'--host-versions', '--flavor', '--require-never-run-check'};
   final hostVersions = args.contains('--host-versions');
   final flavored = args.contains('--flavor');
+  final requireNeverRunCheck = args.contains('--require-never-run-check');
   final positional = args.where((a) => !a.startsWith('-')).toList();
-  final flutterVersion = positional.firstOrNull;
-  // The pinned Flutter has shorebirdtech/flutter#469; a given one may not.
-  final requireNeverRunCheck =
-      args.contains('--require-never-run-check') ||
-      (flutterVersion == null && !hostVersions);
   if (positional.length > 1 ||
       args.any((a) => a.startsWith('-') && !flags.contains(a)) ||
       // A Flutter from before module versions can't bake a flavor's app ID.
       (hostVersions && flavored) ||
       // The host versions leg never builds an engine without running it.
-      (hostVersions && args.contains('--require-never-run-check'))) {
+      (hostVersions && requireNeverRunCheck)) {
     print(
       'Usage: dart scripts/module_e2e.dart [--host-versions] [--flavor] '
       '[--require-never-run-check] [<flutter-version>]',
     );
     exit(64);
   }
+  final flutterVersion = positional.firstOrNull;
   work = Directory.systemTemp.createTempSync('module_e2e_');
   await runE2e(
     title:
