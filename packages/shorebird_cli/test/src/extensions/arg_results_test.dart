@@ -280,6 +280,18 @@ void main() {
         expect(parser.usage, isNot(contains('tree-shake-icons')));
       });
 
+      test('shows --native-cache with help text', () {
+        expect(
+          parser.usage,
+          matches(
+            RegExp(
+              r"--native-cache\s+Opt in to Shorebird's local native build "
+              r'cache\.',
+            ),
+          ),
+        );
+      });
+
       test('none is registered twice', () {
         final names = flutterBuildOptions.map((o) => o.name);
         expect(names.toSet(), hasLength(names.length));
