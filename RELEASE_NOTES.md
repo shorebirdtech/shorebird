@@ -4,6 +4,41 @@
 cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkishan appbundle proto tlsv kingdomseed Peetee Aditya serde bipatch GLES lipo impellerc cmdline symbolicate VoiceOver OverlayPortal Reorderable XCUITest rustls webpki xcconfig boringssl NSURLSession HttpURLConnection DWARF dSYM notarization ContextMenuButtonKind monorepos symlinked GHSA
  -->
 
+## 1.6.160 (December 22, 2026)
+
+- ✨ `shorebird patch`, `shorebird patches promote`, `set-track`, `rollout`,
+  `rollback` and `rollforward` take `--patch-group` to act on every active
+  release in a group at once, and `shorebird patch` builds every release before
+  publishing any, so a failed build publishes nothing
+- 🐛 Crash reports capture uncaught Dart errors in apps that also use crash SDKs
+  like Sentry or Crashlytics, which wrap the app in `runZonedGuarded` or attach
+  isolate error listeners
+- 🐛 Native crashes are captured when Android resets the crash handler or
+  another crash SDK exits inside its own handler
+- 🐛 Crash reports for native crashes called through FFI on arm64 keep their
+  Dart caller frames
+- 🐛 Add-to-app hosts that build a Flutter engine but never run it check for
+  updates and rollbacks again
+- 🐛 An app runs one patch per process, code and assets together, so an update
+  or rollback landing mid-session no longer mixes one patch's code with
+  another's assets; on iOS and desktop, engines or windows opened later keep
+  that patch until the app restarts
+- 🐛 Apps running Flutter in more than one process no longer mark a good patch
+  bad when two processes install it at once, and a full disk during install no
+  longer marks a patch bad
+- 🐛 Devices no longer get stuck re-requesting a patch they already fully
+  downloaded, and interrupted downloads resume only from an unchanged file
+- 🐛 Stalled update checks and downloads on Linux and Windows fail after 60
+  seconds without progress instead of hanging
+- 🐛 iOS and macOS patches link more of their code to the release, so patched
+  apps run closer to release speed
+- 🐛 iOS and macOS patch builds on Flutter 3.50.3 no longer warn about missing
+  debug dumps or drop link metadata
+- 🔧 The updater only fetches over `https`: a release whose `shorebird.yaml`
+  sets a non-https `base_url` runs but never gets patches
+
+Flutter 3.50.3 and Dart 3.14.3.
+
 ## 1.6.159 (December 17, 2026)
 
 - ✨ `shorebird patch` skips assets matching `assets.ignore`, stops before upload
