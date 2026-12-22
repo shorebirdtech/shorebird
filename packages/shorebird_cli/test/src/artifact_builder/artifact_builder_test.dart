@@ -262,6 +262,57 @@ void main() {
         ).called(1);
       });
 
+      test('forwards native cache when Flutter supports it', () async {
+        when(
+          () => shorebirdProcess.run(
+            'flutter',
+            ['build', 'appbundle', '-h', '-v'],
+            runInShell: false,
+          ),
+        ).thenAnswer(
+          (_) async => ShorebirdProcessResult(
+            exitCode: ExitCode.success.code,
+            stdout: '--shorebird-native-cache',
+            stderr: '',
+          ),
+        );
+
+        await runWithOverrides(
+          () => builder.buildAppBundle(args: ['--native-cache']),
+        );
+
+        verify(
+          () => shorebirdProcess.stream(
+            'flutter',
+            [
+              'build',
+              'appbundle',
+              '--release',
+              '--shorebird-native-cache',
+            ],
+            environment: any(named: 'environment'),
+            runInShell: false,
+            onStart: any(named: 'onStart'),
+          ),
+        ).called(1);
+      });
+
+      test('skips native cache when Flutter does not support it', () async {
+        await runWithOverrides(
+          () => builder.buildAppBundle(args: ['--native-cache']),
+        );
+
+        verify(
+          () => shorebirdProcess.stream(
+            'flutter',
+            ['build', 'appbundle', '--release'],
+            environment: any(named: 'environment'),
+            runInShell: false,
+            onStart: any(named: 'onStart'),
+          ),
+        ).called(1);
+      });
+
       test(
         'onStart callback records a flow-start keyed to the child pid',
         () async {
