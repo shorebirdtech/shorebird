@@ -118,6 +118,10 @@ class RedisConnection {
   Future<void> close() {
     logger.info('Closing connection.');
     _closed = true;
+    // Wakes callers still waiting to connect, which then fail as closed.
+    final budgetSpent = _budgetSpent;
+    _budgetSpent = Completer<void>();
+    budgetSpent.complete();
     return disconnect();
   }
 
@@ -163,6 +167,7 @@ class RedisConnection {
     ]);
     if (connected) return true;
     if (canceled) return false;
+    if (_closed) throw StateError('RedisClient has been closed.');
     throw _unavailable ??
         const SocketException('Connection retry limit exceeded');
   }
@@ -185,20 +190,31 @@ class RedisConnection {
 
   /// The delay before the next attempt after [failedAttempts] in a row:
   /// [RedisSocketOptions.retryInterval] within the retry budget, then
-  /// doubling after each further failure up to
-  /// [RedisSocketOptions.maxRetryInterval].
+  /// doubling after each further failure, from at least [_minBackoff], up to
+  /// [RedisSocketOptions.maxRetryInterval]. Never less than the retry
+  /// interval.
   Duration _delayAfter(int failedAttempts) {
     final interval = options.retryInterval;
     final beyondBudget = failedAttempts - options.retryAttempts;
     if (beyondBudget <= 0) return interval;
     final cap = options.maxRetryInterval;
-    // Bounded so the multiplier cannot overflow.
-    final grown = interval * (1 << math.min(beyondBudget, 32));
-    return grown < cap ? grown : cap;
+    // Doubled step by step, stopping at the cap, so it cannot overflow.
+    var delay = interval > _minBackoff ? interval : _minBackoff;
+    for (var i = 0; i < beyondBudget && delay < cap; i++) {
+      delay *= 2;
+    }
+    final capped = delay < cap ? delay : cap;
+    return capped > interval ? capped : interval;
   }
+
+  /// The least delay between attempts once the retry budget is spent, so a
+  /// zero [RedisSocketOptions.retryInterval] cannot redial in a hot loop.
+  static const _minBackoff = Duration(milliseconds: 100);
 
   Future<void> _reconnect({required int failedAttempts}) async {
     if (_closed) return;
+    // Only reached with a spent budget when retryAttempts is 0 or less:
+    // otherwise onConnectionClosed spends it first.
     if (failedAttempts >= options.retryAttempts) _spendBudget();
 
     Future<void> onConnectionOpened(RespServerConnection connection) async {
@@ -265,6 +281,12 @@ class RedisConnection {
     try {
       logger.info('Connecting to ${options._connectionUri}.');
       final socket = await _connector(options);
+      if (_closed) {
+        // Closed while dialing: drop the socket rather than open a connection
+        // nobody can close.
+        socket.destroy();
+        return;
+      }
       final connection = _SocketConnection(
         socket,
         // At info: once anything has been written, the same error also
@@ -277,7 +299,8 @@ class RedisConnection {
             .then((_) => onConnectionClosed())
             .catchError(onConnectionClosed),
       );
-    } on Exception catch (error, stackTrace) {
+    } on Object catch (error, stackTrace) {
+      // Any failure, not just an Exception, so the loop never stops.
       onConnectionClosed(error, stackTrace);
     }
   }

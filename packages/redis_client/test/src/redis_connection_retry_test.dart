@@ -68,13 +68,26 @@ class _PongServer {
   _PongServer._(this._server) {
     _server.listen((socket) {
       _sockets.add(socket);
+      final closed = _clientClosed;
       socket.listen(
         (data) {
           if (latin1.decode(data).contains('PING')) socket.write('+PONG\r\n');
         },
         onError: (_) {},
+        onDone: () {
+          if (!closed.isCompleted) closed.complete();
+        },
       );
     });
+  }
+
+  var _clientClosed = Completer<void>();
+
+  /// Completes when the client of the next connection this server accepts
+  /// hangs up.
+  Future<void> nextClientClosed() {
+    _clientClosed = Completer<void>();
+    return _clientClosed.future;
   }
 
   static Future<_PongServer> start() async =>
@@ -219,6 +232,81 @@ void main() {
         await expectLater(first, throwsA(_retryLimitExceeded));
         await expectLater(second, throwsA(_retryLimitExceeded));
         expect(dials, equals(3));
+      });
+    });
+
+    group('close', () {
+      test('fails a connect that is still waiting', () async {
+        final connecting = expectLater(
+          connection.connect(),
+          throwsA(isA<StateError>()),
+        );
+        await delays.untilScheduled();
+        await connection.close();
+        await connecting;
+      });
+
+      test('drops a socket whose dial finishes after it', () async {
+        final dialed = Completer<Socket>();
+        connector = (_) => dialed.future;
+        unawaited(connection.connect().then((_) {}, onError: (_) {}));
+        await connection.close();
+
+        final clientClosed = server.nextClientClosed();
+        dialed.complete(await server.connect(connection.options));
+
+        await clientClosed;
+        expect(connection.isClosed, isTrue);
+      });
+    });
+
+    group('backoff', () {
+      Future<List<Duration>> delaysFor(RedisSocketOptions options) async {
+        final delays = _ManualDelays();
+        final connection = RedisConnection(
+          options: options,
+          logger: _RecordingLogger(),
+          connector: _timesOut,
+          delay: delays.call,
+        );
+        addTearDown(connection.close);
+        unawaited(connection.connect().then((_) {}, onError: (_) {}));
+        for (var i = 0; i < 4; i++) {
+          await delays.fireNext();
+        }
+        await delays.untilScheduled();
+        return delays.requested;
+      }
+
+      test('grows from a floor when the retry interval is zero', () async {
+        expect(
+          await delaysFor(
+            const RedisSocketOptions(
+              retryAttempts: 1,
+              retryInterval: Duration.zero,
+            ),
+          ),
+          [
+            Duration.zero,
+            const Duration(milliseconds: 200),
+            const Duration(milliseconds: 400),
+            const Duration(milliseconds: 800),
+            const Duration(milliseconds: 1600),
+          ],
+        );
+      });
+
+      test('never drops below the retry interval', () async {
+        expect(
+          await delaysFor(
+            const RedisSocketOptions(
+              retryAttempts: 1,
+              retryInterval: Duration(seconds: 10),
+              maxRetryInterval: Duration(seconds: 5),
+            ),
+          ),
+          everyElement(const Duration(seconds: 10)),
+        );
       });
     });
 

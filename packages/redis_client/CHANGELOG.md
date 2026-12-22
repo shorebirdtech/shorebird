@@ -1,6 +1,6 @@
 # 0.0.17
 
-- fix: the client no longer stops reconnecting after `RedisSocketOptions.retryAttempts` failed attempts, and running out of attempts no longer raises an unhandled `SocketException` that ends the process. `connect` and commands waiting on the connection fail with that `SocketException`, and later ones fail at once, while the client keeps dialing with a delay that doubles up to the new `RedisSocketOptions.maxRetryInterval` (30 s by default). Once a connection opens, commands succeed again
+- fix: the client no longer stops reconnecting after `RedisSocketOptions.retryAttempts` failed attempts, and running out of attempts no longer raises an unhandled `SocketException` that ends the process. `connect` and commands waiting on the connection fail with that `SocketException`, and later ones fail at once, while the client keeps dialing with a delay that doubles up to the new `RedisSocketOptions.maxRetryInterval` (30 s by default). Once a connection opens, commands succeed again. A client you stop using after `connect` fails keeps dialing until you call `close`
 - fix: calling `connect` more than once no longer starts a second reconnect loop
 
 # 0.0.16

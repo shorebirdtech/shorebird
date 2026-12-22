@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:resp_client/resp_client.dart';
 import 'package:resp_client/resp_commands.dart';
@@ -310,7 +309,8 @@ class RedisClient {
   /// Completes once connected. Throws a [SocketException] once
   /// [RedisSocketOptions.retryAttempts] attempts have failed; the client
   /// keeps reconnecting in the background after that, so it can still be
-  /// used once the server is reachable.
+  /// used once the server is reachable. Call [close] on a client you stop
+  /// using, or it keeps dialing.
   Future<void> connect() => _connection.connect();
 
   /// Terminate the connection to the Redis server.
