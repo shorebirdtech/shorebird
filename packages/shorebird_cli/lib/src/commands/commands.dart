@@ -22,6 +22,7 @@ export 'members/members.dart';
 export 'metrics/metrics.dart';
 export 'orgs/orgs.dart';
 export 'patch/patch.dart';
+export 'patch_groups/patch_groups.dart';
 export 'patches/patches.dart';
 export 'preview_command.dart';
 export 'release/release.dart';
