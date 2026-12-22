@@ -296,6 +296,20 @@ void main() {
         );
       });
 
+      test('keeps the floor when the cap is zero too', () async {
+        final requested = await delaysFor(
+          const RedisSocketOptions(
+            retryAttempts: 1,
+            retryInterval: Duration.zero,
+            maxRetryInterval: Duration.zero,
+          ),
+        );
+        expect(
+          requested.skip(1),
+          everyElement(const Duration(milliseconds: 100)),
+        );
+      });
+
       test('never drops below the retry interval', () async {
         expect(
           await delaysFor(
@@ -308,6 +322,24 @@ void main() {
           everyElement(const Duration(seconds: 10)),
         );
       });
+    });
+
+    test('counts a dial that never finishes as a failed attempt', () async {
+      // A TLS handshake that never completes: only the dial as a whole is
+      // bounded, by the socket timeout.
+      final hung = Completer<Socket>();
+      connector = (_) => hung.future;
+      final hungConnection = RedisConnection(
+        options: const RedisSocketOptions(
+          retryAttempts: 1,
+          timeout: Duration(milliseconds: 20),
+        ),
+        logger: logger,
+        connector: (options) => connector(options),
+        delay: delays.call,
+      );
+      addTearDown(hungConnection.close);
+      await expectLater(hungConnection.connect(), throwsA(_retryLimitExceeded));
     });
 
     group('when a connected server becomes unreachable', () {

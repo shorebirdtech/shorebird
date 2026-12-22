@@ -104,8 +104,10 @@ class RedisSocketOptions {
   /// Defaults to 1 second.
   final Duration retryInterval;
 
-  /// How many failed connection attempts [RedisClient.connect] and commands
-  /// wait through before they fail with a [SocketException].
+  /// How many failed connection attempts [RedisClient.connect] waits
+  /// through before it fails with a [SocketException]. A command waits no
+  /// longer than its own [RedisCommandOptions.timeout], and fails at once
+  /// once this many have failed.
   ///
   /// The client never stops reconnecting on its own: past this many failed
   /// attempts it keeps dialing, backing off up to [maxRetryInterval], and

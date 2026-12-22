@@ -168,15 +168,18 @@ class RedisConnection {
     if (connected) return true;
     if (canceled) return false;
     if (_closed) throw StateError('RedisClient has been closed.');
-    throw _unavailable ??
-        const SocketException('Connection retry limit exceeded');
+    throw _unavailable ?? _retryLimitExceeded;
   }
+
+  static const _retryLimitExceeded = SocketException(
+    'Connection retry limit exceeded',
+  );
 
   /// Fails the callers waiting for the socket, and those that come later
   /// until a connection opens. The reconnect loop carries on.
   void _spendBudget() {
     if (_unavailable != null) return;
-    const error = SocketException('Connection retry limit exceeded');
+    const error = _retryLimitExceeded;
     logger.error(
       'Connection retry limit exceeded. Still reconnecting, at most '
       '${options.maxRetryInterval.inMilliseconds}ms apart.',
@@ -197,7 +200,9 @@ class RedisConnection {
     final interval = options.retryInterval;
     final beyondBudget = failedAttempts - options.retryAttempts;
     if (beyondBudget <= 0) return interval;
-    final cap = options.maxRetryInterval;
+    final cap = options.maxRetryInterval > _minBackoff
+        ? options.maxRetryInterval
+        : _minBackoff;
     // Doubled step by step, stopping at the cap, so it cannot overflow.
     var delay = interval > _minBackoff ? interval : _minBackoff;
     for (var i = 0; i < beyondBudget && delay < cap; i++) {
@@ -280,7 +285,7 @@ class RedisConnection {
 
     try {
       logger.info('Connecting to ${options._connectionUri}.');
-      final socket = await _connector(options);
+      final socket = await _dial();
       if (_closed) {
         // Closed while dialing: drop the socket rather than open a connection
         // nobody can close.
@@ -303,6 +308,20 @@ class RedisConnection {
       // Any failure, not just an Exception, so the loop never stops.
       onConnectionClosed(error, stackTrace);
     }
+  }
+
+  /// Dials with [_connector], bounded by [RedisSocketOptions.timeout] as a
+  /// whole: the connector's own timeout does not cover a TLS handshake that
+  /// never finishes. A socket that arrives after the bound is destroyed.
+  Future<Socket> _dial() {
+    final dial = _connector(options);
+    return dial.timeout(
+      options.timeout,
+      onTimeout: () {
+        unawaited(dial.then((socket) => socket.destroy(), onError: (_) {}));
+        throw TimeoutException('Connecting timed out', options.timeout);
+      },
+    );
   }
 
   /// Dials the server, over TLS if [RedisSocketOptions.tls] is set.
@@ -338,11 +357,11 @@ class RedisConnection {
       return;
     }
     logger.info('Authenticating.');
-    final result = await RespCommandsTier0(client).execute([
-      'AUTH',
-      credentials.username,
-      credentials.password,
-    ]);
+    // Bounded too: a server that accepts the connection and never answers
+    // fails this attempt rather than stopping the loop.
+    final result = await RespCommandsTier0(client)
+        .execute(['AUTH', credentials.username, credentials.password])
+        .timeout(options.timeout);
     if (result.isError) throw RedisException(result.toString());
   }
 
