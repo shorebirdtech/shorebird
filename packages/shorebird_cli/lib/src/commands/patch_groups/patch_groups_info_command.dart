@@ -20,13 +20,19 @@ class PatchGroupsInfoCommand extends ShorebirdCommand with AppScopedCommand {
   @override
   String get description =>
       'Show details for a patch group.\n\n'
-      '${ShorebirdCommand.jsonHint('shorebird patch-groups info --name <name> --app-id <id> --json')}';
+      '${ShorebirdCommand.jsonHint(
+        'shorebird patch-groups info --name <name> --app-id <id> --json',
+      )}';
 
   @override
   Future<int> run() async {
+    final name = (results['name'] as String).trim();
+    if (name.isEmpty) {
+      usageException('Option --name must not be blank.');
+    }
+
     final (:appId, :errorCode) = await resolveAppId();
     if (errorCode != null) return errorCode;
-    final name = results['name'] as String;
 
     late final PatchGroup group;
     final fetchError = await guardApiCall(

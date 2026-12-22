@@ -19,7 +19,9 @@ class PatchGroupsListCommand extends ShorebirdCommand with AppScopedCommand {
   @override
   String get description =>
       'List patch groups for an app.\n\n'
-      '${ShorebirdCommand.jsonHint('shorebird patch-groups list --app-id <id> --json')}';
+      '${ShorebirdCommand.jsonHint(
+        'shorebird patch-groups list --app-id <id> --json',
+      )}';
 
   @override
   Future<int> run() async {
