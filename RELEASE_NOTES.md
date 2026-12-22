@@ -6,19 +6,12 @@ cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkisha
 
 ## 1.6.161 (December 22, 2026)
 
-- ❓ Feat(shorebird_cli): forward native cache flag to Flutter
-- ❓ Chore: prepare for release 1.6.160
-- ❓ Feat(shorebird_cli): tag releases with patch groups
-- ❓ Chore: make Flutter 3.50.4 the CLI's default Flutter
-- ❓ Chore: bump Dart to b7898c1 and pin 3.50.3 engine until 3.50.4 builds
-- ❓ Ci: run flutter_tools general.shard via dev/bots/test.dart in shorebird_ci
-- ❓ Ci(shorebird): xlarge iOS tests gate releases, not landings (release PRs and
-  ios-tests label only)
-- ❓ Test(flutter_tools): fix the native cache store test's cwd race and 2s
-  timeout
-- ❓ Chore: bump Dart to ab2c82d (carry dart-sdk#1045)
-- ❓ Chore: pin the Dart ab2c82d prebuilts
-- ❓ Ci: run vm/cc/* in merge queue for runtime and sdk/lib changes
+- ✨ `shorebird release` takes `--patch-group`, repeatable, to tag a release into
+  patch groups so their patches can be managed together
+- ✨ `shorebird release` and `shorebird patch` take `--native-cache` to opt in to
+  Flutter's native shell cache on Flutter versions that support it
+- 🔧 `shorebird release` builds on Flutter 3.50.4 by default when
+  `flutter_version` isn't set
 
 Flutter 3.50.4 and Dart 3.14.4.
 
