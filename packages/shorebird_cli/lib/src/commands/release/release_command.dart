@@ -170,6 +170,13 @@ Also accepts the following special values:
         help: 'The platform(s) to build this release for.',
         allowed: ReleaseType.values.map((e) => e.cliName).toList(),
       )
+      ..addMultiOption(
+        'patch-group',
+        splitCommas: false,
+        help:
+            'Attach the release to a patch group. '
+            'May be repeated up to 10 times.',
+      )
       ..addFlag(
         'split-per-abi',
         help:
@@ -248,6 +255,16 @@ Flutter, it must equal the version of the app that embeds the module.''',
 
   @override
   Future<int> run() async {
+    final groups = patchGroups;
+    if (groups.length > 10) {
+      usageException('--patch-group accepts at most 10 groups.');
+    }
+    if (groups.any((group) => group.trim().isEmpty)) {
+      usageException('--patch-group cannot be empty.');
+    }
+    if (groups.isNotEmpty && !upload && results.option('upload-from') == null) {
+      usageException('--patch-group requires publishing the release.');
+    }
     if (results.option('upload-from') case final manifestPath?) {
       return _publishFromManifest(manifestPath);
     }
@@ -306,6 +323,10 @@ Flutter, it must equal the version of the app that embeds the module.''',
     return ExitCode.success.code;
   }
 
+  /// The patch groups to attach to the published release.
+  List<String> get patchGroups =>
+      (results['patch-group'] as List<String>?) ?? const [];
+
   /// The directory `--export-dir` names, if any.
   String? get exportDir => results.option('export-dir');
 
@@ -342,7 +363,7 @@ Flutter, it must equal the version of the app that embeds the module.''',
     // The build is fixed in the manifest, so any option that would change
     // it is refused rather than silently ignored. --no-confirm (a no-op) is
     // allowed: CI scripts pass it to every release.
-    const publishOptions = {'upload-from', 'no-confirm'};
+    const publishOptions = {'upload-from', 'no-confirm', 'patch-group'};
     final buildOptions = [
       for (final option in argParser.options.keys)
         if (!publishOptions.contains(option) && results.wasParsed(option))
@@ -1468,6 +1489,7 @@ Flutter, it must equal the version of the app that embeds the module.''',
       platform: platform,
       status: ReleaseStatus.active,
       metadata: metadata,
+      patchGroups: patchGroups.isEmpty ? null : patchGroups,
     );
     if (manifest.buildRunId case final runId?) {
       await buildHistory.link(
