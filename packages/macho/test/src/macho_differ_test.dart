@@ -380,6 +380,15 @@ void main() {
           result.breakingDifferences.map((d) => d.kind),
           contains(MachODifferenceKind.cstringLiteralChanged),
         );
+        expect(
+          result.breakingDifferences.map((d) => d.description),
+          containsAll([
+            'C string literal added: string(len=5)',
+            'C string literal removed: string(len=4)',
+          ]),
+        );
+        expect(result.describe(), isNot(contains('gamma')));
+        expect(result.describe(), isNot(contains('beta')));
 
         final reorderedResult = differ.diffBytes(oldBytes, reorderedBytes);
         expect(reorderedResult.isSafe, isFalse);
@@ -2156,7 +2165,7 @@ void main() {
         );
         expect(
           result.breakingDifferences.single.description,
-          'C string literal added: "Dec  8 2026"',
+          'C string literal added: string(len=11)',
         );
       });
 
