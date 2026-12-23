@@ -64,11 +64,40 @@ class IosPatcher extends Patcher
   Future<void> assertArgsAreValid() async =>
       argResults.assertValidExportOptionsPlistArg();
 
+  /// Whether ios/Runner/Info.plist takes the app's version from Flutter, as
+  /// the app template's does.
+  ///
+  /// Xcode compiles Flutter's build number into the Runner executable
+  /// (`VERSIONING_SYSTEM = "apple-generic"` in the template), so a patch built
+  /// with another number than its release reads as a native change. The release
+  /// version is read from the built Info.plist: one that sets its own version
+  /// says nothing about the number Flutter was given, and passing it would
+  /// cause that native change instead of preventing it.
+  bool get _infoPlistUsesFlutterVersion {
+    final file = File(
+      p.join(projectRoot.path, 'ios', 'Runner', 'Info.plist'),
+    );
+    if (!file.existsSync()) return false;
+    final Map<String, Object> properties;
+    try {
+      properties = Plist(file: file).properties;
+    } on PlistParseException {
+      // Xcode reports it better when it builds.
+      return false;
+    }
+    bool isVariable(String key, String name) =>
+        properties[key] == '\$($name)' || properties[key] == '\${$name}';
+    return isVariable(Plist.releaseVersionKey, 'FLUTTER_BUILD_NAME') &&
+        isVariable(Plist.buildNumberKey, 'FLUTTER_BUILD_NUMBER');
+  }
+
   @override
   Future<File> buildPatchArtifact({String? releaseVersion}) async {
     final buildArgs = [
       ...argResults.forwardedArgs,
       ...extraBuildArgs,
+      if (_infoPlistUsesFlutterVersion)
+        ...buildNameAndNumberArgsFromReleaseVersion(releaseVersion),
     ];
 
     // If buildIpa is called with a different codesign value than the

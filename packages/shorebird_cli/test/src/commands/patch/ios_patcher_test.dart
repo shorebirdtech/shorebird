@@ -1234,18 +1234,95 @@ This may indicate that the patch contains native changes, which cannot be applie
         });
 
         group('when releaseVersion is provided', () {
-          test('passes no args the user did not', () async {
+          void writeInfoPlist({required String name, required String number}) {
+            File(p.join(projectRoot.path, 'ios', 'Runner', 'Info.plist'))
+              ..createSync(recursive: true)
+              ..writeAsStringSync('''
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleShortVersionString</key>
+	<string>$name</string>
+	<key>CFBundleVersion</key>
+	<string>$number</string>
+</dict>
+</plist>
+''');
+          }
+
+          // The real parser: its --build-number has a default, which must not
+          // read as the user's choice.
+          Future<List<String>> argsBuiltWith(List<String> args) async {
+            final argParser = PatchCommand().argParser;
+            patcher = IosPatcher(
+              argParser: argParser,
+              argResults: argParser.parse(args),
+              flavor: null,
+              target: null,
+            );
             await runWithOverrides(
               () => patcher.buildPatchArtifact(releaseVersion: '1.2.3+4'),
             );
-            verify(
-              () => artifactBuilder.buildIpa(
-                flavor: any(named: 'flavor'),
-                codesign: any(named: 'codesign'),
-                target: any(named: 'target'),
-                args: [],
-              ),
-            ).called(1);
+            return verify(
+                  () => artifactBuilder.buildIpa(
+                    flavor: any(named: 'flavor'),
+                    codesign: any(named: 'codesign'),
+                    target: any(named: 'target'),
+                    args: captureAny(named: 'args'),
+                  ),
+                ).captured.single
+                as List<String>;
+          }
+
+          const releaseVersionArgs = ['--build-name=1.2.3', '--build-number=4'];
+
+          test('builds with the version of the release', () async {
+            writeInfoPlist(
+              name: r'$(FLUTTER_BUILD_NAME)',
+              number: r'$(FLUTTER_BUILD_NUMBER)',
+            );
+            expect(await argsBuiltWith(['ios']), releaseVersionArgs);
+          });
+
+          test(r'reads the ${} form of the variables', () async {
+            writeInfoPlist(
+              name: r'${FLUTTER_BUILD_NAME}',
+              number: r'${FLUTTER_BUILD_NUMBER}',
+            );
+            expect(await argsBuiltWith(['ios']), releaseVersionArgs);
+          });
+
+          test("keeps the user's own build number", () async {
+            writeInfoPlist(
+              name: r'$(FLUTTER_BUILD_NAME)',
+              number: r'$(FLUTTER_BUILD_NUMBER)',
+            );
+            expect(await argsBuiltWith(['ios', '--build-number=9']), [
+              '--build-number=9',
+            ]);
+          });
+
+          test(
+            'passes no version when Info.plist sets either itself',
+            () async {
+              writeInfoPlist(name: r'$(FLUTTER_BUILD_NAME)', number: '4');
+              expect(await argsBuiltWith(['ios']), isEmpty);
+
+              writeInfoPlist(name: '1.2.3', number: r'$(FLUTTER_BUILD_NUMBER)');
+              expect(await argsBuiltWith(['ios']), isEmpty);
+            },
+          );
+
+          test('passes no version when Info.plist is missing', () async {
+            expect(await argsBuiltWith(['ios']), isEmpty);
+          });
+
+          test('passes no version when Info.plist cannot be parsed', () async {
+            File(p.join(projectRoot.path, 'ios', 'Runner', 'Info.plist'))
+              ..createSync(recursive: true)
+              ..writeAsStringSync('not a plist');
+            expect(await argsBuiltWith(['ios']), isEmpty);
           });
         });
 
