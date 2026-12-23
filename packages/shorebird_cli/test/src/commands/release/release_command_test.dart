@@ -788,6 +788,11 @@ void main() {
         );
 
         verifyNothingBuiltOrPublished();
+        verify(
+          () => logger.info(
+            'Stopped while checking ios. Nothing was built or published.',
+          ),
+        ).called(1);
       });
 
       test('builds none when a later one rejects its arguments', () async {

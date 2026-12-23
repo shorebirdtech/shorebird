@@ -11,6 +11,7 @@ import 'package:shorebird_cli/src/build_history.dart';
 import 'package:shorebird_cli/src/cache.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/command_error.dart';
+import 'package:shorebird_cli/src/commands/build_preconditions.dart';
 import 'package:shorebird_cli/src/commands/release/release.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/config/config.dart';
@@ -284,17 +285,20 @@ Flutter, it must equal the version of the app that embeds the module.''',
 
     // Check every platform before building any, so a platform this machine
     // can't release stops the run before another platform is published.
-    final releasers = releaseTypes.map(_resolveReleaser).toList();
-    for (final releaser in releasers) {
-      await _assertCanRelease(releaser);
-    }
+    final releasers = {
+      for (final type in releaseTypes) type: _resolveReleaser(type),
+    };
+    await checkEveryPlatform(
+      releaseTypes,
+      (type) => _assertCanRelease(releasers[type]!),
+    );
 
     // One Release can carry several platforms, so releases are collected by
     // id: each platform's pass re-fetches the release, and the last fetch is
     // the one whose platform statuses are complete.
     final releases = <int, Release>{};
     final manifests = <ReleaseManifest>[];
-    for (final releaser in releasers) {
+    for (final releaser in releasers.values) {
       if (upload) {
         final release = await _recordRelease(releaser);
         releases[release.id] = release;
@@ -984,20 +988,10 @@ Flutter, it must equal the version of the app that embeds the module.''',
   Future<void> _assertCanRelease(Releaser releaser) async {
     await releaser.assertPreconditions();
     await assertArgsAreValid(releaser);
-    await _validateFlavors(releaser);
-  }
-
-  /// Exits with [ExitCode.config] if [flavor] doesn't match the project's
-  /// flavors for [releaser]'s platform.
-  Future<void> _validateFlavors(Releaser releaser) async {
-    try {
-      await shorebirdValidator.validateFlavors(
-        flavorArg: flavor,
-        releasePlatform: releaser.releaseType.releasePlatform,
-      );
-    } on ValidationFailedException catch (e) {
-      throw PreconditionFailedExit(e);
-    }
+    await assertFlavorIsValid(
+      flavor: flavor,
+      releaseType: releaser.releaseType,
+    );
   }
 
   /// Resolves the Flutter revision to release with, installs it with what
@@ -1678,8 +1672,6 @@ Flutter, it must equal the version of the app that embeds the module.''',
       );
     }
     final versionOrHash = await resolveFlutterVersionArg();
-    final version = await shorebirdFlutter.resolveFlutterVersion(versionOrHash);
-    if (version != null) return version;
     // A commit hash is looked up in the local refs, which may predate it.
     await _fetchRemoteRefsOnce();
     return shorebirdFlutter.resolveFlutterVersion(versionOrHash);

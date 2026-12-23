@@ -601,6 +601,11 @@ void main() {
             );
 
             verify(() => patcher.assertPreconditions()).called(1);
+            verify(
+              () => logger.info(
+                'Stopped while checking ios. Nothing was built or published.',
+              ),
+            ).called(1);
             verifyNever(
               () => patcher.buildPatchArtifact(
                 releaseVersion: any(named: 'releaseVersion'),
