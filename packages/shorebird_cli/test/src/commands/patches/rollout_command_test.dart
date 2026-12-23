@@ -114,12 +114,7 @@ void main() {
       ).thenReturn(patchNumber.toString());
       when(() => argResults['percentage']).thenReturn('50');
 
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-          checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-        ),
-      ).thenAnswer((_) async => {});
+      stubValidatePreconditions(shorebirdValidator);
       when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(shorebirdYaml);
 
       when(
@@ -233,12 +228,10 @@ void main() {
 
     group('when validation fails', () {
       setUp(() {
-        when(
-          () => shorebirdValidator.validatePreconditions(
-            checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-            checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-          ),
-        ).thenThrow(ShorebirdNotInitializedException());
+        stubValidatePreconditions(
+          shorebirdValidator,
+          throws: ShorebirdNotInitializedException(),
+        );
       });
 
       test('exits without asking the server', () async {

@@ -7,6 +7,7 @@ import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
 import 'package:test/test.dart';
 
 import '../../helpers.dart';
+import '../../mocks.dart';
 import 'enterprise_fixtures.dart';
 import 'enterprise_test_harness.dart';
 
@@ -186,11 +187,11 @@ void main() {
 
     test('needs a signed-in user', () async {
       final exception = UserNotAuthorizedException();
-      when(
-        () => h.shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: true,
-        ),
-      ).thenThrow(exception);
+      stubValidatePreconditions(
+        h.shorebirdValidator,
+        signInOnly: true,
+        throws: exception,
+      );
       expect(await h.run(command.run), exception.exitCode.code);
     });
   });

@@ -86,11 +86,7 @@ void main() {
       when(
         () => shorebirdEnv.hostedEnvironment,
       ).thenReturn(productionEnvironment);
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-        ),
-      ).thenAnswer((_) async {});
+      stubValidatePreconditions(shorebirdValidator, signInOnly: true);
       command = AccountListCommand(
         name: 'list',
         commandLine: 'shorebird tokens list',
@@ -255,11 +251,11 @@ void main() {
     });
 
     test('stops when not signed in', () async {
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-        ),
-      ).thenThrow(UserNotAuthorizedException());
+      stubValidatePreconditions(
+        shorebirdValidator,
+        signInOnly: true,
+        throws: UserNotAuthorizedException(),
+      );
       expect(await runWithOverrides(command.run), ExitCode.noUser.code);
       verifyNever(() => codePushClient.send(any()));
     });

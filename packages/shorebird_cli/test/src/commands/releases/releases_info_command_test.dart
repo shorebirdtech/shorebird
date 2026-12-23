@@ -80,12 +80,7 @@ void main() {
       when(() => argResults['flavor']).thenReturn(null);
       when(() => argResults['release-version']).thenReturn(releaseVersion);
       when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(shorebirdYaml);
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-          checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-        ),
-      ).thenAnswer((_) async {});
+      stubValidatePreconditions(shorebirdValidator);
       when(
         () => codePushClientWrapper.getRelease(
           appId: any(named: 'appId'),
@@ -109,12 +104,7 @@ void main() {
       final exception = ShorebirdNotInitializedException();
 
       setUp(() {
-        when(
-          () => shorebirdValidator.validatePreconditions(
-            checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-            checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-          ),
-        ).thenThrow(exception);
+        stubValidatePreconditions(shorebirdValidator, throws: exception);
       });
 
       test('returns the precondition failure exit code', () async {

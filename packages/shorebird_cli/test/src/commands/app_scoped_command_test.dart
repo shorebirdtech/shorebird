@@ -63,12 +63,7 @@ void main() {
       command = _TestCommand();
 
       when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(shorebirdYaml);
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-          checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-        ),
-      ).thenAnswer((_) async {});
+      stubValidatePreconditions(shorebirdValidator);
     });
 
     test('adds --app-id and --flavor', () {
@@ -125,14 +120,10 @@ void main() {
 
       group('when a precondition fails', () {
         setUp(() {
-          when(
-            () => shorebirdValidator.validatePreconditions(
-              checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-              checkShorebirdInitialized: any(
-                named: 'checkShorebirdInitialized',
-              ),
-            ),
-          ).thenThrow(UserNotAuthorizedException());
+          stubValidatePreconditions(
+            shorebirdValidator,
+            throws: UserNotAuthorizedException(),
+          );
         });
 
         test('returns its exit code', () async {
@@ -220,12 +211,7 @@ void main() {
 
       test('returns the exit code when preconditions fail', () async {
         final exception = ShorebirdNotInitializedException();
-        when(
-          () => shorebirdValidator.validatePreconditions(
-            checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-            checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-          ),
-        ).thenThrow(exception);
+        stubValidatePreconditions(shorebirdValidator, throws: exception);
 
         final result = await runWithOverrides(commandWith([]).resolveAppId);
         expect(result, equals((appId: '', errorCode: exception.exitCode.code)));

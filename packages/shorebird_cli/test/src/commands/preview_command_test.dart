@@ -298,11 +298,7 @@ void main() {
       when(() => logger.progress(any())).thenReturn(progress);
       when(() => progress.fail(any())).thenReturn(null);
       when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(null);
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-        ),
-      ).thenAnswer((_) async {});
+      stubValidatePreconditions(shorebirdValidator, signInOnly: true);
     });
 
     test('accepts --channel as an alias of --track', () {
@@ -333,11 +329,11 @@ void main() {
     group('when validation fails', () {
       final exception = ValidationFailedException();
       setUp(() {
-        when(
-          () => shorebirdValidator.validatePreconditions(
-            checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-          ),
-        ).thenThrow(exception);
+        stubValidatePreconditions(
+          shorebirdValidator,
+          signInOnly: true,
+          throws: exception,
+        );
       });
 
       test('exits with exit code from validation error', () async {

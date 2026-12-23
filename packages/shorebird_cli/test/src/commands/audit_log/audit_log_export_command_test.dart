@@ -98,11 +98,7 @@ void main() {
       when(() => argResults.wasParsed('order')).thenReturn(false);
       when(() => argResults['format']).thenReturn('json');
       when(() => argResults.wasParsed('format')).thenReturn(false);
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-        ),
-      ).thenAnswer((_) async {});
+      stubValidatePreconditions(shorebirdValidator, signInOnly: true);
       when(
         () => codePushClientWrapper.getOrganizationMemberships(),
       ).thenAnswer((_) async => [auditLogMembership]);

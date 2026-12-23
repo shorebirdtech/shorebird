@@ -87,12 +87,7 @@ class MetricsTestHarness {
     when(
       () => shorebirdEnv.getShorebirdYaml(),
     ).thenReturn(const ShorebirdYaml(appId: metricsTestAppId));
-    when(
-      () => shorebirdValidator.validatePreconditions(
-        checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-        checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-      ),
-    ).thenAnswer((_) async {});
+    stubValidatePreconditions(shorebirdValidator);
     when(
       () => codePushClientWrapper.codePushClient,
     ).thenReturn(codePushClient);

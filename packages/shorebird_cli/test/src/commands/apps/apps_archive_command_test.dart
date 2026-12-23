@@ -61,12 +61,7 @@ void main() {
       when(() => argResults['app-id']).thenReturn(null);
       when(() => argResults['flavor']).thenReturn(null);
 
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-          checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-        ),
-      ).thenAnswer((_) async => {});
+      stubValidatePreconditions(shorebirdValidator);
       when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(shorebirdYaml);
 
       when(
@@ -97,12 +92,10 @@ void main() {
 
     group('when preconditions fail', () {
       test('returns the precondition exit code', () async {
-        when(
-          () => shorebirdValidator.validatePreconditions(
-            checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-            checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-          ),
-        ).thenThrow(UserNotAuthorizedException());
+        stubValidatePreconditions(
+          shorebirdValidator,
+          throws: UserNotAuthorizedException(),
+        );
         final result = await runWithOverrides(command.run);
         expect(result, equals(ExitCode.noUser.code));
         verifyNever(

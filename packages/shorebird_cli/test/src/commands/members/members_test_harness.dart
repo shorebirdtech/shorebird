@@ -15,11 +15,7 @@ class MembersHarness {
   MembersHarness() {
     when(() => argResults['org-id']).thenReturn('42');
     when(() => argResults.rest).thenReturn([]);
-    when(
-      () => shorebirdValidator.validatePreconditions(
-        checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-      ),
-    ).thenAnswer((_) async {});
+    stubValidatePreconditions(shorebirdValidator, signInOnly: true);
     when(shorebirdEnv.getShorebirdYaml).thenReturn(null);
     when(() => shorebirdEnv.canAcceptUserInput).thenReturn(true);
     when(

@@ -8,6 +8,7 @@ import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 import 'package:test/test.dart';
 
 import '../../helpers.dart';
+import '../../mocks.dart';
 import 'metrics_test_harness.dart';
 
 void main() {
@@ -73,12 +74,7 @@ void main() {
 
     test('returns the precondition failure exit code', () async {
       final exception = ShorebirdNotInitializedException();
-      when(
-        () => harness.shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-          checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-        ),
-      ).thenThrow(exception);
+      stubValidatePreconditions(harness.shorebirdValidator, throws: exception);
 
       final result = await harness.run(command.run);
 
