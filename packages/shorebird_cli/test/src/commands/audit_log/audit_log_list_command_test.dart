@@ -134,6 +134,23 @@ void main() {
       verify(() => logger.info('No audit log entries.')).called(1);
     });
 
+    test('quotes a filter with an apostrophe so the command pastes', () async {
+      stubOption('event', "it's");
+      stubAuditLogPages(codePushClientWrapper, {
+        null: GetOrganizationAuditLogsResponse(
+          data: [auditLogEntry()],
+          nextCursor: 'abc',
+        ),
+      });
+      await runWithOverrides(command.run);
+      verify(
+        () => logger.info(
+          'Next page: shorebird audit-log list --org-id 42 '
+          r"--event 'it'\''s' --cursor abc",
+        ),
+      ).called(1);
+    });
+
     test('gives the command for the next page, with the filters', () async {
       stubOption('event', 'organization.rename');
       stubOption('start', '2026-10-01');
