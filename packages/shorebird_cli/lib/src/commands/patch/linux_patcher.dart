@@ -55,6 +55,10 @@ class LinuxPatcher extends DesktopPatcher {
   /// Flutter writes the version into the bundle's `version.json`, an asset, so
   /// a pubspec version that moved since the release would read as an asset
   /// change.
+  ///
+  /// Flutter before 3.47.2 ignores these flags when it writes that file, so
+  /// patches of releases built with it still read that way:
+  /// https://github.com/flutter/flutter/pull/190130
   @override
   List<String> releaseVersionArgs(String? releaseVersion) =>
       buildNameAndNumberArgsFromReleaseVersion(releaseVersion);

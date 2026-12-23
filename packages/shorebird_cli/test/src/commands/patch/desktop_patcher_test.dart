@@ -142,7 +142,6 @@ void main() {
       builtDirectory = Directory.systemTemp.createTempSync();
 
       when(() => argParser.options).thenReturn({});
-      when(() => argResults.options).thenReturn([]);
       when(() => argResults.rest).thenReturn([]);
       when(() => argResults.wasParsed(any())).thenReturn(false);
       when(() => logger.progress(any())).thenReturn(progress);

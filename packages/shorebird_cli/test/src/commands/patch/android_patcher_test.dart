@@ -142,7 +142,6 @@ void main() {
       shorebirdValidator = MockShorebirdValidator();
       shorebirdAndroidArtifacts = MockShorebirdAndroidArtifacts();
 
-      when(() => argResults.options).thenReturn([]);
       when(() => argResults.rest).thenReturn([]);
       when(() => argResults.wasParsed(any())).thenReturn(false);
 
@@ -702,7 +701,7 @@ void main() {
             () => artifactBuilder.buildAppBundle(
               flavor: any(named: 'flavor'),
               target: any(named: 'target'),
-              // Exactly these: every arg goes to `flutter build appbundle`,
+              // None added: every arg goes to `flutter build appbundle`,
               // whose parser rejects anything it doesn't know (shorebird#4406
               // added Gradle's --init-script here and broke every patch).
               args: [],

@@ -133,7 +133,7 @@ void main() {
       late List<String> builtWithArgs;
 
       // Flutter writes the version into flutter_assets/version.json, from
-      // these flags when given and from pubspec.yaml otherwise.
+      // these flags when given (since 3.47.2) and from pubspec.yaml otherwise.
       void writeVersionJson(Directory bundle, List<String> args) {
         String valueOf(String flag, {required String pubspec}) => args
             .firstWhere(

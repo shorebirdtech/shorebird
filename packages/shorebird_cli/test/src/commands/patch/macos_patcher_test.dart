@@ -138,7 +138,6 @@ void main() {
 
       when(() => argParser.options).thenReturn({});
 
-      when(() => argResults.options).thenReturn([]);
       when(() => argResults.rest).thenReturn([]);
       when(() => argResults.wasParsed(any())).thenReturn(false);
 
