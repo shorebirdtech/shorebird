@@ -5299,6 +5299,23 @@ void main() {
           serviceAccountId: serviceAccountId,
           keyId: 12,
         ),
+        'getServiceAccountTrustRules': () =>
+            codePushClient.getServiceAccountTrustRules(
+              organizationId: organizationId,
+              serviceAccountId: serviceAccountId,
+            ),
+        'createServiceAccountTrustRule': () =>
+            codePushClient.createServiceAccountTrustRule(
+              organizationId: organizationId,
+              serviceAccountId: serviceAccountId,
+              rule: ruleRequest,
+            ),
+        'deleteServiceAccountTrustRule': () =>
+            codePushClient.deleteServiceAccountTrustRule(
+              organizationId: organizationId,
+              serviceAccountId: serviceAccountId,
+              ruleId: 7,
+            ),
       };
       for (final MapEntry(key: name, value: call) in failingCalls.entries) {
         test('$name throws the server error when the request fails', () {
