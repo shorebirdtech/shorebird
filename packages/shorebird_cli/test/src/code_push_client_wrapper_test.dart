@@ -369,6 +369,24 @@ void main() {
           );
         });
 
+        test('names the dev console when talking to the dev server', () async {
+          when(
+            () => shorebirdEnv.hostedEnvironment,
+          ).thenReturn(devEnvironment);
+          when(
+            () => codePushClient.getCurrentUser(),
+          ).thenAnswer((_) async => null);
+
+          await expectLater(
+            () async => runWithOverrides(codePushClientWrapper.getCurrentUser),
+            exitsWithError(
+              message: 'No Shorebird account found for these credentials.',
+              hint: contains('Create an account at $devConsoleUrl,'),
+              exitCode: ExitCode.software,
+            ),
+          );
+        });
+
         test('returns the current user on success', () async {
           const expectedUser = PrivateUser(
             id: 1,
@@ -2413,7 +2431,7 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
           verify(() => progress.fail(error)).called(1);
         });
 
-        test('exits with code 70 when release does not exist', () async {
+        test('exits with a usage error when release does not exist', () async {
           when(
             () => codePushClient.getReleases(appId: any(named: 'appId')),
           ).thenAnswer((_) async => []);
@@ -2428,11 +2446,30 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
             exitsWithError(
               message: contains('Release not found: "$releaseVersion"'),
               hint: contains('shorebird releases list --app-id $appId'),
-              exitCode: ExitCode.software,
             ),
           );
 
           verify(() => progress.complete()).called(1);
+        });
+
+        test('exits with notFoundExitCode when given', () async {
+          when(
+            () => codePushClient.getReleases(appId: any(named: 'appId')),
+          ).thenAnswer((_) async => []);
+
+          await expectLater(
+            () async => runWithOverrides(
+              () => codePushClientWrapper.getRelease(
+                appId: appId,
+                releaseVersion: releaseVersion,
+                notFoundExitCode: ExitCode.software,
+              ),
+            ),
+            exitsWithError(
+              message: 'Release not found: "$releaseVersion".',
+              exitCode: ExitCode.software,
+            ),
+          );
         });
 
         test('returns release when release exists', () async {
@@ -4237,6 +4274,101 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
             ),
           ).called(1);
           verify(() => progress.complete()).called(1);
+        });
+      });
+
+      test('passes patch groups to the client', () async {
+        when(
+          () => codePushClient.updateReleaseStatus(
+            appId: any(named: 'appId'),
+            releaseId: any(named: 'releaseId'),
+            platform: any(named: 'platform'),
+            status: any(named: 'status'),
+            patchGroups: any(named: 'patchGroups'),
+          ),
+        ).thenAnswer((_) async {});
+
+        await runWithOverrides(
+          () => codePushClientWrapper.updateReleaseStatus(
+            appId: app.appId,
+            releaseId: releaseId,
+            platform: releasePlatform,
+            status: ReleaseStatus.active,
+            patchGroups: const ['stable', 'beta'],
+          ),
+        );
+
+        verify(
+          () => codePushClient.updateReleaseStatus(
+            appId: app.appId,
+            releaseId: releaseId,
+            platform: releasePlatform,
+            status: ReleaseStatus.active,
+            patchGroups: const ['stable', 'beta'],
+          ),
+        ).called(1);
+      });
+    });
+
+    group('patch groups', () {
+      final patchGroup = PatchGroup(
+        id: 1,
+        appId: 'app-id',
+        name: 'stable',
+        createdAt: DateTime(2024),
+        releases: const [],
+      );
+
+      test('forwards patch group operations', () async {
+        when(
+          () => codePushClient.getPatchGroups(appId: any(named: 'appId')),
+        ).thenAnswer((_) async => [patchGroup]);
+        when(
+          () => codePushClient.getPatchGroup(
+            appId: any(named: 'appId'),
+            groupName: any(named: 'groupName'),
+          ),
+        ).thenAnswer((_) async => patchGroup);
+        when(
+          () => codePushClient.addReleasesToPatchGroup(
+            appId: any(named: 'appId'),
+            groupName: any(named: 'groupName'),
+            releaseIds: any(named: 'releaseIds'),
+            releaseVersions: any(named: 'releaseVersions'),
+          ),
+        ).thenAnswer((_) async => patchGroup);
+        when(
+          () => codePushClient.removeReleaseFromPatchGroup(
+            appId: any(named: 'appId'),
+            groupName: any(named: 'groupName'),
+            releaseId: any(named: 'releaseId'),
+          ),
+        ).thenAnswer((_) async {});
+
+        await runWithOverrides(() async {
+          expect(await codePushClientWrapper.getPatchGroups(appId: app.appId), [
+            patchGroup,
+          ]);
+          expect(
+            await codePushClientWrapper.getPatchGroup(
+              appId: app.appId,
+              groupName: 'stable',
+            ),
+            patchGroup,
+          );
+          expect(
+            await codePushClientWrapper.addReleasesToPatchGroup(
+              appId: app.appId,
+              groupName: 'stable',
+              releaseIds: [releaseId],
+            ),
+            patchGroup,
+          );
+          await codePushClientWrapper.removeReleaseFromPatchGroup(
+            appId: app.appId,
+            groupName: 'stable',
+            releaseId: releaseId,
+          );
         });
       });
     });

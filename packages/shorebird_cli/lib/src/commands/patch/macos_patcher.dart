@@ -138,7 +138,6 @@ class MacosPatcher extends Patcher
     final buildArgs = [
       ...argResults.forwardedArgs,
       ...extraBuildArgs,
-      ...buildNameAndNumberArgsFromReleaseVersion(releaseVersion),
     ];
 
     final macosBuildResult = await artifactBuilder.buildMacos(
@@ -209,9 +208,12 @@ class MacosPatcher extends Patcher
     final releaseAppDirectory = Directory.systemTemp.createTempSync();
     final diffBaseDirectory = Directory.systemTemp.createTempSync();
     try {
-      await ditto.extract(
-        source: releaseArtifact.path,
-        destination: releaseAppDirectory.path,
+      await extractReleaseArtifact(
+        zipFile: releaseArtifact,
+        outputDirectory: releaseAppDirectory,
+        releaseType: releaseType,
+        progress: unzipProgress,
+        useDitto: true,
       );
       unzipProgress.complete();
 

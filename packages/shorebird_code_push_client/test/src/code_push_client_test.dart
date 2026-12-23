@@ -200,6 +200,67 @@ void main() {
       });
     });
 
+    group('checkSuccess', () {
+      test('returns for a 2xx response', () {
+        for (final statusCode in [200, 204, 299]) {
+          expect(
+            () => codePushClient.checkSuccess(http.Response('', statusCode)),
+            returnsNormally,
+            reason: '$statusCode',
+          );
+        }
+      });
+
+      test('throws just outside the 2xx range', () {
+        for (final statusCode in [199, 300]) {
+          expect(
+            () => codePushClient.checkSuccess(http.Response('', statusCode)),
+            throwsA(
+              isA<CodePushException>().having(
+                (e) => e.statusCode,
+                'statusCode',
+                statusCode,
+              ),
+            ),
+          );
+        }
+      });
+
+      test(
+        'surfaces a JSON object that is not an ErrorResponse as details',
+        () {
+          expect(
+            () => codePushClient.checkSuccess(
+              http.Response('{"error": "x"}', HttpStatus.badGateway),
+            ),
+            throwsA(
+              isA<CodePushException>()
+                  .having((e) => e.details, 'details', '{"error": "x"}')
+                  .having((e) => e.response, 'response', isNull),
+            ),
+          );
+        },
+      );
+
+      test("throws the server's error for any other response", () {
+        expect(
+          () => codePushClient.checkSuccess(
+            http.Response(
+              json.encode(errorResponse.toJson()),
+              HttpStatus.notFound,
+            ),
+          ),
+          throwsA(
+            isA<CodePushNotFoundException>().having(
+              (e) => e.response,
+              'response',
+              errorResponse,
+            ),
+          ),
+        );
+      });
+    });
+
     group('CodePushException', () {
       test('toString is correct', () {
         const exceptionWithDetails = CodePushException(
@@ -340,6 +401,31 @@ void main() {
                     'statusCode',
                     HttpStatus.badGateway,
                   )
+                  .having((e) => e.response, 'response', isNull),
+            ),
+          );
+        });
+
+        test('surfaces a JSON body that is not an object as details', () {
+          when(() => httpClient.send(any())).thenAnswer(
+            (_) async => http.StreamedResponse(
+              Stream.value(utf8.encode('["Bad Gateway"]')),
+              HttpStatus.badGateway,
+            ),
+          );
+
+          expect(
+            codePushClient.getCurrentUser(),
+            throwsA(
+              isA<CodePushException>()
+                  .having(
+                    (e) => e.message,
+                    'message',
+                    CodePushClient.unknownErrorMessageFor(
+                      HttpStatus.badGateway,
+                    ),
+                  )
+                  .having((e) => e.details, 'details', '["Bad Gateway"]')
                   .having((e) => e.response, 'response', isNull),
             ),
           );
@@ -5299,6 +5385,23 @@ void main() {
           serviceAccountId: serviceAccountId,
           keyId: 12,
         ),
+        'getServiceAccountTrustRules': () =>
+            codePushClient.getServiceAccountTrustRules(
+              organizationId: organizationId,
+              serviceAccountId: serviceAccountId,
+            ),
+        'createServiceAccountTrustRule': () =>
+            codePushClient.createServiceAccountTrustRule(
+              organizationId: organizationId,
+              serviceAccountId: serviceAccountId,
+              rule: ruleRequest,
+            ),
+        'deleteServiceAccountTrustRule': () =>
+            codePushClient.deleteServiceAccountTrustRule(
+              organizationId: organizationId,
+              serviceAccountId: serviceAccountId,
+              ruleId: 7,
+            ),
       };
       for (final MapEntry(key: name, value: call) in failingCalls.entries) {
         test('$name throws the server error when the request fails', () {

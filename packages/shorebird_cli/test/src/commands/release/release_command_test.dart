@@ -259,6 +259,7 @@ void main() {
           platform: any(named: 'platform'),
           status: any(named: 'status'),
           metadata: any(named: 'metadata'),
+          patchGroups: any(named: 'patchGroups'),
         ),
       ).thenAnswer((_) async {});
 
@@ -563,6 +564,7 @@ void main() {
         });
 
         test('uploads to it without making it a draft', () async {
+          when(() => argResults['patch-group']).thenReturn(['stable', 'beta']);
           final exitCode = await runWithOverrides(command.run);
 
           expect(exitCode, equals(ExitCode.success.code));
@@ -598,6 +600,7 @@ void main() {
               platform: ReleasePlatform.windows,
               status: ReleaseStatus.active,
               metadata: any(named: 'metadata'),
+              patchGroups: ['stable', 'beta'],
             ),
           ).called(1);
         });
@@ -735,6 +738,124 @@ void main() {
         Directory(p.join(projectRoot.path, 'build', 'shorebird')).existsSync(),
         isFalse,
       );
+    });
+
+    group('when releasing more than one platform', () {
+      late Releaser iosReleaser;
+
+      setUp(() {
+        iosReleaser = MockReleaser();
+        when(() => iosReleaser.releaseType).thenReturn(ReleaseType.ios);
+        when(
+          () => iosReleaser.minimumFlutterVersion,
+        ).thenReturn(Version(0, 0, 0));
+        when(() => iosReleaser.useObfuscation).thenReturn(false);
+        when(iosReleaser.assertPreconditions).thenAnswer((_) async {});
+        when(iosReleaser.assertArgsAreValid).thenAnswer((_) async {});
+        when(() => argResults['platforms']).thenReturn(['android', 'ios']);
+        command =
+            ReleaseCommand(
+                resolveReleaser: (type) =>
+                    type == ReleaseType.ios ? iosReleaser : releaser,
+              )
+              ..testArgResults = argResults
+              ..testRunner = usageRunner();
+      });
+
+      void verifyNothingBuiltOrPublished() {
+        verify(releaser.assertPreconditions).called(1);
+        verifyNever(releaser.buildReleaseArtifacts);
+        verifyNever(iosReleaser.buildReleaseArtifacts);
+        verifyNever(
+          () => codePushClientWrapper.createRelease(
+            appId: any(named: 'appId'),
+            version: any(named: 'version'),
+            flutterRevision: any(named: 'flutterRevision'),
+            flutterVersion: any(named: 'flutterVersion'),
+            platform: any(named: 'platform'),
+          ),
+        );
+      }
+
+      test('builds none when a later one fails its preconditions', () async {
+        when(
+          iosReleaser.assertPreconditions,
+        ).thenThrow(ProcessExit(ExitCode.unavailable.code));
+
+        await expectLater(
+          () => runWithOverrides(command.run),
+          exitsWithCode(ExitCode.unavailable),
+        );
+
+        verifyNothingBuiltOrPublished();
+        verify(
+          () => logger.info(
+            'Stopped while checking ios. Nothing was built or published.',
+          ),
+        ).called(1);
+      });
+
+      test('builds none when a later one rejects its arguments', () async {
+        when(
+          iosReleaser.assertArgsAreValid,
+        ).thenThrow(ProcessExit(ExitCode.usage.code));
+
+        await expectLater(
+          () => runWithOverrides(command.run),
+          exitsWithCode(ExitCode.usage),
+        );
+
+        verifyNothingBuiltOrPublished();
+      });
+
+      test('builds none when a later one fails flavor validation', () async {
+        when(
+          () => shorebirdValidator.validateFlavors(
+            flavorArg: any(named: 'flavorArg'),
+            releasePlatform: ReleasePlatform.ios,
+          ),
+        ).thenThrow(ValidationFailedException());
+
+        await expectLater(
+          () => runWithOverrides(command.run),
+          exitsWithCode(ExitCode.config),
+        );
+
+        verifyNothingBuiltOrPublished();
+      });
+
+      test('checks each once, before building the first', () async {
+        when(
+          releaser.buildReleaseArtifacts,
+        ).thenThrow(ProcessExit(ExitCode.software.code));
+
+        await expectLater(
+          () => runWithOverrides(command.run),
+          exitsWithCode(ExitCode.software),
+        );
+
+        Future<void> validateFlavors(ReleasePlatform platform) =>
+            shorebirdValidator.validateFlavors(
+              flavorArg: any(named: 'flavorArg'),
+              releasePlatform: platform,
+            );
+        verifyInOrder([
+          releaser.assertPreconditions,
+          releaser.assertArgsAreValid,
+          () => validateFlavors(ReleasePlatform.android),
+          iosReleaser.assertPreconditions,
+          iosReleaser.assertArgsAreValid,
+          () => validateFlavors(ReleasePlatform.ios),
+          releaser.buildReleaseArtifacts,
+        ]);
+        // verifyInOrder consumed the one call each got.
+        verifyNever(releaser.assertPreconditions);
+        verifyNever(releaser.assertArgsAreValid);
+        verifyNever(() => validateFlavors(ReleasePlatform.android));
+        verifyNever(iosReleaser.assertPreconditions);
+        verifyNever(iosReleaser.assertArgsAreValid);
+        verifyNever(() => validateFlavors(ReleasePlatform.ios));
+      });
     });
 
     group('when crash reporting is enabled on the app', () {
@@ -1315,6 +1436,48 @@ void main() {
 
       setUp(() {
         when(() => argResults['upload']).thenReturn(false);
+      });
+
+      test('rejects patch groups without publishing', () async {
+        when(() => argResults['patch-group']).thenReturn(['stable']);
+        await expectLater(
+          runWithOverrides(command.run),
+          throwsA(
+            isA<UsageException>().having(
+              (error) => error.message,
+              'message',
+              contains('--patch-group requires publishing'),
+            ),
+          ),
+        );
+      });
+
+      test('rejects blank and excess patch groups', () async {
+        when(() => argResults['patch-group']).thenReturn(['  ']);
+        await expectLater(
+          runWithOverrides(command.run),
+          throwsA(
+            isA<UsageException>().having(
+              (error) => error.message,
+              'message',
+              contains('--patch-group cannot be empty'),
+            ),
+          ),
+        );
+
+        when(
+          () => argResults['patch-group'],
+        ).thenReturn(List.generate(11, (index) => 'group-$index'));
+        await expectLater(
+          runWithOverrides(command.run),
+          throwsA(
+            isA<UsageException>().having(
+              (error) => error.message,
+              'message',
+              contains('at most 10 groups'),
+            ),
+          ),
+        );
       });
 
       test('writes the manifest instead of publishing', () async {
@@ -1977,11 +2140,7 @@ void main() {
         when(() => argResults.wasParsed(any())).thenReturn(false);
         when(() => argResults.wasParsed('upload-from')).thenReturn(true);
         when(() => argResults.rest).thenReturn([]);
-        when(
-          () => shorebirdValidator.validatePreconditions(
-            checkUserIsAuthenticated: true,
-          ),
-        ).thenAnswer((_) async {});
+        stubValidatePreconditions(shorebirdValidator, signInOnly: true);
       });
 
       test(
@@ -2008,6 +2167,33 @@ void main() {
           ).called(1);
         },
       );
+
+      test('publishes nothing when signed out', () async {
+        final exception = UserNotAuthorizedException();
+        when(
+          () => shorebirdValidator.validatePreconditions(
+            checkUserIsAuthenticated: true,
+          ),
+        ).thenAnswer((_) async => throw exception);
+
+        expect(
+          await runScoped(
+            () => runWithOverrides(command.run),
+            values: {isJsonModeRef.overrideWith(() => false)},
+          ),
+          equals(ExitCode.noUser.code),
+        );
+        verifyNever(() => releaseBuildCheck.check(any()));
+        verifyNever(
+          () => codePushClientWrapper.createRelease(
+            appId: any(named: 'appId'),
+            version: any(named: 'version'),
+            flutterRevision: any(named: 'flutterRevision'),
+            flutterVersion: any(named: 'flutterVersion'),
+            platform: any(named: 'platform'),
+          ),
+        );
+      });
 
       test('publishes from the directory holding the manifest', () async {
         when(
@@ -3784,6 +3970,31 @@ Did you mean --release-version=1.0.0+1?''',
           );
         },
       );
+
+      test('fetches refs to find the version of an unknown commit', () async {
+        const hash = 'deadbeef';
+        var fetched = false;
+        when(() => argResults['flutter-version']).thenReturn(hash);
+        when(shorebirdFlutter.fetchRemoteRefs).thenAnswer((_) async {
+          fetched = true;
+        });
+        when(
+          () => shorebirdFlutter.resolveFlutterVersion(hash),
+        ).thenAnswer((_) async => fetched ? flutterVersion : null);
+        final laterFlutterVersion = Version(3, 23, 0);
+        when(
+          () => releaser.minimumFlutterVersion,
+        ).thenReturn(laterFlutterVersion);
+
+        await expectLater(
+          () => runWithOverrides(() => command.assertArgsAreValid(releaser)),
+          exitsWithError(
+            message: startsWith('At least Flutter $laterFlutterVersion'),
+            hint: isNotNull,
+          ),
+        );
+        verify(shorebirdFlutter.fetchRemoteRefs).called(1);
+      });
 
       group('when shorebird.yaml pins an old Flutter', () {
         late MockReleaser releaser;

@@ -775,11 +775,15 @@ class MachODiffer {
     pairTimestamps(removedDates, addedDates, 'Build date');
     pairTimestamps(removedTimes, addedTimes, 'Build time');
 
+    // Print the length, not the text: a literal is the app's own constant and
+    // can be a URL or an embedded key, and this output lands in CI logs.
     for (final added in addedOther) {
       differences.add(
         MachODifference(
           kind: MachODifferenceKind.cstringLiteralChanged,
-          description: 'C string literal added: "$added"',
+          description:
+              'C string literal added: '
+              'string(len=${added.length})',
         ),
       );
     }
@@ -788,7 +792,9 @@ class MachODiffer {
       differences.add(
         MachODifference(
           kind: MachODifferenceKind.cstringLiteralChanged,
-          description: 'C string literal removed: "$removed"',
+          description:
+              'C string literal removed: '
+              'string(len=${removed.length})',
         ),
       );
     }

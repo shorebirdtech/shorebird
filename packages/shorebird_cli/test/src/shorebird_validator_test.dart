@@ -101,6 +101,10 @@ void main() {
 
       test('throws UserNotAuthorizedException '
           'when user is not authenticated', () async {
+        const hint =
+            'If you already have an account, run `shorebird login` to sign '
+            "in.\nIf you don't have a Shorebird account, go to "
+            'https://console.shorebird.dev to create one.';
         when(() => auth.isAuthenticated).thenReturn(false);
         await expectLater(
           runWithOverrides(
@@ -118,21 +122,35 @@ void main() {
                 .having(
                   (e) => e.hint,
                   'hint',
-                  'If you already have an account, run `shorebird login` to '
-                      "sign in. If you don't have a Shorebird account, go to "
-                      'https://console.shorebird.dev to create one.',
+                  hint,
                 ),
           ),
         );
         verifyInOrder([
           () => logger.err('You must be logged in to run this command.'),
-          () => logger.info(
-            '''If you already have an account, run ${lightCyan.wrap('shorebird login')} to sign in.''',
-          ),
-          () => logger.info(
-            '''If you don't have a Shorebird account, go to ${link(uri: Uri.parse('https://console.shorebird.dev'))} to create one.''',
-          ),
+          () => logger.info(hint),
         ]);
+      });
+
+      test('names the dev console when talking to the dev server', () async {
+        when(() => auth.isAuthenticated).thenReturn(false);
+        when(
+          () => shorebirdEnv.hostedEnvironment,
+        ).thenReturn(devEnvironment);
+        await expectLater(
+          runWithOverrides(
+            () => shorebirdValidator.validatePreconditions(
+              checkUserIsAuthenticated: true,
+            ),
+          ),
+          throwsA(
+            isA<UserNotAuthorizedException>().having(
+              (e) => e.hint,
+              'hint',
+              contains('go to $devConsoleUrl to create one.'),
+            ),
+          ),
+        );
       });
 
       test('reports why a way of authenticating this environment was meant '
@@ -224,14 +242,13 @@ void main() {
             isA<UserNotAuthorizedException>().having(
               (e) => e.hint,
               'hint',
-              '$oidcHint $apiKeyHint',
+              '$oidcHint\n$apiKeyHint',
             ),
           ),
         );
         verifyInOrder([
           () => logger.err('You must be logged in to run this command.'),
-          () => logger.info(oidcHint),
-          () => logger.info(apiKeyHint),
+          () => logger.info('$oidcHint\n$apiKeyHint'),
         ]);
       });
 
@@ -273,7 +290,8 @@ void main() {
                     '''Unable to find shorebird.yaml. Are you in a shorebird app directory?''',
                   ),
                   () => logger.info(
-                    '''If you have not yet initialized your app, run ${lightCyan.wrap('shorebird init')} to get started.''',
+                    'If you have not yet initialized your app, run '
+                    '`shorebird init` to get started.',
                   ),
                 ]);
               },
@@ -292,6 +310,12 @@ void main() {
             test(
               '''prints error message and throws ShorebirdNotInitializedException''',
               () async {
+                const hint = '''
+To fix, update your pubspec.yaml to include the following:
+
+  flutter:
+    assets:
+      - shorebird.yaml # Add this line''';
                 await expectLater(
                   runWithOverrides(
                     () => shorebirdValidator.validatePreconditions(
@@ -309,8 +333,7 @@ void main() {
                         .having(
                           (e) => e.hint,
                           'hint',
-                          'Add shorebird.yaml to the flutter assets in your '
-                              'pubspec.yaml.',
+                          hint,
                         ),
                   ),
                 );
@@ -318,13 +341,7 @@ void main() {
                   () => logger.err(
                     '''Your pubspec.yaml does not have shorebird.yaml as a flutter asset.''',
                   ),
-                  () => logger.info('''
-To fix, update your pubspec.yaml to include the following:
-
-  flutter:
-    assets:
-      - shorebird.yaml # Add this line
-'''),
+                  () => logger.info(hint),
                 ]);
               },
             );
@@ -370,7 +387,8 @@ To fix, update your pubspec.yaml to include the following:
         ).called(1);
         verify(
           () => logger.info(
-            '''1 issue can be fixed automatically with ${lightCyan.wrap('shorebird doctor --fix')}.''',
+            '1 issue can be fixed automatically with '
+            '`shorebird doctor --fix`.',
           ),
         ).called(1);
       });
@@ -456,6 +474,9 @@ To fix, update your pubspec.yaml to include the following:
             ),
           ),
         );
+        verify(
+          () => logger.err('This command cannot run in the current context.'),
+        ).called(1);
       });
     });
 
@@ -511,7 +532,8 @@ To fix, update your pubspec.yaml to include the following:
               ).called(1);
               verify(
                 () => logger.info(
-                  '''Please re-run this command without the --flavor argument. The app id ${lightCyan.wrap('test')} will be used.''',
+                  'Re-run this command without the --flavor argument. '
+                  'The app id test will be used.',
                 ),
               ).called(1);
             });

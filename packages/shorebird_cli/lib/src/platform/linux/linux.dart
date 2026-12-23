@@ -32,6 +32,12 @@ class Linux {
   /// Linux executables do not have an intrinsic version number. Because of
   /// this, version info is stored in a json file at
   /// data/flutter_assets/version.json.
+  ///
+  /// This is the version the engine reports to Shorebird: `1.0.0+1`, or
+  /// `1.0.0` when the app has no build number, which Flutter then leaves out
+  /// of the file.
+  ///
+  /// Throws an [Exception] if the file is missing or has no version.
   String versionFromLinuxBundle({required Directory bundleRoot}) {
     final jsonFile = linuxBundleVersionFile(bundleRoot);
     if (!jsonFile.existsSync()) {
@@ -44,10 +50,26 @@ class Linux {
   }
 
   String _versionFromVersionJson(File versionJsonFile) {
-    final json =
-        jsonDecode(versionJsonFile.readAsStringSync()) as Map<String, dynamic>;
-    final version = json['version'] as String;
-    final buildNumber = json['build_number'] as String;
-    return '$version+$buildNumber';
+    final json = jsonDecode(versionJsonFile.readAsStringSync());
+    if (json case {'version': final String version}) {
+      final buildNumber = json['build_number'] as String? ?? '';
+      return buildNumber.isEmpty ? version : '$version+$buildNumber';
+    }
+    throw Exception(
+      'No version found in ${versionJsonFile.path}. '
+      'Check the version in your pubspec.yaml',
+    );
+  }
+
+  /// Whether the version file in [bundleRoot] has a build number, even an
+  /// empty one.
+  ///
+  /// Shorebird's Linux engine reads it without checking that it is there, and
+  /// crashes the app at launch when it isn't.
+  bool bundleHasBuildNumber({required Directory bundleRoot}) {
+    final json = jsonDecode(
+      linuxBundleVersionFile(bundleRoot).readAsStringSync(),
+    );
+    return json is Map && json['build_number'] != null;
   }
 }

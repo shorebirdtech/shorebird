@@ -14,9 +14,9 @@ import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/config/config.dart';
 import 'package:shorebird_cli/src/deployment_track.dart';
+import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/extensions/arg_results.dart';
 import 'package:shorebird_cli/src/extensions/directory.dart';
-import 'package:shorebird_cli/src/extensions/iterable.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/patch_diff_checker.dart';
@@ -45,25 +45,54 @@ String damagedReleaseArtifactHint(ReleaseType releaseType) =>
 /// If [zipFile] is not a readable zip (cut short, or damaged in storage),
 /// fails [progress] and throws a [CommandError] with
 /// [damagedReleaseArtifactHint], exiting with [ExitCode.software].
+///
+/// [useDitto] extracts a macOS app, which was archived with `ditto`. `ditto`
+/// fails the same way for a damaged zip as for a full disk, so any failure of
+/// it is reported, with its own words for why and a hint covering both.
 Future<void> extractReleaseArtifact({
   required File zipFile,
   required Directory outputDirectory,
   required ReleaseType releaseType,
   Progress? progress,
+  bool useDitto = false,
 }) async {
+  Never fail(String message, {required String hint}) {
+    progress?.fail();
+    throw CommandError(
+      message: message,
+      hint: hint,
+      exitCode: ExitCode.software,
+    );
+  }
+
+  if (useDitto) {
+    try {
+      await ditto.extract(
+        source: zipFile.path,
+        destination: outputDirectory.path,
+      );
+    } on Exception catch (error) {
+      fail(
+        'Could not extract the release artifact downloaded from Shorebird: '
+        '${'$error'.trimRight()}',
+        hint:
+            'If your disk is full, free up space and re-run. Otherwise: '
+            '${damagedReleaseArtifactHint(releaseType)}',
+      );
+    }
+    return;
+  }
+
   try {
     await artifactManager.extractZip(
       zipFile: zipFile,
       outputDirectory: outputDirectory,
     );
   } on ArchiveException catch (error) {
-    progress?.fail();
-    throw CommandError(
-      message:
-          'The release artifact downloaded from Shorebird is damaged: '
-          '${error.message}',
+    fail(
+      'The release artifact downloaded from Shorebird is damaged: '
+      '${error.message}',
       hint: damagedReleaseArtifactHint(releaseType),
-      exitCode: ExitCode.software,
     );
   }
 }
@@ -154,6 +183,11 @@ More info: ${linkPercentageUrl.toLink()}.
   /// command before building; Android patch builds read the release's object
   /// order (`<abi>/App.ref.link`) from it.
   Directory? releaseSupplementDirectory;
+
+  /// The release's primary artifact, as downloaded. Set by the patch command
+  /// before building the patch, but not for a build that only guesses which
+  /// release to patch.
+  File? releaseArchive;
 
   /// Additional gen_snapshot arguments needed to match the release's
   /// obfuscation flags. Used by Apple patchers for
@@ -592,20 +626,19 @@ More info: ${linkPercentageUrl.toLink()}.
     return File(p.join(shorebirdEnv.buildDirectory.path, 'patch-debug.zip'));
   }
 
-  /// Extracts the --build-name and --build-number from the --release-version
-  /// argument if it's provided. Given `--release-version=1.2.3+4`, this will
-  /// return `['--build-name=1.2.3', '--build-number=4']`, with the intent that
-  /// these values will be forwarded to the `flutter build` command.
+  /// The `--build-name` and `--build-number` that make `flutter build` use the
+  /// version of the release being patched instead of the one in pubspec.yaml,
+  /// which may have moved since. For `1.2.3+4`, returns
+  /// `['--build-name=1.2.3', '--build-number=4']`.
   ///
-  /// Because not all platform types support both --build-name and
-  /// --build-number, this needs to be handled in the platform-specific
-  /// patchers instead of at the patch command level.
+  /// Returns nothing if the user passed either flag, before or after `--`, or
+  /// if [releaseVersion] has no build number.
   ///
-  /// We do this because some platforms encode the build version in their
-  /// binaries (Android does this with .dex files). If a release and a patch
-  /// have different version numbers, our [PatchDiffChecker] to warn the user of
-  /// native changes, even though the user may not have actually changed any
-  /// code or dependencies.
+  /// Only for platforms whose release version is exactly what these flags set.
+  /// An Android release version can include a flavor's `versionNameSuffix`,
+  /// which Gradle would add a second time, and a Windows one is read from the
+  /// exe, whose version the app can set itself. An iOS app can too, so
+  /// `IosPatcher` checks the number against the release and leaves the name.
   ///
   /// Context: https://github.com/shorebirdtech/shorebird/issues/2270
   List<String> buildNameAndNumberArgsFromReleaseVersion(
@@ -615,22 +648,8 @@ More info: ${linkPercentageUrl.toLink()}.
       return [];
     }
 
-    // If the user provided --build-name or --build-number before the --, we
-    // don't want to override them.
-    if (argResults.options.containsAnyOf([
-      CommonArguments.buildNameArg.name,
-      CommonArguments.buildNumberArg.name,
-    ])) {
-      return [];
-    }
-
-    // If the user provided --build-name or --build-number after the --, we
-    // don't want to override them.
-    if (argResults.rest.any(
-      (a) =>
-          a.startsWith('--${CommonArguments.buildNameArg.name}') ||
-          a.startsWith('--${CommonArguments.buildNumberArg.name}'),
-    )) {
+    if (argResults.optionPresent(CommonArguments.buildNameArg.name) ||
+        argResults.optionPresent(CommonArguments.buildNumberArg.name)) {
       return [];
     }
 

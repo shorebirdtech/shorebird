@@ -15,11 +15,7 @@ import 'enterprise_fixtures.dart';
 class EnterpriseHarness {
   EnterpriseHarness() {
     when(() => argResults.rest).thenReturn([]);
-    when(
-      () => shorebirdValidator.validatePreconditions(
-        checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-      ),
-    ).thenAnswer((_) async {});
+    stubValidatePreconditions(shorebirdValidator, signInOnly: true);
     when(shorebirdEnv.getShorebirdYaml).thenReturn(null);
     when(() => shorebirdEnv.canAcceptUserInput).thenReturn(true);
     when(codePushClientWrapper.getEnterprises).thenAnswer(

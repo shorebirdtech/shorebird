@@ -1015,7 +1015,7 @@ void main() {
         );
 
         for (final nonOffset in const [
-          'add,x8,x8,S:__DATA,__const+0x4,',
+          'add,x8,x8,S:__DATA%2C__const+0x4,',
           'bl,+0x8,',
           'insn,0x52800020,',
           'ldr,x8,x8,G:_objc_msgSend,',

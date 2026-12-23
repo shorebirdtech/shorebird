@@ -215,122 +215,45 @@ void main() {
     });
 
     group('buildNameAndNumberArgsFromReleaseVersion', () {
-      late ArgResults argResults;
-      setUp(() {
-        argResults = MockArgResults();
-        when(() => argResults.options).thenReturn([]);
+      // Parsed by the real command, whose --build-number has a default.
+      List<String> versionArgs(
+        String? releaseVersion, {
+        List<String> userArgs = const [],
+      }) {
+        final argParser = PatchCommand().argParser;
+        return _TestPatcher(
+          argParser: argParser,
+          argResults: argParser.parse(['linux', ...userArgs]),
+          flavor: null,
+          target: null,
+        ).buildNameAndNumberArgsFromReleaseVersion(releaseVersion);
+      }
+
+      test('returns --build-name and --build-number', () {
+        expect(
+          versionArgs('1.2.3+4'),
+          equals(['--build-name=1.2.3', '--build-number=4']),
+        );
       });
 
-      group('when releaseVersion is not specified', () {
-        test('returns an empty list', () {
-          expect(
-            _TestPatcher(
-              argParser: MockArgParser(),
-              argResults: MockArgResults(),
-              flavor: null,
-              target: null,
-            ).buildNameAndNumberArgsFromReleaseVersion(null),
-            isEmpty,
-          );
-        });
+      test('returns nothing without a release version', () {
+        expect(versionArgs(null), isEmpty);
       });
 
-      group('when an invalid --release-version is specified', () {
-        test('returns an empty list', () {
-          expect(
-            _TestPatcher(
-              argParser: MockArgParser(),
-              argResults: argResults,
-              flavor: null,
-              target: null,
-            ).buildNameAndNumberArgsFromReleaseVersion('invalid'),
-            isEmpty,
-          );
-        });
+      test('returns nothing when the version has no build number', () {
+        expect(versionArgs('1.2.3'), isEmpty);
       });
 
-      group('when a valid --release-version is specified', () {
-        group('when --build-name is specified', () {
-          setUp(() {
-            when(() => argResults.rest).thenReturn(['--build-name=foo']);
-          });
-
-          test('returns an empty list', () {
-            expect(
-              _TestPatcher(
-                argParser: MockArgParser(),
-                argResults: argResults,
-                flavor: null,
-                target: null,
-              ).buildNameAndNumberArgsFromReleaseVersion('1.2.3+4'),
-              isEmpty,
-            );
-          });
+      for (final userArgs in [
+        ['--build-name=9.9.9'],
+        ['--build-number', '42'],
+        ['--', '--build-name=9.9.9'],
+        ['--', '--build-number', '42'],
+      ]) {
+        test('returns nothing when the user passed ${userArgs.join(' ')}', () {
+          expect(versionArgs('1.2.3+4', userArgs: userArgs), isEmpty);
         });
-
-        group('when --build-number is specified', () {
-          setUp(() {
-            when(() => argResults.rest).thenReturn(['--build-number=42']);
-          });
-
-          test('returns an empty list', () {
-            expect(
-              _TestPatcher(
-                argParser: MockArgParser(),
-                argResults: argResults,
-                flavor: null,
-                target: null,
-              ).buildNameAndNumberArgsFromReleaseVersion('1.2.3+4'),
-              isEmpty,
-            );
-          });
-        });
-
-        group('when neither --build-name nor --build-number are specified', () {
-          test('returns --build-name and --build-number', () {
-            when(() => argResults.rest).thenReturn([]);
-
-            expect(
-              _TestPatcher(
-                argParser: MockArgParser(),
-                argResults: argResults,
-                flavor: null,
-                target: null,
-              ).buildNameAndNumberArgsFromReleaseVersion('1.2.3+4'),
-              equals(['--build-name=1.2.3', '--build-number=4']),
-            );
-          });
-        });
-
-        group('when build-name and build-number were parsed as options', () {
-          setUp(() {
-            when(
-              () => argResults.wasParsed(CommonArguments.buildNameArg.name),
-            ).thenReturn(true);
-            when(
-              () => argResults.wasParsed(CommonArguments.buildNumberArg.name),
-            ).thenReturn(true);
-            when(() => argResults.options).thenReturn([
-              'release-version',
-              'build-name',
-              'build-number',
-              'platforms',
-            ]);
-          });
-
-          test('returns an empty list', () {
-            expect(
-              _TestPatcher(
-                argParser: MockArgParser(),
-                argResults: argResults,
-                flavor: null,
-                target: null,
-              ).buildNameAndNumberArgsFromReleaseVersion('1.2.3+4'),
-              isEmpty,
-            );
-          });
-        });
-      });
+      }
     });
 
     group('uploadPatchArtifacts', () {

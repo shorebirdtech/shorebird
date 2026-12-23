@@ -29,11 +29,12 @@
 //                      only if they check under it.
 //   --require-never-run-check
 //                      Fail if an engine that is built and never run doesn't
-//                      check for updates ("Built, never run" below). The
-//                      Flutter release gate passes it for its candidate.
-//                      Without it a Flutter that doesn't check is reported
-//                      and let through: the one the CLI pins may predate
-//                      shorebirdtech/flutter#469.
+//                      check for updates ("Built, never run" below). e2e.yaml
+//                      passes it unless its never_run_check input is false,
+//                      as the Flutter release gate sets it for a respin of a
+//                      line from before shorebirdtech/flutter#469. Without it
+//                      a Flutter that doesn't check is reported and let
+//                      through.
 //
 // Module versions (the default): the module is released as 1.0.0+1. Both
 // hosts boot the patch, A keeps it once updated to a new version, and each
@@ -55,8 +56,6 @@
 //   - a patch rolled back on the server is gone on the next launch.
 // Each launch's patch check must name the patch it loaded. Engines from
 // 3.50.1 until shorebirdtech/flutter#469 check only once an engine runs.
-// TODO(eseidel): require the check on every run, and drop the flag, once the
-// Flutter the CLI pins has #469.
 // The host versions leg skips this: its older Flutter reports success when
 // the engine is built, so it has no pause to check.
 //
@@ -70,21 +69,45 @@
 //   - an engine run at once, then a second engine built and run once the
 //     update check has finished. The second must run the same code as the
 //     first: one patch per process (shorebirdtech/flutter#470).
-// Both are required on every Flutter the leg runs. On a Flutter from before
-// #469 the late run's engine starts no check before it runs, so the run
-// shows only that a late run checks, boots what it was built with and
-// reports success; and an Android engine already picks its patch once per
-// process, so the second engine's row guards against that changing.
+//   - an engine group: an engine made by a FlutterEngineGroup and run, then,
+//     once the update check has finished, a second spawned from the group.
+//     A spawned engine shares the first's isolate group, so it can only run
+//     what the first does: the row checks that spawning runs and leaves the
+//     process updating, not how a patch is picked;
+//   - an engine destroyed and recreated: an engine run and destroyed at once,
+//     in the same main-thread call, while its update check is still going
+//     (a row checks it hadn't ended), and a new one built and run. The new
+//     one must run the release, and the update check must still finish;
+//   - started in the background with no screen: a BroadcastReceiver builds
+//     and runs an engine, with no activity. It must run the release, finish
+//     its update check and report launch success;
+//   - an entrypoint that fails to run: an engine told to run a Dart
+//     entrypoint the app doesn't have. The engine must say it couldn't find
+//     it, run nothing, keep the process alive and finish its update check.
+// All are required on every Flutter the leg runs, apart from the failed
+// entrypoint's update check, which is required as the never-run one is: an
+// engine from before shorebirdtech/flutter#469 checks only once Dart runs.
+// On a Flutter from before #469 the late run's engine starts no check before
+// it runs, so the run shows only that a late run checks, boots what it was
+// built with and reports success; and an Android engine already picks its
+// patch once per process, so the second engine's and the recreated engine's
+// rows guard against that changing.
+//
+// auto_update: false: host C embeds a copy of the release's AAR whose bundled
+// shorebird.yaml says `auto_update: false`, as a customer who checks for
+// updates from their own code ships. With patch 1 published, a launch must
+// report launch success, which only an updater that read that shorebird.yaml
+// does, and send no patch check, and the next must still boot the release.
+// (The pinned engine logs nothing when it decides not to start the check.)
 //
 // Host versions (--host-versions): the module is released as host A's
 // version. A boots the patch; B, a version with no release, keeps running
 // what it shipped, as does A once updated to a version with no release.
 //
 // Prerequisites: those of boot_recovery_e2e.dart's android mode (the CLI's
-// `shorebird` on PATH and signed in, a booted emulator adb sees, Java), and
-// the Android SDK at ANDROID_HOME.
+// `shorebird` on PATH and signed in, a booted emulator adb sees, Java), the
+// Android SDK at ANDROID_HOME, and zip.
 
-import 'dart:convert';
 import 'dart:io';
 
 import 'e2e_helpers.dart';
@@ -111,6 +134,9 @@ class Host {
 const hostA = Host('A', 'com.example.host_a', '3.1.0', 31);
 const hostB = Host('B', 'com.example.host_b', '5.2.0', 52);
 
+/// Embeds the release's AAR with `auto_update: false` in its shorebird.yaml.
+const hostC = Host('C', 'com.example.host_c', '6.0.0', 60);
+
 /// The host activity that builds a FlutterEngine and never runs it.
 const neverRunActivity = 'com.example.host.NeverRunActivity';
 
@@ -125,9 +151,39 @@ const lateRunActivity = 'com.example.host.LateRunActivity';
 /// runs a second when it is started again.
 const secondEngineActivity = 'com.example.host.SecondEngineActivity';
 
+/// The host activity that runs an engine made by a FlutterEngineGroup, and
+/// spawns and runs a second from the group when it is started again.
+const engineGroupActivity = 'com.example.host.EngineGroupActivity';
+
+/// The host activity that builds and runs a FlutterEngine, destroys it at
+/// once, and builds and runs a new one.
+const recreateActivity = 'com.example.host.RecreateActivity';
+
 /// What each two-part activity prints just before its second part runs Dart.
 const lateRunRunning = 'e2e-late-run: running';
 const secondEngineRunning = 'e2e-second-engine: running engine 2';
+const engineGroupRunning = 'e2e-engine-group: running engine 2';
+
+/// What [recreateActivity] prints between destroying engine 1 and building
+/// engine 2.
+const recreateRunning = 'e2e-recreate: running engine 2';
+
+/// The host's receiver that builds and runs a FlutterEngine with no activity.
+const backgroundReceiver = 'com.example.host.BackgroundReceiver';
+
+/// The host activity that builds a FlutterEngine and tells it to run a Dart
+/// entrypoint the app doesn't have.
+const badEntrypointActivity = 'com.example.host.BadEntrypointActivity';
+
+/// What [badEntrypointActivity] prints just before it asks for the entrypoint.
+const badEntrypointRunning = 'e2e-bad-entrypoint: running';
+
+/// What the engine logs when the entrypoint it was told to run isn't there
+/// (runtime/dart_isolate.cc `InvokeMainEntrypoint`).
+const noEntrypointLine = 'Could not resolve main entrypoint function.';
+
+/// What the updater logs when a launch reports success.
+const launchSuccessLine = 'Reporting successful launch';
 
 /// How long to look for a never-run launch's patch check when the Flutter may
 /// not make one, so a Flutter that doesn't costs little. One that must gets
@@ -176,7 +232,7 @@ Future<void> main(List<String> args) async {
       requireNeverRunCheck: requireNeverRunCheck,
     ),
     tearDown: () async {
-      for (final host in [hostA, hostB]) {
+      for (final host in [hostA, hostB, hostC]) {
         await Process.run('adb', ['uninstall', host.id]);
       }
       // On a cancel, Gradle and the CLI may still be writing under it.
@@ -236,6 +292,16 @@ Future<void> run(
       () async => apks[host] = await buildHost(project, host),
     );
   }
+  if (!hostVersions) {
+    // Last: it edits the AAR the other hosts embed. `patch` rebuilds it.
+    await turnOffAutoUpdate(module);
+    await timed(
+      'build host ${hostC.name}',
+      () async => apks[hostC] = await buildHost(project, hostC),
+    );
+    await Process.run('adb', ['uninstall', hostC.id]);
+    await sh(work, 'adb', ['install', apks[hostC]!.path]);
+  }
 
   for (final host in [hostA, hostB]) {
     await Process.run('adb', ['uninstall', host.id]);
@@ -267,8 +333,27 @@ Future<void> run(
     await checkLateRun(hostB);
     // Each starts B back on the release, with patch 1 not yet downloaded.
     await reinstall(apks[hostB]!);
-    await checkSecondEngine(hostB);
+    await checkTwoEngines(
+      hostB,
+      'second engine',
+      secondEngineActivity,
+      secondEngineRunning,
+    );
     await reinstall(apks[hostB]!);
+    await checkTwoEngines(
+      hostB,
+      'engine group',
+      engineGroupActivity,
+      engineGroupRunning,
+    );
+    await reinstall(apks[hostB]!);
+    await checkRecreated(hostB);
+    await reinstall(apks[hostB]!);
+    await checkBackground(hostB);
+    await reinstall(apks[hostB]!);
+    await checkBadEntrypoint(hostB, mustCheck: requireNeverRunCheck);
+    await reinstall(apks[hostB]!);
+    await checkNoAutoUpdate(hostC);
   }
   for (final host in [hostA, hostB]) {
     // updateAndBoot throws on a failed update, so with host versions B's
@@ -440,43 +525,34 @@ Future<bool> launchNeverRun(
   var log = 'host ${host.name} exited at launch';
   if (pid != null) {
     try {
-      final stopwatch = Stopwatch()..start();
-      var done = false;
-      while (!done) {
-        await Future<void>.delayed(const Duration(milliseconds: 500));
-        log = await dumpLog(pid);
-        final limit = mustCheck || log.contains(patchCheckLine)
-            ? updateTimeout
-            : optionalCheckTimeout;
+      log = await followAndroidLog(
+        pid,
         // The check may finish before the host logs that the engine is built.
-        done =
-            stopwatch.elapsed > limit ||
+        until: (log) =>
             log.contains('Update thread finished') &&
-                log.contains(neverRunBuilt);
-      }
+            log.contains(neverRunBuilt),
+        limit: (log) => checkLimit(log, mustCheck: mustCheck),
+      );
     } finally {
       await stopAndroidApp(host.id);
     }
   }
   final name = neverRunName(host, when);
-  String seen(String line) => log.contains(line) ? 'logged' : 'not logged';
   check(name, 'built', log.contains(neverRunBuilt) ? 'built' : 'not built');
   if (loaded != null) {
-    check('$name: launch start', 'logged', seen('Reporting launch start'));
-    check('$name: launch paused', 'logged', seen('Reporting launch paused.'));
+    check('$name: launch start', 'logged', seen(log, 'Reporting launch start'));
     check(
-      '$name: launch success',
-      'not logged',
-      seen('Reporting successful launch'),
+      '$name: launch paused',
+      'logged',
+      seen(log, 'Reporting launch paused.'),
     );
+    check('$name: launch success', 'not logged', seen(log, launchSuccessLine));
   }
   final patchCheck = RegExp(
     '$patchCheckLine: (.*)',
   ).firstMatch(log)?.group(1);
   if (patchCheck == null && !mustCheck) {
-    results.add(
-      '| $name: patch check | (not required on this Flutter) | none | - |',
-    );
+    notRequired('$name: patch check');
   } else {
     check(
       '$name: patch check current_patch_number',
@@ -490,19 +566,26 @@ Future<bool> launchNeverRun(
     );
   }
   if (patchCheck != null) {
-    check(
-      '$name: update check',
-      'finished',
-      log.contains('Update failed')
-          ? 'failed'
-          : log.contains('Update thread finished')
-          ? 'finished'
-          : 'not finished',
-    );
+    check('$name: update check', 'finished', updateResult(log));
   }
   if (failed) print('$name: its output:\n$log');
   return patchCheck != null;
 }
+
+/// How long to wait for an update check to end in [log]: [updateTimeout] if
+/// one must be made ([mustCheck]) or was sent, else [optionalCheckTimeout].
+Duration checkLimit(String log, {required bool mustCheck}) =>
+    mustCheck || log.contains(patchCheckLine)
+    ? updateTimeout
+    : optionalCheckTimeout;
+
+/// Records row [name] as not required on this Flutter, with nothing seen.
+void notRequired(String name) =>
+    results.add('| $name | (not required on this Flutter) | none | - |');
+
+/// Whether [log] contains [line], for a row.
+String seen(String log, String line) =>
+    log.contains(line) ? 'logged' : 'not logged';
 
 /// Installs host B's [apk] afresh, with no updater state.
 Future<void> reinstall(File apk) async {
@@ -526,39 +609,50 @@ Future<void> checkLateRun(Host host) async {
         ? null
         : false,
     marker: lateRunRunning,
-    done: (log, after) =>
-        labelIn(after) != null &&
-        updateEnded(log) &&
-        log.contains('Reporting successful launch'),
+    done: ranAndUpdated,
   );
-  final after = log.split(lateRunRunning).skip(1).join(lateRunRunning);
-  check('$name: runs', 'release', labelIn(after) ?? '(no label after the run)');
-  check('$name: update check', 'finished', updateResult(log));
-  check(
-    '$name: launch success',
-    'logged',
-    log.contains('Reporting successful launch') ? 'logged' : 'not logged',
+  checkRanAndUpdated(
+    name,
+    log,
+    log.split(lateRunRunning).skip(1).join(lateRunRunning),
   );
-  if (results.any((r) => r.contains(name) && r.endsWith('❌ |'))) {
-    print('$name: its output:\n$log');
-  }
   await checkLaunch(host, '$name: next launch', 'patch');
 }
 
-/// With patch 1 just published and [host] on its release:
-/// [secondEngineActivity] builds and runs an engine, then, once the update
-/// check has downloaded the patch, builds and runs a second. Both must run
-/// the release, and the next launch must boot the patch.
-Future<void> checkSecondEngine(Host host) async {
-  final name = 'host ${host.name} second engine';
+/// Whether [ran] (the part of [log] after the engine runs) printed a label,
+/// and [log] shows the update check ended and a launch success.
+bool ranAndUpdated(String log, String ran) =>
+    labelIn(ran) != null && updateEnded(log) && log.contains(launchSuccessLine);
+
+/// Records, as rows [name], that [ran] (the part of [log] after the engine
+/// runs) printed the release's label, and [log] an update check that finished
+/// and a launch success. Prints [log] if one failed.
+void checkRanAndUpdated(String name, String log, String ran) {
+  check('$name: runs', 'release', labelIn(ran) ?? '(no label after the run)');
+  check('$name: update check', 'finished', updateResult(log));
+  check('$name: launch success', 'logged', seen(log, launchSuccessLine));
+  printIfFailed(name, log);
+}
+
+/// With patch 1 just published and [host] on its release: [activity] builds
+/// and runs an engine, then, when started again once the update check has
+/// ended, prints [marker] and runs a second engine. Both engines must run the
+/// release, and the next launch must boot the patch. [shape] names the rows.
+Future<void> checkTwoEngines(
+  Host host,
+  String shape,
+  String activity,
+  String marker,
+) async {
+  final name = 'host ${host.name} $shape';
   final log = await launchTwoPart(
     host,
-    secondEngineActivity,
+    activity,
     ready: (log) => labelIn(log) != null && updateEnded(log) ? true : null,
-    marker: secondEngineRunning,
+    marker: marker,
     done: (log, after) => labelIn(after) != null,
   );
-  final parts = log.split(secondEngineRunning);
+  final parts = log.split(marker);
   check(
     '$name: engine 1 runs',
     'release',
@@ -575,12 +669,224 @@ Future<void> checkSecondEngine(Host host) async {
     'release',
     parts.length < 2
         ? '(engine 2 never ran)'
-        : labelIn(parts.skip(1).join(secondEngineRunning)) ?? '(no label)',
+        : labelIn(parts.skip(1).join(marker)) ?? '(no label)',
   );
+  printIfFailed(name, log);
+  await checkLaunch(host, '$name: next launch', 'patch');
+}
+
+/// With patch 1 just published and [host] on its release: [recreateActivity]
+/// runs an engine, destroys it in the same call, prints [recreateRunning],
+/// and builds and runs a new one. The update check must not have ended by
+/// the destroy (else the row tests nothing), the new engine must run the
+/// release, the check must still finish, and the next launch must boot the
+/// patch.
+Future<void> checkRecreated(Host host) async {
+  final name = 'host ${host.name} engine destroyed and recreated';
+  final pid = await startAndroidApp(host.id, activity: recreateActivity);
+  var log = 'host ${host.name} exited at launch';
+  if (pid != null) {
+    try {
+      log = await followAndroidLog(
+        pid,
+        until: (log) =>
+            labelIn(log.split(recreateRunning).skip(1).join()) != null &&
+            updateEnded(log),
+        limit: (_) => updateTimeout,
+      );
+    } finally {
+      await stopAndroidApp(host.id);
+    }
+  }
+  final parts = log.split(recreateRunning);
+  check(
+    '$name: update check when engine 1 is destroyed',
+    'not finished',
+    parts.length < 2 ? '(never destroyed)' : updateResult(parts.first),
+  );
+  check(
+    '$name: engine 2 runs',
+    'release',
+    parts.length < 2
+        ? '(engine 2 never ran)'
+        : labelIn(parts.skip(1).join(recreateRunning)) ?? '(no label)',
+  );
+  check('$name: update check', 'finished', updateResult(log));
+  printIfFailed(name, log);
+  await checkLaunch(host, '$name: next launch', 'patch');
+}
+
+/// With patch 1 just published and [host] on its release: [backgroundReceiver]
+/// builds and runs an engine with no activity. It must run the release,
+/// finish its update check and report launch success, and the next launch
+/// must boot the patch.
+Future<void> checkBackground(Host host) async {
+  final name = 'host ${host.name} started in the background';
+  // -f 32 (FLAG_INCLUDE_STOPPED_PACKAGES): a freshly installed app is in the
+  // stopped state, and gets no broadcast without it. `am broadcast` returns
+  // only once the receiver finishes its goAsync hold, so it isn't awaited:
+  // the log is read while the hold keeps the process alive.
+  final broadcast = await Process.start('adb', [
+    'shell',
+    'am',
+    'broadcast',
+    '-f',
+    '32',
+    '-n',
+    '${host.id}/$backgroundReceiver',
+  ]);
+  var log = 'host ${host.name} never started';
+  try {
+    final pid = await waitForAndroidApp(
+      host.id,
+      running: true,
+      timeout: const Duration(seconds: 10),
+    );
+    if (pid != null) {
+      try {
+        log = await followAndroidLog(
+          pid,
+          until: (log) => ranAndUpdated(log, log),
+          limit: (_) => updateTimeout,
+        );
+      } finally {
+        await stopAndroidApp(host.id);
+      }
+    }
+  } finally {
+    broadcast.kill();
+    await broadcast.exitCode;
+  }
+  checkRanAndUpdated(name, log, log);
+  await checkLaunch(host, '$name: next launch', 'patch');
+}
+
+/// With patch 1 just published and [host] on its release:
+/// [badEntrypointActivity] builds an engine and asks it to run a Dart
+/// entrypoint the app doesn't have. The engine must say it couldn't resolve
+/// it, run nothing, and leave the process alive, and the update check must
+/// finish, so the next launch boots the patch. No patch check fails the run
+/// only if [mustCheck], as for a never-run engine.
+Future<void> checkBadEntrypoint(Host host, {required bool mustCheck}) async {
+  final name = 'host ${host.name} entrypoint fails to run';
+  final pid = await startAndroidApp(host.id, activity: badEntrypointActivity);
+  var log = 'host ${host.name} exited at launch';
+  var alive = false;
+  if (pid != null) {
+    try {
+      await followAndroidLog(
+        pid,
+        until: (log) => updateEnded(log) && log.contains(noEntrypointLine),
+        limit: (log) => checkLimit(log, mustCheck: mustCheck),
+      );
+      // Long enough for a late fallback to main, or a crash after the failed
+      // run, to show.
+      await Future<void>.delayed(const Duration(seconds: 3));
+      log = await dumpAndroidLog(pid);
+      alive =
+          await waitForAndroidApp(
+            host.id,
+            running: true,
+            timeout: Duration.zero,
+          ) ==
+          pid;
+    } finally {
+      await stopAndroidApp(host.id);
+    }
+  }
+  check('$name: entrypoint not found', 'logged', seen(log, noEntrypointLine));
+  check('$name: runs', 'nothing', labelIn(log) ?? 'nothing');
+  check('$name: process', 'alive', alive ? 'alive' : 'gone');
+  final checked = log.contains(patchCheckLine);
+  if (!checked && !mustCheck) {
+    notRequired('$name: update check');
+  } else {
+    check('$name: update check', 'finished', updateResult(log));
+  }
+  printIfFailed(name, log);
+  await checkLaunch(
+    host,
+    '$name: next launch',
+    'patch',
+    ran: checked || mustCheck,
+  );
+}
+
+/// With patch 1 just published: [host], built with `auto_update: false`, must
+/// report launch success (so its updater is configured and running, not
+/// failed) and send no patch check, and so its next launch still boots the
+/// release.
+Future<void> checkNoAutoUpdate(Host host) async {
+  final name = 'host ${host.name} auto_update: false';
+  final pid = await startAndroidApp(host.id, activity: hostActivity);
+  var log = 'host ${host.name} exited at launch';
+  if (pid != null) {
+    try {
+      await followAndroidLog(
+        pid,
+        until: (log) =>
+            labelIn(log) != null &&
+            (log.contains(launchSuccessLine) || log.contains(patchCheckLine)),
+        limit: (_) => bootTimeout,
+      );
+      // An updater that checks anyway sends it within a second or two.
+      await Future<void>.delayed(const Duration(seconds: 3));
+      log = await dumpAndroidLog(pid);
+    } finally {
+      await stopAndroidApp(host.id);
+    }
+  }
+  check('$name: runs', 'release', labelIn(log) ?? '(no label)');
+  check('$name: launch success', 'logged', seen(log, launchSuccessLine));
+  check(
+    '$name: patch check',
+    'none',
+    log.contains(patchCheckLine) ? 'sent' : 'none',
+  );
+  printIfFailed(name, log);
+  // What a user sees: patch 1 is published, and the app still runs the
+  // release.
+  await checkLaunch(host, '$name: next launch', 'release');
+}
+
+/// Prints [log] when a row named [name] failed, since a row alone doesn't
+/// say why.
+void printIfFailed(String name, String log) {
   if (results.any((r) => r.contains(name) && r.endsWith('❌ |'))) {
     print('$name: its output:\n$log');
   }
-  await checkLaunch(host, '$name: next launch', 'patch');
+}
+
+/// Sets `auto_update: false` in the shorebird.yaml bundled in [module]'s
+/// release AAR, in place, as a customer who checks from their own code ships
+/// it. Gradle reads a local Maven repo's files directly, so the next host
+/// built embeds it.
+Future<void> turnOffAutoUpdate(Directory module) async {
+  final yaml = await bundledShorebirdYaml(module);
+  final edited = RegExp('^auto_update:', multiLine: true).hasMatch(yaml)
+      ? yaml.replaceFirst(
+          RegExp(r'^auto_update:.*$', multiLine: true),
+          'auto_update: false',
+        )
+      : '${yaml.endsWith('\n') ? yaml : '$yaml\n'}auto_update: false\n';
+  final staging = Directory('${work.path}/aar_edit');
+  File('${staging.path}/assets/flutter_assets/shorebird.yaml')
+    ..parent.createSync(recursive: true)
+    ..writeAsStringSync(edited);
+  // Replaces that one entry, as `unzip` (bundledShorebirdYaml) reads it.
+  await sh(staging, 'zip', [
+    releaseAar(module).path,
+    'assets/flutter_assets/shorebird.yaml',
+  ]);
+  check(
+    "auto_update in host ${hostC.name}'s AAR",
+    'false',
+    RegExp(
+          r'^auto_update: *(\S+)',
+          multiLine: true,
+        ).firstMatch(await bundledShorebirdYaml(module))?.group(1) ??
+        '(none)',
+  );
 }
 
 /// Whether [log] shows an update check that ended, finished or failed.
@@ -611,16 +917,11 @@ Future<String> launchTwoPart(
   final pid = await startAndroidApp(host.id, activity: activity);
   if (pid == null) return 'host ${host.name} exited at launch';
   try {
-    var log = '';
-    final stopwatch = Stopwatch()..start();
-    while (true) {
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      log = await dumpLog(pid);
-      final state = ready(log);
-      if (state ?? false) break;
-      final limit = state == null ? updateTimeout : optionalCheckTimeout;
-      if (stopwatch.elapsed > limit) break;
-    }
+    await followAndroidLog(
+      pid,
+      until: (log) => ready(log) ?? false,
+      limit: (log) => ready(log) == null ? updateTimeout : optionalCheckTimeout,
+    );
     // The activity is singleTop: this reaches its onNewIntent.
     await sh(work, 'adb', [
       'shell',
@@ -629,14 +930,13 @@ Future<String> launchTwoPart(
       '-n',
       '${host.id}/$activity',
     ]);
-    stopwatch.reset();
-    while (stopwatch.elapsed < updateTimeout) {
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      log = await dumpLog(pid);
-      final after = log.split(marker).skip(1).join(marker);
-      if (log.contains(marker) && done(log, after)) break;
-    }
-    return log;
+    return await followAndroidLog(
+      pid,
+      until: (log) =>
+          log.contains(marker) &&
+          done(log, log.split(marker).skip(1).join(marker)),
+      limit: (_) => updateTimeout,
+    );
   } finally {
     await stopAndroidApp(host.id);
   }
@@ -644,19 +944,6 @@ Future<String> launchTwoPart(
 
 /// The start of the line the updater logs with each patch check it sends.
 const patchCheckLine = 'Sending patch check request';
-
-/// Everything process [pid] has logged so far. A dump, not a followed logcat:
-/// logd files lines by timestamp, and a follower skips one filed behind what
-/// it already read.
-Future<String> dumpLog(String pid) async {
-  final dump = await Process.run(
-    'adb',
-    ['logcat', '-d', '--pid=$pid'],
-    stdoutEncoding: const Utf8Codec(allowMalformed: true),
-  );
-  if (dump.exitCode != 0) throw Exception('adb logcat -d: ${dump.stderr}');
-  return dump.stdout as String;
-}
 
 /// Records whether the update check in [log] finished, rather than failing
 /// (a network error or a server error), so that "no patch" is the server's
@@ -710,18 +997,21 @@ void checkPatchCheck(
 
 /// The generated (bundled) shorebird.yaml in the AAR the release built.
 Future<String> bundledShorebirdYaml(Directory module) async {
-  final aar = File(
-    '${module.path}/build/host/outputs/repo/com/example/e2e_module/'
-    'flutter_release/1.0/flutter_release-1.0.aar',
-  );
   final result = await Process.run('unzip', [
     '-p',
-    aar.path,
+    releaseAar(module).path,
     'assets/flutter_assets/shorebird.yaml',
   ]);
   if (result.exitCode != 0) throw Exception('unzip: ${result.stderr}');
   return result.stdout as String;
 }
+
+/// The AAR `shorebird release aar` (or `patch aar`, which rebuilds it) left
+/// in [module]'s local Maven repo.
+File releaseAar(Directory module) => File(
+  '${module.path}/build/host/outputs/repo/com/example/e2e_module/'
+  'flutter_release/1.0/flutter_release-1.0.aar',
+);
 
 /// Writes a native Android app that embeds the module's release AAR from its
 /// local Maven repo, as `shorebird release aar` tells customers to, and opens
@@ -832,6 +1122,19 @@ dependencies {
             android:name="$secondEngineActivity"
             android:exported="true"
             android:launchMode="singleTop" />
+        <activity
+            android:name="$engineGroupActivity"
+            android:exported="true"
+            android:launchMode="singleTop" />
+        <activity
+            android:name="$recreateActivity"
+            android:exported="true" />
+        <activity
+            android:name="$badEntrypointActivity"
+            android:exported="true" />
+        <receiver
+            android:name="$backgroundReceiver"
+            android:exported="true" />
     </application>
 </manifest>
 ''',
@@ -933,6 +1236,133 @@ public class SecondEngineActivity extends Activity {
     }
 }
 ''',
+    'app/src/main/java/com/example/host/EngineGroupActivity.java':
+        '''
+package com.example.host;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.os.Bundle;
+import android.util.Log;
+import io.flutter.embedding.engine.FlutterEngine;
+import io.flutter.embedding.engine.FlutterEngineGroup;
+
+// Runs an engine made by a FlutterEngineGroup, and spawns and runs a second
+// from the group, in the same process, when started again.
+public class EngineGroupActivity extends Activity {
+    private FlutterEngineGroup group;
+    private FlutterEngine first;
+    private FlutterEngine second;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        group = new FlutterEngineGroup(this);
+        first = group.createAndRunDefaultEngine(this);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (second != null) return;
+        Log.i("e2e", "$engineGroupRunning");
+        second = group.createAndRunDefaultEngine(this);
+    }
+}
+''',
+    'app/src/main/java/com/example/host/RecreateActivity.java':
+        '''
+package com.example.host;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.util.Log;
+import io.flutter.embedding.engine.FlutterEngine;
+import io.flutter.embedding.engine.dart.DartExecutor.DartEntrypoint;
+
+// Builds and runs a FlutterEngine, destroys it in the same call, while the
+// update check it started is still going, and builds and runs a new one, in
+// the same process.
+public class RecreateActivity extends Activity {
+    private FlutterEngine engine;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        engine = new FlutterEngine(this);
+        engine.getDartExecutor().executeDartEntrypoint(
+            DartEntrypoint.createDefault());
+        engine.destroy();
+        engine = new FlutterEngine(this);
+        Log.i("e2e", "$recreateRunning");
+        engine.getDartExecutor().executeDartEntrypoint(
+            DartEntrypoint.createDefault());
+    }
+}
+''',
+    'app/src/main/java/com/example/host/BackgroundReceiver.java': '''
+package com.example.host;
+
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Log;
+import io.flutter.embedding.engine.FlutterEngine;
+import io.flutter.embedding.engine.dart.DartExecutor.DartEntrypoint;
+
+// Builds and runs a FlutterEngine from a broadcast, with no activity and so
+// no screen. It holds the broadcast open (goAsync) so the process isn't
+// treated as idle while the update check runs; 50 s is under the 60 s a
+// background broadcast may take.
+public class BackgroundReceiver extends BroadcastReceiver {
+    private static FlutterEngine engine;
+
+    @Override
+    public void onReceive(Context context, Intent intent) {
+        if (engine != null) return;
+        final PendingResult pending = goAsync();
+        engine = new FlutterEngine(context.getApplicationContext());
+        Log.i("e2e", "e2e-background: running");
+        engine.getDartExecutor().executeDartEntrypoint(
+            DartEntrypoint.createDefault());
+        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                pending.finish();
+            }
+        }, 50000);
+    }
+}
+''',
+    'app/src/main/java/com/example/host/BadEntrypointActivity.java':
+        '''
+package com.example.host;
+
+import android.app.Activity;
+import android.os.Bundle;
+import android.util.Log;
+import io.flutter.FlutterInjector;
+import io.flutter.embedding.engine.FlutterEngine;
+import io.flutter.embedding.engine.dart.DartExecutor.DartEntrypoint;
+
+// Builds a FlutterEngine and asks it to run a Dart entrypoint the app doesn't
+// have, so no Dart runs.
+public class BadEntrypointActivity extends Activity {
+    private FlutterEngine engine;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        engine = new FlutterEngine(this);
+        Log.i("e2e", "$badEntrypointRunning");
+        engine.getDartExecutor().executeDartEntrypoint(new DartEntrypoint(
+            FlutterInjector.instance().flutterLoader().findAppBundlePath(),
+            "e2eNoSuchEntrypoint"));
+    }
+}
+''',
   };
   for (final MapEntry(key: path, value: contents) in files.entries) {
     File('${project.path}/$path')
@@ -963,17 +1393,7 @@ Launch launcher(Host host) =>
       final pid = await startAndroidApp(host.id, activity: hostActivity);
       if (pid == null) return (false, 'host ${host.name} exited at launch');
       try {
-        // Polls dumps rather than following logcat, which misses lines
-        // (see [dumpLog]): a followed logcat missed the label in about one
-        // launch in 40.
-        final stopwatch = Stopwatch()..start();
-        var log = '';
-        while (stopwatch.elapsed < timeout) {
-          await Future<void>.delayed(const Duration(milliseconds: 500));
-          log = await dumpLog(pid);
-          if (until.hasMatch(log)) return (true, log);
-        }
-        return (false, log);
+        return await watchAndroidLog(pid, until: until, timeout: timeout);
       } finally {
         await stopAndroidApp(host.id);
       }

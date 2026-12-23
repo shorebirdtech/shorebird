@@ -86,12 +86,21 @@ class WindowsReleaser extends Releaser {
   @override
   Future<String> getReleaseVersion({
     required FileSystemEntity releaseArtifactRoot,
-  }) {
-    final executable = windows.findExecutable(
-      releaseDirectory: releaseArtifactRoot as Directory,
-      projectName: shorebirdEnv.getPubspecYaml()!.name,
-    );
-    return powershell.getProductVersion(executable);
+  }) async {
+    try {
+      final executable = windows.findExecutable(
+        releaseDirectory: releaseArtifactRoot as Directory,
+        projectName: shorebirdEnv.getPubspecYaml()!.name,
+      );
+      return await powershell.getProductVersion(executable);
+    } on Exception catch (error) {
+      throw CommandError(
+        message:
+            'Unable to read the release version from the Windows app: $error',
+        hint: 'Re-run with --verbose to see the build output.',
+        exitCode: ExitCode.software,
+      );
+    }
   }
 
   @override

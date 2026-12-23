@@ -142,7 +142,6 @@ void main() {
       builtDirectory = Directory.systemTemp.createTempSync();
 
       when(() => argParser.options).thenReturn({});
-      when(() => argResults.options).thenReturn([]);
       when(() => argResults.rest).thenReturn([]);
       when(() => argResults.wasParsed(any())).thenReturn(false);
       when(() => logger.progress(any())).thenReturn(progress);
@@ -159,18 +158,7 @@ void main() {
     group('assertPreconditions', () {
       group('when validation succeeds', () {
         setUp(() {
-          when(
-            () => shorebirdValidator.validatePreconditions(
-              checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-              checkShorebirdInitialized: any(
-                named: 'checkShorebirdInitialized',
-              ),
-              validators: any(named: 'validators'),
-              supportedOperatingSystems: any(
-                named: 'supportedOperatingSystems',
-              ),
-            ),
-          ).thenAnswer((_) async {});
+          stubValidatePreconditions(shorebirdValidator);
         });
 
         test("validates with the platform's validators and OS", () async {
@@ -190,18 +178,7 @@ void main() {
         final exception = ValidationFailedException();
 
         setUp(() {
-          when(
-            () => shorebirdValidator.validatePreconditions(
-              checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-              checkShorebirdInitialized: any(
-                named: 'checkShorebirdInitialized',
-              ),
-              validators: any(named: 'validators'),
-              supportedOperatingSystems: any(
-                named: 'supportedOperatingSystems',
-              ),
-            ),
-          ).thenThrow(exception);
+          stubValidatePreconditions(shorebirdValidator, throws: exception);
         });
 
         test('exits with the validation exit code', () async {
@@ -379,6 +356,13 @@ void main() {
             patcher.builtWithArgs,
             containsAll(['--build-name=1.2.3', '--build-number=4']),
           );
+        });
+
+        test('passes no version args by default', () async {
+          await runWithOverrides(
+            () => patcher.buildPatchArtifact(releaseVersion: '1.2.3+4'),
+          );
+          expect(patcher.builtWithArgs, isEmpty);
         });
 
         test('passes extraBuildArgs', () async {

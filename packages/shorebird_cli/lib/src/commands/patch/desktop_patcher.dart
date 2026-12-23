@@ -55,6 +55,10 @@ abstract class DesktopPatcher extends Patcher {
   /// its path inside the zipped release artifact.
   List<String> get dartLibraryPathSegments;
 
+  /// The args that build the patch with the version of the release it patches.
+  /// None unless the platform needs them.
+  List<String> releaseVersionArgs(String? releaseVersion) => const [];
+
   /// Builds the app with [args] and returns the directory to zip as the patch
   /// archive.
   Future<Directory> buildApp({
@@ -90,7 +94,11 @@ abstract class DesktopPatcher extends Patcher {
 
   @override
   Future<File> buildPatchArtifact({String? releaseVersion}) async {
-    final buildArgs = [...argResults.forwardedArgs, ...extraBuildArgs];
+    final buildArgs = [
+      ...argResults.forwardedArgs,
+      ...extraBuildArgs,
+      ...releaseVersionArgs(releaseVersion),
+    ];
     final builtDirectory = await buildApp(
       args: buildArgs,
       base64PublicKey: await getEncodedPublicKey(),

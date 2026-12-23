@@ -57,12 +57,12 @@ void main() {
     late ShorebirdLogger logger;
     late PromoteCommand command;
 
-    R runWithOverrides<R>(R Function() body) {
+    R runWithOverrides<R>(R Function() body, {bool jsonMode = false}) {
       return runScoped(
         body,
         values: {
           codePushClientWrapperRef.overrideWith(() => codePushClientWrapper),
-          isJsonModeRef.overrideWith(() => false),
+          isJsonModeRef.overrideWith(() => jsonMode),
           loggerRef.overrideWith(() => logger),
           shorebirdEnvRef.overrideWith(() => shorebirdEnv),
           shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
@@ -90,12 +90,7 @@ void main() {
       shorebirdEnv = MockShorebirdEnv();
       shorebirdValidator = MockShorebirdValidator();
 
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-          checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-        ),
-      ).thenAnswer((_) async => {});
+      stubValidatePreconditions(shorebirdValidator);
       when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(shorebirdYaml);
       when(
         () => codePushClientWrapper.getRelease(
@@ -221,16 +216,7 @@ void main() {
       parse([]);
 
       final (:exitCode, :json) = await captureJson(
-        () => runScoped(
-          command.run,
-          values: {
-            codePushClientWrapperRef.overrideWith(() => codePushClientWrapper),
-            isJsonModeRef.overrideWith(() => true),
-            loggerRef.overrideWith(() => logger),
-            shorebirdEnvRef.overrideWith(() => shorebirdEnv),
-            shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
-          },
-        ),
+        () => runWithOverrides(command.run, jsonMode: true),
       );
 
       expect(exitCode, equals(ExitCode.success.code));

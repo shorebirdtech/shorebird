@@ -205,12 +205,7 @@ void main() {
       when(() => argResults['limit']).thenReturn(null);
       when(() => argResults['cursor']).thenReturn(null);
       when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(shorebirdYaml);
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-          checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-        ),
-      ).thenAnswer((_) async {});
+      stubValidatePreconditions(shorebirdValidator);
       when(
         () => crashApiClient.getSummary(
           appId: any(named: 'appId'),
@@ -383,12 +378,7 @@ void main() {
       when(() => argResults['flavor']).thenReturn(null);
       when(() => argResults['events-limit']).thenReturn(null);
       when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(shorebirdYaml);
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-          checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-        ),
-      ).thenAnswer((_) async {});
+      stubValidatePreconditions(shorebirdValidator);
       when(
         () => crashApiClient.getGroup(
           appId: any(named: 'appId'),

@@ -54,11 +54,7 @@ void main() {
 
       when(() => argResults['name']).thenReturn(null);
       when(() => argResults.rest).thenReturn(['Acme Corp']);
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-        ),
-      ).thenAnswer((_) async {});
+      stubValidatePreconditions(shorebirdValidator, signInOnly: true);
       when(
         () => codePushClientWrapper.createOrganization(name: 'Acme Corp'),
       ).thenAnswer((_) async => organization);
@@ -120,11 +116,11 @@ void main() {
 
     test('requires the user to be signed in', () async {
       final exception = UserNotAuthorizedException();
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: true,
-        ),
-      ).thenThrow(exception);
+      stubValidatePreconditions(
+        shorebirdValidator,
+        signInOnly: true,
+        throws: exception,
+      );
       expect(await runWithOverrides(command.run), exception.exitCode.code);
     });
 

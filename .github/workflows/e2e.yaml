@@ -13,9 +13,10 @@ name: e2e
 # and this workflow's commit), which it matches to count an earlier green run
 # at the same inputs instead of dispatching again.
 #
-# A stable_only dispatch ends its name with " stable_only".
+# A stable_only dispatch ends its name with " stable_only", and one with
+# never_run_check false has " never_run_check=false" before any key.
 run-name: >-
-  e2e${{ inputs.cli_ref && format(' cli_ref={0}', inputs.cli_ref) || '' }}${{ inputs.cli_ref && inputs.patch_matrix && ' patch_matrix' || '' }}${{ inputs.cli_version && format(' cli_version={0}', inputs.cli_version) || '' }}${{ inputs.flutter_version && format(' flutter_version={0}', inputs.flutter_version) || '' }}${{ inputs.never_run_check && ' never_run_check' || '' }}${{ inputs.cache_key && format(' key={0}', inputs.cache_key) || '' }}${{ inputs.stable_only && ' stable_only' || '' }}
+  e2e${{ inputs.cli_ref && format(' cli_ref={0}', inputs.cli_ref) || '' }}${{ inputs.cli_ref && inputs.patch_matrix && ' patch_matrix' || '' }}${{ inputs.cli_version && format(' cli_version={0}', inputs.cli_version) || '' }}${{ inputs.flutter_version && format(' flutter_version={0}', inputs.flutter_version) || '' }}${{ inputs.never_run_check == false && ' never_run_check=false' || '' }}${{ inputs.cache_key && format(' key={0}', inputs.cache_key) || '' }}${{ inputs.stable_only && ' stable_only' || '' }}
 
 concurrency:
   # A cli_ref dispatch tests one CLI ref (with the patch matrix only when
@@ -25,7 +26,7 @@ concurrency:
   # patch_matrix counts only with cli_ref. A stable_only dispatch (after a
   # prod deploy) has its own, so it neither cancels a plain dispatch nor is
   # cancelled by one.
-  group: ${{ github.workflow }}-${{ github.ref }}-e2e-${{ inputs.cli_ref }}-${{ inputs.cli_ref && inputs.patch_matrix && 'matrix' || '' }}-${{ inputs.cli_version }}-${{ inputs.flutter_version }}-${{ inputs.never_run_check && 'never_run_check' || '' }}-${{ inputs.stable_only && 'stable' || '' }}
+  group: ${{ github.workflow }}-${{ github.ref }}-e2e-${{ inputs.cli_ref }}-${{ inputs.cli_ref && inputs.patch_matrix && 'matrix' || '' }}-${{ inputs.cli_version }}-${{ inputs.flutter_version }}-${{ inputs.never_run_check == false && 'no_never_run_check' || '' }}-${{ inputs.stable_only && 'stable' || '' }}
   cancel-in-progress: true
 
 on:
@@ -84,12 +85,16 @@ on:
         description: >-
           Fail the module versions leg if an add-to-app engine that is built
           and never run doesn't check for updates (shorebirdtech/flutter#469).
-          The Flutter release gate sets it for a candidate that must have the
-          change. Without it a Flutter that doesn't check is reported and let
-          through: the one the CLI pins may predate it.
+          The CLI's pinned Flutter has it (3.50.3 on). The Flutter release gate
+          sets it false for a respin of a line from before it (_build_engine
+          release.yaml never_run_check_from); so does a hand dispatch of an
+          older cli_ref, cli_version or flutter_version (a cli_ref from
+          before shorebird#4688 doesn't know the flag). When false, a Flutter that
+          doesn't check is reported and let through. The run's name says
+          never_run_check=false.
         required: false
         type: boolean
-        default: false
+        default: true
       cache_key:
         description: >-
           The Flutter release gate's cache key for this run: a hash of its

@@ -102,7 +102,6 @@ See more info about the issue ${link(uri: Uri.parse('https://docs.shorebird.dev/
       args: [
         ...argResults.forwardedArgs,
         ...extraBuildArgs,
-        ...buildNameAndNumberArgsFromReleaseVersion(releaseVersion),
       ],
       base64PublicKey: await getEncodedPublicKey(),
       releaseSupplementDir: stageReleaseSupplement(),

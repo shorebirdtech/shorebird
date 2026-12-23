@@ -5,6 +5,7 @@ import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/commands/enterprises/enterprise_scoped_command.dart';
 import 'package:shorebird_cli/src/commands/orgs/organization_scoped_command.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
+import 'package:shorebird_cli/src/formatters/formatters.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_validator.dart';
@@ -294,9 +295,9 @@ mixin AuditLogFilterOptions
         if (_timesFromDurations[option] case final time?)
           '--$option ${_formatTime(time)}'
         else if (results.wasParsed(option))
-          '--$option ${_quote(results[option])}',
+          '--$option ${shellQuote('${results[option]}')}',
       ...extra,
-      '--cursor ${_quote(cursor)}',
+      '--cursor ${shellQuote(cursor)}',
     ];
     return '${scope.command} $subcommand ${options.join(' ')}';
   }
@@ -397,9 +398,4 @@ final _timeWithZone = RegExp(
 String? _joinHints(List<String?> hints) {
   final present = hints.nonNulls;
   return present.isEmpty ? null : present.join('\n');
-}
-
-String _quote(Object? value) {
-  final text = '$value';
-  return RegExp(r'^[\w.:@+/-]+$').hasMatch(text) ? text : "'$text'";
 }

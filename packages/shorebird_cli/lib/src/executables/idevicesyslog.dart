@@ -1,10 +1,10 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/executables/devicectl/apple_device.dart';
+import 'package:shorebird_cli/src/extensions/byte_stream.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_process.dart';
@@ -98,16 +98,8 @@ class IDeviceSysLog {
       environment: {'DYLD_LIBRARY_PATH': _dyldPathEntry},
     );
 
-    // Use allowMalformed to handle non-UTF8 bytes in device syslog output.
-    const decoder = Utf8Decoder(allowMalformed: true);
-    loggerProcess.stdout
-        .transform<String>(decoder)
-        .transform<String>(const LineSplitter())
-        .listen(_parseLogLine);
-    loggerProcess.stderr
-        .transform<String>(decoder)
-        .transform<String>(const LineSplitter())
-        .listen(_parseLogLine);
+    loggerProcess.stdout.asLines().listen(_parseLogLine);
+    loggerProcess.stderr.asLines().listen(_parseLogLine);
     return loggerProcess.exitCode;
   }
 

@@ -4,6 +4,7 @@ import 'package:mocktail/mocktail.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/api_error_exit.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/commands/releases/releases.dart';
 import 'package:shorebird_cli/src/config/config.dart';
 import 'package:shorebird_cli/src/json_output.dart';
@@ -14,6 +15,7 @@ import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 import 'package:test/test.dart';
 
 import '../../helpers.dart';
+import '../../matchers.dart';
 import '../../mocks.dart';
 
 void main() {
@@ -102,16 +104,11 @@ void main() {
       when(() => argResults['platform']).thenReturn(null);
       when(() => argResults['set']).thenReturn(null);
 
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-          checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-        ),
-      ).thenAnswer((_) async => {});
+      stubValidatePreconditions(shorebirdValidator);
       when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(shorebirdYaml);
 
       when(
-        () => codePushClientWrapper.maybeGetRelease(
+        () => codePushClientWrapper.getRelease(
           appId: any(named: 'appId'),
           releaseVersion: any(named: 'releaseVersion'),
         ),
@@ -574,36 +571,37 @@ void main() {
     group('when the release does not exist', () {
       setUp(() {
         when(
-          () => codePushClientWrapper.maybeGetRelease(
+          () => codePushClientWrapper.getRelease(
             appId: any(named: 'appId'),
             releaseVersion: any(named: 'releaseVersion'),
           ),
-        ).thenAnswer((_) async => null);
+        ).thenThrow(
+          CommandError(message: 'Release not found.', hint: 'List them.'),
+        );
       });
 
-      test('exits with usage and names the list command', () async {
-        final result = await runWithOverrides(command.run);
-
-        expect(result, equals(ExitCode.usage.code));
+      test('exits with the not-found error', () async {
+        await expectLater(
+          runWithOverrides(command.run),
+          exitsWithError(message: 'Release not found.', hint: 'List them.'),
+        );
         verifyNeverSet();
-        verify(
-          () => logger.err(
-            'No release with version "$releaseVersion" for app "$appId".',
-          ),
-        ).called(1);
-        verify(
-          () => logger.info(
-            'Run "shorebird releases list --app-id $appId" to see its '
-            'release versions.',
-          ),
-        ).called(1);
+      });
+
+      test('emits a usage_error envelope under --json', () async {
+        final (:exitCode, :json) = await runJson();
+
+        expect(exitCode, equals(ExitCode.usage.code));
+        verifyNeverSet();
+        final error = json['error'] as Map<String, dynamic>;
+        expect(error['code'], 'usage_error');
       });
     });
 
     group('when fetching the release fails', () {
       setUp(() {
         when(
-          () => codePushClientWrapper.maybeGetRelease(
+          () => codePushClientWrapper.getRelease(
             appId: any(named: 'appId'),
             releaseVersion: any(named: 'releaseVersion'),
           ),

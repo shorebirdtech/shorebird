@@ -54,11 +54,7 @@ void main() {
         () => process.stream('flutter', ['create', ...args]),
       ).thenAnswer((_) async => ExitCode.success.code);
 
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: true,
-        ),
-      ).thenAnswer((_) async {});
+      stubValidatePreconditions(shorebirdValidator, signInOnly: true);
     });
 
     test('has correct name and description', () {
@@ -80,11 +76,11 @@ void main() {
 
     group('when validation fails', () {
       setUp(() {
-        when(
-          () => shorebirdValidator.validatePreconditions(
-            checkUserIsAuthenticated: true,
-          ),
-        ).thenThrow(ValidationFailedException());
+        stubValidatePreconditions(
+          shorebirdValidator,
+          signInOnly: true,
+          throws: ValidationFailedException(),
+        );
       });
 
       test('exits with code 70', () async {

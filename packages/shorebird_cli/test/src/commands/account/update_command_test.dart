@@ -42,11 +42,7 @@ void main() {
       command = AccountUpdateCommand()..testArgResults = argResults;
 
       when(() => argResults['name']).thenReturn('Jane Doe');
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-        ),
-      ).thenAnswer((_) async {});
+      stubValidatePreconditions(shorebirdValidator, signInOnly: true);
       when(
         () => codePushClientWrapper.updateCurrentUser(
           displayName: any(named: 'displayName'),
@@ -79,11 +75,11 @@ void main() {
 
     test('returns the precondition exit code when not authenticated', () async {
       final exception = UserNotAuthorizedException();
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-        ),
-      ).thenThrow(exception);
+      stubValidatePreconditions(
+        shorebirdValidator,
+        signInOnly: true,
+        throws: exception,
+      );
       final result = await runWithOverrides(command.run);
       expect(result, equals(exception.exitCode.code));
     });

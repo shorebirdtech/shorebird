@@ -142,7 +142,6 @@ void main() {
       shorebirdValidator = MockShorebirdValidator();
       shorebirdAndroidArtifacts = MockShorebirdAndroidArtifacts();
 
-      when(() => argResults.options).thenReturn([]);
       when(() => argResults.rest).thenReturn([]);
       when(() => argResults.wasParsed(any())).thenReturn(false);
 
@@ -208,18 +207,7 @@ void main() {
 
       group('when validation succeeds', () {
         setUp(() {
-          when(
-            () => shorebirdValidator.validatePreconditions(
-              checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-              checkShorebirdInitialized: any(
-                named: 'checkShorebirdInitialized',
-              ),
-              validators: any(named: 'validators'),
-              supportedOperatingSystems: any(
-                named: 'supportedOperatingSystems',
-              ),
-            ),
-          ).thenAnswer((_) async {});
+          stubValidatePreconditions(shorebirdValidator);
         });
 
         test('returns normally', () async {
@@ -231,30 +219,13 @@ void main() {
       });
 
       group('when validation fails', () {
+        final exception = ValidationFailedException();
+
         setUp(() {
-          final exception = ValidationFailedException();
-          when(
-            () => shorebirdValidator.validatePreconditions(
-              checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-              checkShorebirdInitialized: any(
-                named: 'checkShorebirdInitialized',
-              ),
-              validators: any(named: 'validators'),
-            ),
-          ).thenThrow(exception);
+          stubValidatePreconditions(shorebirdValidator, throws: exception);
         });
 
         test('exits with code 70', () async {
-          final exception = ValidationFailedException();
-          when(
-            () => shorebirdValidator.validatePreconditions(
-              checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-              checkShorebirdInitialized: any(
-                named: 'checkShorebirdInitialized',
-              ),
-              validators: any(named: 'validators'),
-            ),
-          ).thenThrow(exception);
           await expectLater(
             () => runWithOverrides(patcher.assertPreconditions),
             exitsWithCode(exception.exitCode),
@@ -694,7 +665,7 @@ void main() {
       group('when releaseVersion is provided', () {
         setUp(setUpProjectRootArtifacts);
 
-        test('passes only --build-name and --build-number', () async {
+        test('passes no args the user did not', () async {
           await runWithOverrides(
             () => patcher.buildPatchArtifact(releaseVersion: '1.2.3+4'),
           );
@@ -702,10 +673,10 @@ void main() {
             () => artifactBuilder.buildAppBundle(
               flavor: any(named: 'flavor'),
               target: any(named: 'target'),
-              // Exactly these: every arg goes to `flutter build appbundle`,
+              // None added: every arg goes to `flutter build appbundle`,
               // whose parser rejects anything it doesn't know (shorebird#4406
               // added Gradle's --init-script here and broke every patch).
-              args: ['--build-name=1.2.3', '--build-number=4'],
+              args: [],
             ),
           ).called(1);
         });

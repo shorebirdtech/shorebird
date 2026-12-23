@@ -91,12 +91,7 @@ void main() {
       when(() => argResults['release-version']).thenReturn(releaseVersion);
       when(() => argResults['patch-number']).thenReturn('$patchNumber');
       when(() => argResults['require-change']).thenReturn(false);
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-          checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-        ),
-      ).thenAnswer((_) async => {});
+      stubValidatePreconditions(shorebirdValidator);
       when(
         () => shorebirdEnv.getShorebirdYaml(),
       ).thenReturn(const ShorebirdYaml(appId: appId));

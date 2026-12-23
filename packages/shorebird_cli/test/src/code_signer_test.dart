@@ -1,4 +1,4 @@
-// cspell:words pubin dgst outform
+// cspell:words FFFD pubin dgst outform
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -7,6 +7,8 @@ import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as p;
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/code_signer.dart';
+import 'package:shorebird_cli/src/logging/logging.dart';
+import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/shorebird_process.dart';
 import 'package:test/test.dart';
 
@@ -408,6 +410,37 @@ MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA
         );
       });
 
+      test(
+        'reports the exit code when stderr is malformed UTF-8',
+        () async {
+          // A real process: the bytes are decoded below ShorebirdProcess.
+          await runScoped(
+            () async {
+              await expectLater(
+                () => codeSigner.runPublicKeyCmd(
+                  r"printf 'bad \377' >&2; exit 4",
+                ),
+                throwsA(
+                  isA<ProcessException>()
+                      .having((e) => e.errorCode, 'errorCode', 4)
+                      .having(
+                        (e) => e.message,
+                        'message',
+                        'Command failed with exit code 4: bad \u{FFFD}',
+                      ),
+                ),
+              );
+            },
+            values: {
+              loggerRef.overrideWith(MockShorebirdLogger.new),
+              platformRef,
+              processRef,
+            },
+          );
+        },
+        skip: Platform.isWindows ? 'needs sh' : null,
+      );
+
       test('refuses empty output', () async {
         final result = MockShorebirdProcessResult();
         when(() => result.exitCode).thenReturn(0);
@@ -548,6 +581,60 @@ MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA
               ),
               throwsA(isA<ProcessException>()),
             );
+          },
+          values: {processRef.overrideWith(() => shorebirdProcess)},
+        );
+      });
+
+      test('reports the exit code when stderr is malformed UTF-8', () async {
+        when(() => proc.stdout).thenAnswer((_) => const Stream.empty());
+        when(() => proc.stderr).thenAnswer(
+          (_) => Stream.value([...utf8.encode('bad '), 0xff]),
+        );
+        when(() => proc.exitCode).thenAnswer((_) async => 3);
+        when(
+          () => shorebirdProcess.start(any(), any()),
+        ).thenAnswer((_) async => proc);
+
+        await runScoped(
+          () async {
+            await expectLater(
+              () => codeSigner.signWithCmd(
+                data: 'hash-to-sign',
+                command: 'failing-script.sh',
+              ),
+              throwsA(
+                isA<ProcessException>()
+                    .having((e) => e.errorCode, 'errorCode', 3)
+                    .having(
+                      (e) => e.message,
+                      'message',
+                      'Sign command failed with exit code 3: bad �',
+                    ),
+              ),
+            );
+          },
+          values: {processRef.overrideWith(() => shorebirdProcess)},
+        );
+      });
+
+      test('returns the signature when stderr is malformed UTF-8', () async {
+        when(() => proc.stdout).thenAnswer(
+          (_) => Stream.value(utf8.encode('base64signature\n')),
+        );
+        when(() => proc.stderr).thenAnswer((_) => Stream.value([0xff]));
+        when(() => proc.exitCode).thenAnswer((_) async => 0);
+        when(
+          () => shorebirdProcess.start(any(), any()),
+        ).thenAnswer((_) async => proc);
+
+        await runScoped(
+          () async {
+            final signature = await codeSigner.signWithCmd(
+              data: 'hash-to-sign',
+              command: 'sign-script.sh',
+            );
+            expect(signature, equals('base64signature'));
           },
           values: {processRef.overrideWith(() => shorebirdProcess)},
         );

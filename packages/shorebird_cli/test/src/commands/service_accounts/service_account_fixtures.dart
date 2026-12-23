@@ -67,11 +67,7 @@ final releaseRule = ServiceAccountTrustRule(
 /// which owns [releaseBot], which has [ciKey] and [releaseRule].
 class ServiceAccountTestContext {
   ServiceAccountTestContext() {
-    when(
-      () => validator.validatePreconditions(
-        checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-      ),
-    ).thenAnswer((_) async {});
+    stubValidatePreconditions(validator, signInOnly: true);
     when(wrapper.getOrganizationMemberships).thenAnswer((_) async => [acme]);
     when(
       () => wrapper.getServiceAccounts(organizationId: 42),

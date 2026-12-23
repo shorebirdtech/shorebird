@@ -16,7 +16,6 @@ import 'package:shorebird_cli/src/pubspec_editor.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
 import 'package:shorebird_cli/src/shorebird_documentation.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
-import 'package:shorebird_cli/src/shorebird_validator.dart';
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 import 'package:yaml_edit/yaml_edit.dart';
 
@@ -60,13 +59,8 @@ class InitCommand extends ShorebirdCommand {
 
   @override
   Future<int> run() async {
-    try {
-      await shorebirdValidator.validatePreconditions(
-        checkUserIsAuthenticated: true,
-      );
-    } on PreconditionFailedException catch (e) {
-      return reportPreconditionFailure(e);
-    }
+    final signInError = await requireSignIn();
+    if (signInError != null) return signInError;
 
     try {
       if (!shorebirdEnv.hasPubspecYaml) {

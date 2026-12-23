@@ -138,7 +138,6 @@ void main() {
 
       when(() => argParser.options).thenReturn({});
 
-      when(() => argResults.options).thenReturn([]);
       when(() => argResults.rest).thenReturn([]);
       when(() => argResults.wasParsed(any())).thenReturn(false);
 
@@ -295,18 +294,7 @@ void main() {
 
       group('when validation succeeds', () {
         setUp(() {
-          when(
-            () => shorebirdValidator.validatePreconditions(
-              checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-              checkShorebirdInitialized: any(
-                named: 'checkShorebirdInitialized',
-              ),
-              validators: any(named: 'validators'),
-              supportedOperatingSystems: any(
-                named: 'supportedOperatingSystems',
-              ),
-            ),
-          ).thenAnswer((_) async {});
+          stubValidatePreconditions(shorebirdValidator);
         });
 
         test('returns normally', () async {
@@ -318,33 +306,13 @@ void main() {
       });
 
       group('when validation fails', () {
+        final exception = ValidationFailedException();
+
         setUp(() {
-          final exception = ValidationFailedException();
-          when(
-            () => shorebirdValidator.validatePreconditions(
-              checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-              checkShorebirdInitialized: any(
-                named: 'checkShorebirdInitialized',
-              ),
-              validators: any(named: 'validators'),
-            ),
-          ).thenThrow(exception);
+          stubValidatePreconditions(shorebirdValidator, throws: exception);
         });
 
         test('exits with code 70', () async {
-          final exception = ValidationFailedException();
-          when(
-            () => shorebirdValidator.validatePreconditions(
-              checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-              checkShorebirdInitialized: any(
-                named: 'checkShorebirdInitialized',
-              ),
-              validators: any(named: 'validators'),
-              supportedOperatingSystems: any(
-                named: 'supportedOperatingSystems',
-              ),
-            ),
-          ).thenThrow(exception);
           await expectLater(
             () => runWithOverrides(patcher.assertPreconditions),
             exitsWithCode(exception.exitCode),
@@ -1064,7 +1032,7 @@ This may indicate that the patch contains native changes, which cannot be applie
         });
 
         group('when releaseVersion is provided', () {
-          test('forwards --build-name and --build-number to builder', () async {
+          test('passes no args the user did not', () async {
             await runWithOverrides(
               () => patcher.buildPatchArtifact(releaseVersion: '1.2.3+4'),
             );
@@ -1072,10 +1040,7 @@ This may indicate that the patch contains native changes, which cannot be applie
               () => artifactBuilder.buildMacos(
                 flavor: any(named: 'flavor'),
                 target: any(named: 'target'),
-                args: any(
-                  named: 'args',
-                  that: containsAll(['--build-name=1.2.3', '--build-number=4']),
-                ),
+                args: [],
               ),
             ).called(1);
           });
@@ -1363,6 +1328,40 @@ This may indicate that the patch contains native changes, which cannot be applie
             outputDirectory: any(named: 'outputDirectory'),
           ),
         );
+      });
+
+      test('fails progress and says how to recover when ditto cannot extract '
+          'the release', () async {
+        when(
+          () => ditto.extract(
+            source: any(named: 'source'),
+            destination: any(named: 'destination'),
+          ),
+        ).thenThrow(Exception("Failed to extract: Couldn't read PKZip\n"));
+
+        await expectLater(
+          () => runWithOverrides(
+            () => patcher.createPatchArtifacts(
+              appId: appId,
+              releaseId: releaseId,
+              releaseArtifact: releaseArtifactFile,
+            ),
+          ),
+          exitsWithError(
+            message:
+                'Could not extract the release artifact downloaded from '
+                "Shorebird: Exception: Failed to extract: Couldn't read PKZip",
+            hint:
+                'If your disk is full, free up space and re-run. Otherwise: '
+                '${damagedReleaseArtifactHint(ReleaseType.macos)}',
+            exitCode: ExitCode.software,
+          ),
+        );
+        verify(
+          () => logger.progress('Extracting release artifact'),
+        ).called(1);
+        verify(() => progress.fail()).called(1);
+        verifyNever(() => progress.complete());
       });
 
       group('when creating diff fails', () {

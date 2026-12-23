@@ -63,12 +63,12 @@ void main() {
     late ShorebirdLogger logger;
     late SetTrackCommand command;
 
-    R runWithOverrides<R>(R Function() body) {
+    R runWithOverrides<R>(R Function() body, {bool jsonMode = false}) {
       return runScoped(
         body,
         values: {
           codePushClientWrapperRef.overrideWith(() => codePushClientWrapper),
-          isJsonModeRef.overrideWith(() => false),
+          isJsonModeRef.overrideWith(() => jsonMode),
           loggerRef.overrideWith(() => logger),
           shorebirdEnvRef.overrideWith(() => shorebirdEnv),
           shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
@@ -97,12 +97,7 @@ void main() {
       ).thenReturn(patchNumber.toString());
       when(() => argResults['track']).thenReturn(targetChannel.name);
 
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-          checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-        ),
-      ).thenAnswer((_) async => {});
+      stubValidatePreconditions(shorebirdValidator);
       when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(shorebirdYaml);
 
       when(
@@ -214,12 +209,7 @@ void main() {
       final exception = ShorebirdNotInitializedException();
 
       setUp(() {
-        when(
-          () => shorebirdValidator.validatePreconditions(
-            checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-            checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-          ),
-        ).thenThrow(exception);
+        stubValidatePreconditions(shorebirdValidator, throws: exception);
       });
 
       test('exits with exit code from validation error', () async {
@@ -505,18 +495,7 @@ void main() {
         );
 
         final (:exitCode, :json) = await captureJson(
-          () => runScoped(
-            command.run,
-            values: {
-              codePushClientWrapperRef.overrideWith(
-                () => codePushClientWrapper,
-              ),
-              isJsonModeRef.overrideWith(() => true),
-              loggerRef.overrideWith(() => logger),
-              shorebirdEnvRef.overrideWith(() => shorebirdEnv),
-              shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
-            },
-          ),
+          () => runWithOverrides(command.run, jsonMode: true),
         );
 
         expect(exitCode, equals(ExitCode.success.code));
@@ -731,18 +710,7 @@ void main() {
 
       test('in --json mode, emits fetch_failed JSON error', () async {
         final (:exitCode, :json) = await captureJson(
-          () => runScoped(
-            command.run,
-            values: {
-              codePushClientWrapperRef.overrideWith(
-                () => codePushClientWrapper,
-              ),
-              isJsonModeRef.overrideWith(() => true),
-              loggerRef.overrideWith(() => logger),
-              shorebirdEnvRef.overrideWith(() => shorebirdEnv),
-              shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
-            },
-          ),
+          () => runWithOverrides(command.run, jsonMode: true),
         );
         expect(exitCode, equals(ExitCode.software.code));
         expect(json['status'], 'error');
@@ -983,18 +951,7 @@ void main() {
 
       test('in --json mode, emits software_error JSON error', () async {
         final (:exitCode, :json) = await captureJson(
-          () => runScoped(
-            command.run,
-            values: {
-              codePushClientWrapperRef.overrideWith(
-                () => codePushClientWrapper,
-              ),
-              isJsonModeRef.overrideWith(() => true),
-              loggerRef.overrideWith(() => logger),
-              shorebirdEnvRef.overrideWith(() => shorebirdEnv),
-              shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
-            },
-          ),
+          () => runWithOverrides(command.run, jsonMode: true),
         );
         expect(exitCode, equals(ExitCode.software.code));
         expect(json['status'], 'error');
@@ -1006,24 +963,11 @@ void main() {
     });
 
     group('--json', () {
-      R runJsonMode<R>(R Function() body) {
-        return runScoped(
-          body,
-          values: {
-            codePushClientWrapperRef.overrideWith(() => codePushClientWrapper),
-            isJsonModeRef.overrideWith(() => true),
-            loggerRef.overrideWith(() => logger),
-            shorebirdEnvRef.overrideWith(() => shorebirdEnv),
-            shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
-          },
-        );
-      }
-
       test(
         'emits JSON success with release_version, patch_number, track',
         () async {
           final (:exitCode, :json) = await captureJson(
-            () => runJsonMode(command.run),
+            () => runWithOverrides(command.run, jsonMode: true),
           );
           expect(exitCode, equals(ExitCode.success.code));
           expect(json['status'], 'success');
@@ -1044,7 +988,7 @@ void main() {
         when(() => argResults['rollout']).thenReturn('10');
 
         final (:exitCode, :json) = await captureJson(
-          () => runJsonMode(command.run),
+          () => runWithOverrides(command.run, jsonMode: true),
         );
 
         expect(exitCode, equals(ExitCode.success.code));
@@ -1059,7 +1003,7 @@ void main() {
         ).thenReturn('1:4h,10:12h,100');
 
         final (:exitCode, :json) = await captureJson(
-          () => runJsonMode(command.run),
+          () => runWithOverrides(command.run, jsonMode: true),
         );
 
         expect(exitCode, equals(ExitCode.success.code));
@@ -1088,7 +1032,7 @@ void main() {
 
         test('emits interactive_prompt_required error', () async {
           final (:exitCode, :json) = await captureJson(
-            () => runJsonMode(command.run),
+            () => runWithOverrides(command.run, jsonMode: true),
           );
           expect(exitCode, equals(ExitCode.usage.code));
           expect(json['status'], 'error');
@@ -1111,7 +1055,7 @@ void main() {
 
         test('emits JSON error envelope', () async {
           final (:exitCode, :json) = await captureJson(
-            () => runJsonMode(command.run),
+            () => runWithOverrides(command.run, jsonMode: true),
           );
           expect(exitCode, equals(ExitCode.usage.code));
           expect(json['status'], 'error');
@@ -1129,7 +1073,7 @@ void main() {
 
         test('emits usage_error envelope', () async {
           final (:exitCode, :json) = await captureJson(
-            () => runJsonMode(command.run),
+            () => runWithOverrides(command.run, jsonMode: true),
           );
           expect(exitCode, equals(ExitCode.usage.code));
           expect(json['status'], 'error');
@@ -1150,7 +1094,7 @@ void main() {
 
         test('emits usage_error envelope', () async {
           final (:exitCode, :json) = await captureJson(
-            () => runJsonMode(command.run),
+            () => runWithOverrides(command.run, jsonMode: true),
           );
           expect(exitCode, equals(ExitCode.usage.code));
           expect(json['status'], 'error');
@@ -1168,7 +1112,7 @@ void main() {
 
         test('emits usage_error envelope', () async {
           final (:exitCode, :json) = await captureJson(
-            () => runJsonMode(command.run),
+            () => runWithOverrides(command.run, jsonMode: true),
           );
           expect(exitCode, equals(ExitCode.usage.code));
           expect(json['status'], 'error');
@@ -1201,7 +1145,7 @@ void main() {
 
         test('emits success with changed: false', () async {
           final (:exitCode, :json) = await captureJson(
-            () => runJsonMode(command.run),
+            () => runWithOverrides(command.run, jsonMode: true),
           );
           expect(exitCode, equals(ExitCode.success.code));
           expect(json['status'], 'success');
@@ -1335,18 +1279,7 @@ void main() {
           when(() => argResults['track']).thenReturn('stable');
 
           final (:exitCode, :json) = await captureJson(
-            () => runScoped(
-              command.run,
-              values: {
-                codePushClientWrapperRef.overrideWith(
-                  () => codePushClientWrapper,
-                ),
-                isJsonModeRef.overrideWith(() => true),
-                loggerRef.overrideWith(() => logger),
-                shorebirdEnvRef.overrideWith(() => shorebirdEnv),
-                shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
-              },
-            ),
+            () => runWithOverrides(command.run, jsonMode: true),
           );
 
           expect(exitCode, equals(ExitCode.success.code));
@@ -1563,18 +1496,7 @@ void main() {
         );
 
         final (:exitCode, :json) = await captureJson(
-          () => runScoped(
-            command.run,
-            values: {
-              codePushClientWrapperRef.overrideWith(
-                () => codePushClientWrapper,
-              ),
-              isJsonModeRef.overrideWith(() => true),
-              loggerRef.overrideWith(() => logger),
-              shorebirdEnvRef.overrideWith(() => shorebirdEnv),
-              shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
-            },
-          ),
+          () => runWithOverrides(command.run, jsonMode: true),
         );
 
         expect(exitCode, equals(ExitCode.software.code));
@@ -1669,18 +1591,7 @@ void main() {
         );
 
         final (:exitCode, :json) = await captureJson(
-          () => runScoped(
-            command.run,
-            values: {
-              codePushClientWrapperRef.overrideWith(
-                () => codePushClientWrapper,
-              ),
-              isJsonModeRef.overrideWith(() => true),
-              loggerRef.overrideWith(() => logger),
-              shorebirdEnvRef.overrideWith(() => shorebirdEnv),
-              shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
-            },
-          ),
+          () => runWithOverrides(command.run, jsonMode: true),
         );
 
         expect(exitCode, equals(ExitCode.success.code));
@@ -1726,18 +1637,7 @@ void main() {
         );
 
         final (:exitCode, :json) = await captureJson(
-          () => runScoped(
-            command.run,
-            values: {
-              codePushClientWrapperRef.overrideWith(
-                () => codePushClientWrapper,
-              ),
-              isJsonModeRef.overrideWith(() => true),
-              loggerRef.overrideWith(() => logger),
-              shorebirdEnvRef.overrideWith(() => shorebirdEnv),
-              shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
-            },
-          ),
+          () => runWithOverrides(command.run, jsonMode: true),
         );
 
         expect(exitCode, equals(ExitCode.software.code));

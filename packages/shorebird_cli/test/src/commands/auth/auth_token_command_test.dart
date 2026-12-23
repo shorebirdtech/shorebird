@@ -48,11 +48,7 @@ void main() {
       command = AuthTokenCommand()..testArgResults = argResults;
 
       when(() => logger.level).thenReturn(Level.info);
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-        ),
-      ).thenAnswer((_) async {});
+      stubValidatePreconditions(shorebirdValidator, signInOnly: true);
       when(() => auth.accessToken()).thenAnswer((_) async => 'sb_at_test');
       when(() => auth.credentialKind).thenReturn(CredentialKind.login);
       when(() => auth.accessTokenExpiresAt).thenReturn(expiresAt);
@@ -101,11 +97,11 @@ void main() {
 
     test('returns the precondition exit code when not authenticated', () async {
       final exception = UserNotAuthorizedException();
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-        ),
-      ).thenThrow(exception);
+      stubValidatePreconditions(
+        shorebirdValidator,
+        signInOnly: true,
+        throws: exception,
+      );
       final captured = <String>[];
       final result = await captureStdout(
         () => runWithOverrides(command.run),

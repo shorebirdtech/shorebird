@@ -169,7 +169,7 @@ class CodePushClientWrapper {
       throw CommandError(
         message: 'No Shorebird account found for these credentials.',
         hint:
-            'Create an account at https://console.shorebird.dev, or use the '
+            'Create an account at ${ShorebirdWebConsole.baseUri}, or use the '
             'account you have: run `shorebird logout` and `shorebird login`, '
             'or set SHOREBIRD_TOKEN to one of its API keys.',
         exitCode: ExitCode.software,
@@ -964,9 +964,14 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
   }
 
   /// Fetches the release for the given [appId] and [releaseVersion].
+  ///
+  /// Throws a [CommandError] with [notFoundExitCode] if there is none: by
+  /// default a usage error, for a version the user typed. Pass
+  /// [ExitCode.software] for one they didn't.
   Future<Release> getRelease({
     required String appId,
     required String releaseVersion,
+    ExitCode notFoundExitCode = ExitCode.usage,
   }) async {
     final release = await maybeGetRelease(
       appId: appId,
@@ -979,7 +984,7 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
         hint:
             'Run `shorebird releases list --app-id $appId` to see its '
             'releases.',
-        exitCode: ExitCode.software,
+        exitCode: notFoundExitCode,
       );
     }
 
@@ -1066,6 +1071,7 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
     required ReleasePlatform platform,
     required ReleaseStatus status,
     Json? metadata,
+    List<String>? patchGroups,
   }) {
     return _withProgress(
       'Updating release status',
@@ -1075,9 +1081,56 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
         platform: platform,
         status: status,
         metadata: metadata,
+        patchGroups: patchGroups,
       ),
     );
   }
+
+  /// Lists all patch groups for [appId].
+  Future<List<PatchGroup>> getPatchGroups({required String appId}) =>
+      _withProgress(
+        'Fetching patch groups',
+        () => codePushClient.getPatchGroups(appId: appId),
+      );
+
+  /// Fetches [groupName] for [appId].
+  Future<PatchGroup> getPatchGroup({
+    required String appId,
+    required String groupName,
+  }) => _withProgress(
+    'Fetching patch group',
+    () => codePushClient.getPatchGroup(appId: appId, groupName: groupName),
+  );
+
+  /// Adds releases to [groupName] for [appId].
+  Future<PatchGroup> addReleasesToPatchGroup({
+    required String appId,
+    required String groupName,
+    List<int>? releaseIds,
+    List<String>? releaseVersions,
+  }) => _withProgress(
+    'Updating patch group',
+    () => codePushClient.addReleasesToPatchGroup(
+      appId: appId,
+      groupName: groupName,
+      releaseIds: releaseIds,
+      releaseVersions: releaseVersions,
+    ),
+  );
+
+  /// Removes [releaseId] from [groupName] for [appId].
+  Future<void> removeReleaseFromPatchGroup({
+    required String appId,
+    required String groupName,
+    required int releaseId,
+  }) => _withProgress(
+    'Updating patch group',
+    () => codePushClient.removeReleaseFromPatchGroup(
+      appId: appId,
+      groupName: groupName,
+      releaseId: releaseId,
+    ),
+  );
 
   /// Fetches the managed patch-signing key a new build of [appId] embeds,
   /// exiting if the server can't provide one.

@@ -3,6 +3,7 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/commands/releases/releases.dart';
 import 'package:shorebird_cli/src/config/config.dart';
 import 'package:shorebird_cli/src/json_output.dart';
@@ -113,16 +114,11 @@ void main() {
       when(() => argResults['confirm-name']).thenReturn(null);
       when(() => shorebirdEnv.canAcceptUserInput).thenReturn(false);
 
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-          checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-        ),
-      ).thenAnswer((_) async => {});
+      stubValidatePreconditions(shorebirdValidator);
       when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(shorebirdYaml);
 
       when(
-        () => codePushClientWrapper.maybeGetRelease(
+        () => codePushClientWrapper.getRelease(
           appId: any(named: 'appId'),
           releaseVersion: any(named: 'releaseVersion'),
         ),
@@ -174,7 +170,7 @@ void main() {
         final result = await runWithOverrides(command.run);
         expect(result, equals(ExitCode.success.code));
         verify(
-          () => codePushClientWrapper.maybeGetRelease(
+          () => codePushClientWrapper.getRelease(
             appId: appId,
             releaseVersion: releaseVersion,
           ),
@@ -296,28 +292,21 @@ void main() {
     group('when the release does not exist', () {
       setUp(() {
         when(
-          () => codePushClientWrapper.maybeGetRelease(
+          () => codePushClientWrapper.getRelease(
             appId: any(named: 'appId'),
             releaseVersion: any(named: 'releaseVersion'),
           ),
-        ).thenAnswer((_) async => null);
+        ).thenThrow(
+          CommandError(message: 'Release not found.', hint: 'List them.'),
+        );
       });
 
-      test('exits with usage and names the list command', () async {
-        final result = await runWithOverrides(command.run);
-        expect(result, equals(ExitCode.usage.code));
+      test('exits with the not-found error', () async {
+        await expectLater(
+          runWithOverrides(command.run),
+          exitsWithError(message: 'Release not found.', hint: 'List them.'),
+        );
         verifyNeverDeleted();
-        verify(
-          () => logger.err(
-            'No release with version "$releaseVersion" for app "$appId".',
-          ),
-        ).called(1);
-        verify(
-          () => logger.info(
-            'Run "shorebird releases list --app-id $appId" to see its '
-            'release versions.',
-          ),
-        ).called(1);
       });
 
       test('emits a usage_error envelope under --json', () async {
@@ -518,7 +507,7 @@ void main() {
     group('when the fetch fails', () {
       setUp(() {
         when(
-          () => codePushClientWrapper.maybeGetRelease(
+          () => codePushClientWrapper.getRelease(
             appId: any(named: 'appId'),
             releaseVersion: any(named: 'releaseVersion'),
           ),

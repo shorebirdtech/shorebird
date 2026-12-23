@@ -7,7 +7,6 @@ import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
-import 'package:shorebird_cli/src/shorebird_validator.dart';
 import 'package:shorebird_cli/src/shorebird_web_console.dart';
 import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
 
@@ -41,19 +40,6 @@ class AccountBillingCommand extends ShorebirdCommand {
   String get defaultSubcommand => 'show';
 }
 
-/// Validates that a user is signed in, returning the exit code to stop with
-/// when one isn't.
-Future<int?> _requireSignIn(ShorebirdCommand command) async {
-  try {
-    await shorebirdValidator.validatePreconditions(
-      checkUserIsAuthenticated: true,
-    );
-    return null;
-  } on PreconditionFailedException catch (error) {
-    return command.reportPreconditionFailure(error);
-  }
-}
-
 /// {@template account_billing_show_command}
 /// `shorebird account billing show`
 /// Show the current user's plan and overage settings.
@@ -80,7 +66,7 @@ class AccountBillingShowCommand extends ShorebirdCommand {
 
   @override
   Future<int> run() async {
-    final signInError = await _requireSignIn(this);
+    final signInError = await requireSignIn();
     if (signInError != null) return signInError;
 
     late final Plan plan;
@@ -190,7 +176,7 @@ class AccountBillingUpdateCommand extends ShorebirdCommand {
       }
     }
 
-    final signInError = await _requireSignIn(this);
+    final signInError = await requireSignIn();
     if (signInError != null) return signInError;
 
     final updateError = await guardApiCall(
@@ -276,7 +262,7 @@ class AccountBillingPortalCommand extends ShorebirdCommand {
 
   @override
   Future<int> run() async {
-    final signInError = await _requireSignIn(this);
+    final signInError = await requireSignIn();
     if (signInError != null) return signInError;
 
     late final Uri url;

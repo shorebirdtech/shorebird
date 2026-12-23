@@ -216,10 +216,12 @@ class CodeSigner {
     proc.stdin.write(data);
     await proc.stdin.close();
 
-    // Read stdout and stderr concurrently to avoid potential deadlock
+    // Read stdout and stderr concurrently to avoid potential deadlock.
+    // stderr is only quoted in the error below, so a malformed byte in it must
+    // not throw and hide the exit code.
     final results = await Future.wait([
       proc.stdout.transform(utf8.decoder).join(),
-      proc.stderr.transform(utf8.decoder).join(),
+      proc.stderr.transform(const Utf8Decoder(allowMalformed: true)).join(),
     ]);
     final stdout = results[0];
     final stderr = results[1];
