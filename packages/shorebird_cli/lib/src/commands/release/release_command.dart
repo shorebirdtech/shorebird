@@ -1623,13 +1623,7 @@ Flutter, it must equal the version of the app that embeds the module.''',
       );
     }
 
-    // The Flutter version this release will be built with: the CLI's pinned
-    // revision unless --flutter-version says otherwise.
-    final version = await shorebirdFlutter.resolveFlutterVersion(
-      flutterVersionArg == 'latest'
-          ? shorebirdEnv.flutterRevision
-          : await resolveFlutterVersionArg(),
-    );
+    final version = await _targetFlutterVersion();
     final minimumFlutterVersion = releaser.minimumFlutterVersion;
     if (version != null && !version.satisfiesFloor(minimumFlutterVersion)) {
       final cliName = releaser.releaseType.cliName;
@@ -1672,6 +1666,23 @@ Flutter, it must equal the version of the app that embeds the module.''',
 
     // Ask the releaser to assert its own args are valid.
     await releaser.assertArgsAreValid();
+  }
+
+  /// The Flutter version this release will be built with: the CLI's pinned
+  /// revision unless `--flutter-version` or shorebird.yaml says otherwise.
+  /// Null when it is a revision no Flutter release contains.
+  Future<Version?> _targetFlutterVersion() async {
+    if (flutterVersionArg == 'latest') {
+      return shorebirdFlutter.resolveFlutterVersion(
+        shorebirdEnv.flutterRevision,
+      );
+    }
+    final versionOrHash = await resolveFlutterVersionArg();
+    final version = await shorebirdFlutter.resolveFlutterVersion(versionOrHash);
+    if (version != null) return version;
+    // A commit hash is looked up in the local refs, which may predate it.
+    await _fetchRemoteRefsOnce();
+    return shorebirdFlutter.resolveFlutterVersion(versionOrHash);
   }
 
   /// Determines which Flutter version to use for the release. This will be
