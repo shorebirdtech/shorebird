@@ -17,7 +17,6 @@ import 'package:shorebird_cli/src/deployment_track.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/extensions/arg_results.dart';
 import 'package:shorebird_cli/src/extensions/directory.dart';
-import 'package:shorebird_cli/src/extensions/iterable.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/metadata/metadata.dart';
 import 'package:shorebird_cli/src/patch_diff_checker.dart';
@@ -622,20 +621,18 @@ More info: ${linkPercentageUrl.toLink()}.
     return File(p.join(shorebirdEnv.buildDirectory.path, 'patch-debug.zip'));
   }
 
-  /// Extracts the --build-name and --build-number from the --release-version
-  /// argument if it's provided. Given `--release-version=1.2.3+4`, this will
-  /// return `['--build-name=1.2.3', '--build-number=4']`, with the intent that
-  /// these values will be forwarded to the `flutter build` command.
+  /// The `--build-name` and `--build-number` that make `flutter build` use the
+  /// version of the release being patched instead of the one in pubspec.yaml,
+  /// which may have moved since. For `1.2.3+4`, returns
+  /// `['--build-name=1.2.3', '--build-number=4']`.
   ///
-  /// Because not all platform types support both --build-name and
-  /// --build-number, this needs to be handled in the platform-specific
-  /// patchers instead of at the patch command level.
+  /// Returns nothing if the user passed either flag, before or after `--`, or
+  /// if [releaseVersion] has no build number.
   ///
-  /// We do this because some platforms encode the build version in their
-  /// binaries (Android does this with .dex files). If a release and a patch
-  /// have different version numbers, our [PatchDiffChecker] to warn the user of
-  /// native changes, even though the user may not have actually changed any
-  /// code or dependencies.
+  /// Only for platforms whose release version is exactly what these flags set.
+  /// An Android release version can include a flavor's `versionNameSuffix`,
+  /// which Gradle would add a second time, and a Windows one is read from the
+  /// exe, whose version the app can set itself.
   ///
   /// Context: https://github.com/shorebirdtech/shorebird/issues/2270
   List<String> buildNameAndNumberArgsFromReleaseVersion(
@@ -645,22 +642,8 @@ More info: ${linkPercentageUrl.toLink()}.
       return [];
     }
 
-    // If the user provided --build-name or --build-number before the --, we
-    // don't want to override them.
-    if (argResults.options.containsAnyOf([
-      CommonArguments.buildNameArg.name,
-      CommonArguments.buildNumberArg.name,
-    ])) {
-      return [];
-    }
-
-    // If the user provided --build-name or --build-number after the --, we
-    // don't want to override them.
-    if (argResults.rest.any(
-      (a) =>
-          a.startsWith('--${CommonArguments.buildNameArg.name}') ||
-          a.startsWith('--${CommonArguments.buildNumberArg.name}'),
-    )) {
+    if (argResults.optionPresent(CommonArguments.buildNameArg.name) ||
+        argResults.optionPresent(CommonArguments.buildNumberArg.name)) {
       return [];
     }
 

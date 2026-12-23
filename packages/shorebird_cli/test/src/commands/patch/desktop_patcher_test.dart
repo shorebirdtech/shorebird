@@ -142,7 +142,6 @@ void main() {
       builtDirectory = Directory.systemTemp.createTempSync();
 
       when(() => argParser.options).thenReturn({});
-      when(() => argResults.options).thenReturn([]);
       when(() => argResults.rest).thenReturn([]);
       when(() => argResults.wasParsed(any())).thenReturn(false);
       when(() => logger.progress(any())).thenReturn(progress);
@@ -357,6 +356,13 @@ void main() {
             patcher.builtWithArgs,
             containsAll(['--build-name=1.2.3', '--build-number=4']),
           );
+        });
+
+        test('passes no version args by default', () async {
+          await runWithOverrides(
+            () => patcher.buildPatchArtifact(releaseVersion: '1.2.3+4'),
+          );
+          expect(patcher.builtWithArgs, isEmpty);
         });
 
         test('passes extraBuildArgs', () async {

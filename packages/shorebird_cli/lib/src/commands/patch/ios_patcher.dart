@@ -69,7 +69,6 @@ class IosPatcher extends Patcher
     final buildArgs = [
       ...argResults.forwardedArgs,
       ...extraBuildArgs,
-      ...buildNameAndNumberArgsFromReleaseVersion(releaseVersion),
     ];
 
     // If buildIpa is called with a different codesign value than the
