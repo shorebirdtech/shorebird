@@ -1,4 +1,4 @@
-// cspell:words pubin dgst outform
+// cspell:words FFFD pubin dgst outform
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -7,6 +7,8 @@ import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as p;
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/code_signer.dart';
+import 'package:shorebird_cli/src/logging/logging.dart';
+import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/shorebird_process.dart';
 import 'package:test/test.dart';
 
@@ -407,6 +409,37 @@ MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA
           values: {processRef.overrideWith(() => shorebirdProcess)},
         );
       });
+
+      test(
+        'reports the exit code when stderr is malformed UTF-8',
+        () async {
+          // A real process: the bytes are decoded below ShorebirdProcess.
+          await runScoped(
+            () async {
+              await expectLater(
+                () => codeSigner.runPublicKeyCmd(
+                  r"printf 'bad \377' >&2; exit 4",
+                ),
+                throwsA(
+                  isA<ProcessException>()
+                      .having((e) => e.errorCode, 'errorCode', 4)
+                      .having(
+                        (e) => e.message,
+                        'message',
+                        'Command failed with exit code 4: bad \u{FFFD}',
+                      ),
+                ),
+              );
+            },
+            values: {
+              loggerRef.overrideWith(MockShorebirdLogger.new),
+              platformRef,
+              processRef,
+            },
+          );
+        },
+        skip: Platform.isWindows ? 'needs sh' : null,
+      );
 
       test('refuses empty output', () async {
         final result = MockShorebirdProcessResult();
