@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
@@ -8,7 +7,6 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as p;
 import 'package:scoped_deps/scoped_deps.dart';
-import 'package:shorebird_cli/src/archive/directory_archive.dart';
 import 'package:shorebird_cli/src/archive_analysis/linux_bundle_differ.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
@@ -50,10 +48,6 @@ class _TestDesktopPatcher extends DesktopPatcher {
   final List<Validator> validators;
 
   Exception? buildError;
-
-  /// Called with the args of each successful build.
-  void Function(List<String> args)? onBuild;
-
   List<String>? builtWithArgs;
   String? builtWithPublicKey;
   Directory? versionReadFrom;
@@ -78,7 +72,6 @@ class _TestDesktopPatcher extends DesktopPatcher {
     if (buildError != null) throw buildError!;
     builtWithArgs = args;
     builtWithPublicKey = base64PublicKey;
-    onBuild?.call(args);
     return builtDirectory;
   }
 
@@ -388,74 +381,11 @@ void main() {
           );
         });
 
-        group('when patching a release version', () {
-          setUp(() {
-            // The real parser: its --build-number has a default, which must
-            // not read as the user's choice.
-            final argParser = PatchCommand().argParser;
-            patcher = _TestDesktopPatcher(
-              argParser: argParser,
-              argResults: argParser.parse(['linux']),
-              appDirectory: appDirectory,
-              builtDirectory: builtDirectory,
-              validators: [validator],
-            );
-          });
-
-          test('builds with the version of the release', () async {
-            await runWithOverrides(
-              () => patcher.buildPatchArtifact(releaseVersion: '1.2.3+4'),
-            );
-            expect(
-              patcher.builtWithArgs,
-              equals(['--build-name=1.2.3', '--build-number=4']),
-            );
-          });
-
-          test('reports no asset change when only the pubspec version '
-              'moved', () async {
-            // Flutter writes the version into flutter_assets/version.json, from
-            // these flags when given and from pubspec.yaml otherwise.
-            void writeVersionJson(Directory bundle, List<String> args) {
-              String versionPart(String flag, {required String pubspec}) => args
-                  .firstWhere(
-                    (arg) => arg.startsWith('--$flag='),
-                    orElse: () => '--$flag=$pubspec',
-                  )
-                  .split('=')
-                  .last;
-              File(
-                  p.join(bundle.path, 'data', 'flutter_assets', 'version.json'),
-                )
-                ..createSync(recursive: true)
-                ..writeAsStringSync(
-                  jsonEncode({
-                    'version': versionPart('build-name', pubspec: '2.0.0'),
-                    'build_number': versionPart('build-number', pubspec: '9'),
-                  }),
-                );
-            }
-
-            final releaseBundle = Directory.systemTemp.createTempSync();
-            addTearDown(() => releaseBundle.deleteSync(recursive: true));
-            writeVersionJson(releaseBundle, [
-              '--build-name=1.2.3',
-              '--build-number=4',
-            ]);
-            patcher.onBuild = (args) => writeVersionJson(builtDirectory, args);
-
-            final patchArchive = await runWithOverrides(
-              () => patcher.buildPatchArtifact(releaseVersion: '1.2.3+4'),
-            );
-            final releaseArchive = await releaseBundle.zipToTempFile();
-
-            const differ = LinuxBundleDiffer();
-            final diff = await differ.changedFiles(
-              releaseArchive.path,
-              patchArchive.path,
-            );
-            expect(differ.containsPotentiallyBreakingAssetDiffs(diff), isFalse);
-          });
+        test('passes no version args by default', () async {
+          await runWithOverrides(
+            () => patcher.buildPatchArtifact(releaseVersion: '1.2.3+4'),
+          );
+          expect(patcher.builtWithArgs, isEmpty);
         });
 
         test('passes extraBuildArgs', () async {

@@ -601,7 +601,10 @@ More info: ${linkPercentageUrl.toLink()}.
   ///
   /// Only for platforms whose release version is exactly what these flags set.
   /// An Android release version can include a flavor's `versionNameSuffix`,
-  /// which Gradle would add a second time.
+  /// which Gradle would add a second time, and a Windows one is read from the
+  /// exe, whose version the app can set itself.
+  ///
+  /// Context: https://github.com/shorebirdtech/shorebird/issues/2270
   List<String> buildNameAndNumberArgsFromReleaseVersion(
     String? releaseVersion,
   ) {

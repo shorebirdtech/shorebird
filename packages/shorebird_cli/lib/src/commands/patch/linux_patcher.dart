@@ -52,6 +52,13 @@ class LinuxPatcher extends DesktopPatcher {
   @override
   List<String> get dartLibraryPathSegments => const ['lib', 'libapp.so'];
 
+  /// Flutter writes the version into the bundle's `version.json`, an asset, so
+  /// a pubspec version that moved since the release would read as an asset
+  /// change.
+  @override
+  List<String> releaseVersionArgs(String? releaseVersion) =>
+      buildNameAndNumberArgsFromReleaseVersion(releaseVersion);
+
   @override
   Future<Directory> buildApp({
     required List<String> args,
