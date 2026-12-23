@@ -443,19 +443,50 @@ Future<String> followAndroidLog(
   return log;
 }
 
+/// Splits `adb shell pidof` output into validated decimal PIDs.
+///
+/// Android's `pidof` prints all matching PIDs separated by spaces when a
+/// crashing process and its replacement overlap. Passing that raw string to
+/// `adb logcat --pid=` fails with `pid X Y out of range`.
+List<String> parseAndroidPids(String raw) {
+  final trimmed = raw.trim();
+  if (trimmed.isEmpty) {
+    throw FormatException('Expected at least one Android PID, got "$raw".');
+  }
+  final pids = trimmed.split(RegExp(r'\s+'));
+  final numeric = RegExp(r'^\d+$');
+  for (final pid in pids) {
+    if (!numeric.hasMatch(pid)) {
+      throw FormatException('Invalid Android PID "$pid" in "$raw".');
+    }
+  }
+  return pids;
+}
+
 /// Everything process [pid] has logged so far. [args] go to `adb logcat`.
+///
+/// When [pid] holds multiple space-separated PIDs from `pidof`, dumps each
+/// process and concatenates the output so neither a crashing process's
+/// `Fatal signal` nor a restarted process's boot line is dropped.
 Future<String> dumpAndroidLog(
   String pid, {
   List<String> args = const [],
 }) async {
-  final dump = await Process.run(
-    'adb',
-    ['logcat', '-d', ...args, '--pid=$pid'],
-    // adb logcat sometimes lets through bytes that aren't UTF-8.
-    stdoutEncoding: const Utf8Codec(allowMalformed: true),
-  );
-  if (dump.exitCode != 0) throw Exception('adb logcat -d: ${dump.stderr}');
-  return dump.stdout as String;
+  final pids = parseAndroidPids(pid);
+  final outputs = <String>[];
+  for (final singlePid in pids) {
+    final dump = await Process.run(
+      'adb',
+      ['logcat', '-d', ...args, '--pid=$singlePid'],
+      // adb logcat sometimes lets through bytes that aren't UTF-8.
+      stdoutEncoding: const Utf8Codec(allowMalformed: true),
+    );
+    if (dump.exitCode != 0) {
+      throw Exception('adb logcat -d (--pid=$singlePid): ${dump.stderr}');
+    }
+    outputs.add(dump.stdout as String);
+  }
+  return outputs.length == 1 ? outputs.single : outputs.join('\n');
 }
 
 /// Reads [process]'s output until it matches [until], it exits, or
