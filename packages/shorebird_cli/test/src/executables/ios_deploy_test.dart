@@ -1,3 +1,4 @@
+// cspell:words FFFD
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io' hide Platform;
@@ -396,6 +397,29 @@ void main() {
             bundlePath,
           ]),
         ).called(1);
+      });
+
+      test('keeps logging when the app prints malformed UTF-8', () async {
+        final stdout = StreamController<List<int>>();
+        final stderr = StreamController<List<int>>();
+        final completer = Completer<int>();
+        when(() => process.stdout).thenAnswer((_) => stdout.stream);
+        when(() => process.stderr).thenAnswer((_) => stderr.stream);
+        when(() => process.exitCode).thenAnswer((_) => completer.future);
+
+        final exitCode = runWithOverrides(
+          () => iosDeploy.installAndLaunchApp(bundlePath: 'test-bundle-path'),
+        );
+        stdout
+          ..add(utf8.encode('(lldb)     run\nsuccess\n'))
+          ..add([...utf8.encode('bad '), 0xFF, ...utf8.encode('\nafter\n')]);
+        stderr.add([0xFF, ...utf8.encode(' stderr\n')]);
+        await untilCalled(() => logger.info('after'));
+        await untilCalled(() => logger.detail('\u{FFFD} stderr'));
+        completer.complete(ExitCode.success.code);
+
+        await expectLater(exitCode, completion(equals(ExitCode.success.code)));
+        verify(() => logger.info('bad \u{FFFD}')).called(1);
       });
 
       test('exits with code 0 on success', () async {
