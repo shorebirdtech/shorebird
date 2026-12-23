@@ -63,6 +63,33 @@ void main() {
             equals('1.0.0+9'),
           );
         });
+
+        test('returns only the version when there is no build number', () {
+          // What Flutter writes for `version: 1.0.0`.
+          linux
+              .linuxBundleVersionFile(bundleRoot)
+              .writeAsStringSync('{"app_name": "app", "version": "1.0.0"}');
+          expect(
+            linux.versionFromLinuxBundle(bundleRoot: bundleRoot),
+            equals('1.0.0'),
+          );
+        });
+
+        test('throws an Exception when there is no version', () {
+          linux
+              .linuxBundleVersionFile(bundleRoot)
+              .writeAsStringSync('{"app_name": "app"}');
+          expect(
+            () => linux.versionFromLinuxBundle(bundleRoot: bundleRoot),
+            throwsA(
+              isA<Exception>().having(
+                (e) => '$e',
+                'message',
+                contains('No version found in'),
+              ),
+            ),
+          );
+        });
       });
     });
   });

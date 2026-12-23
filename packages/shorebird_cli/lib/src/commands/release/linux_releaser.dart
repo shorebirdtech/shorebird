@@ -1,8 +1,10 @@
 import 'dart:io';
 
+import 'package:mason_logger/mason_logger.dart';
 import 'package:platform/platform.dart';
 import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/commands/build_preconditions.dart';
 import 'package:shorebird_cli/src/commands/release/releaser.dart';
 import 'package:shorebird_cli/src/doctor.dart';
@@ -60,9 +62,36 @@ class LinuxReleaser extends Releaser {
   @override
   Future<String> getReleaseVersion({
     required FileSystemEntity releaseArtifactRoot,
-  }) async => linux.versionFromLinuxBundle(
-    bundleRoot: releaseArtifactRoot as Directory,
-  );
+  }) async {
+    final String releaseVersion;
+    try {
+      releaseVersion = linux.versionFromLinuxBundle(
+        bundleRoot: releaseArtifactRoot as Directory,
+      );
+    } on Exception catch (error) {
+      throw CommandError(
+        message:
+            'Unable to read the release version from the Linux bundle: $error',
+        hint: 'Re-run with --verbose to see the build output.',
+        exitCode: ExitCode.software,
+      );
+    }
+
+    // Shorebird's Linux engine reads the build number without checking that
+    // there is one, and crashes the app at launch when there isn't.
+    if (!releaseVersion.contains('+')) {
+      throw CommandError(
+        message:
+            'The app version $releaseVersion has no build number. A Linux '
+            'app released with Shorebird crashes at launch without one.',
+        hint:
+            'Add one to the version in your pubspec.yaml, such as '
+            '"version: $releaseVersion+1", or pass --build-number=1.',
+        exitCode: ExitCode.software,
+      );
+    }
+    return releaseVersion;
+  }
 
   @override
   String get postReleaseInstructions =>

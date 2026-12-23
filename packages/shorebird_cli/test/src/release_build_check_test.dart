@@ -579,6 +579,19 @@ void main() {
         );
       });
 
+      test('reads a Linux bundle whose version has no build number', () async {
+        writeFile('bundle/lib/libapp.so', utf8.encode('dart code'));
+        writeFile(
+          'bundle/data/flutter_assets/version.json',
+          utf8.encode(jsonEncode({'version': '1.2.3'})),
+        );
+        final result = await probe(
+          ReleaseType.linux,
+          p.join(projectRoot.path, 'bundle'),
+        );
+        expect(result.version, equals('1.2.3'));
+      });
+
       test('reads a Linux bundle with no version file', () async {
         writeFile('bundle/lib/libapp.so', utf8.encode('dart code'));
         final result = await probe(
