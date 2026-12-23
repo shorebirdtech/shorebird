@@ -22,8 +22,9 @@ class AppsUnarchiveCommand extends ShorebirdCommand with AppScopedCommand {
   @override
   String get description =>
       'Brings an archived app back to serving patches.\n\n'
-      'The app counts against your app quota again, and takes new releases '
-      'and patches.\n\n'
+      "The app counts against your plan's app limit again, and takes new "
+      'releases and patches. An app archived more than 29 days ago can no '
+      'longer be unarchived.\n\n'
       '${ShorebirdCommand.jsonHint(
         'shorebird apps unarchive --app-id <id> --json',
       )}';
