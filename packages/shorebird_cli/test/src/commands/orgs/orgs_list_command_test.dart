@@ -46,12 +46,12 @@ void main() {
     late ShorebirdLogger logger;
     late OrgsListCommand command;
 
-    R runWithOverrides<R>(R Function() body) {
+    R runWithOverrides<R>(R Function() body, {bool jsonMode = false}) {
       return runScoped(
         body,
         values: {
           codePushClientWrapperRef.overrideWith(() => codePushClientWrapper),
-          isJsonModeRef.overrideWith(() => false),
+          isJsonModeRef.overrideWith(() => jsonMode),
           loggerRef.overrideWith(() => logger),
           shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
         },
@@ -149,17 +149,7 @@ void main() {
 
       test('in --json mode, emits JSON error envelope', () async {
         final (:exitCode, :json) = await captureJson(
-          () => runScoped(
-            command.run,
-            values: {
-              codePushClientWrapperRef.overrideWith(
-                () => codePushClientWrapper,
-              ),
-              isJsonModeRef.overrideWith(() => true),
-              loggerRef.overrideWith(() => logger),
-              shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
-            },
-          ),
+          () => runWithOverrides(command.run, jsonMode: true),
         );
         expect(exitCode, equals(ExitCode.software.code));
         expect(json['status'], 'error');
@@ -167,21 +157,9 @@ void main() {
     });
 
     group('--json', () {
-      R runJsonMode<R>(R Function() body) {
-        return runScoped(
-          body,
-          values: {
-            codePushClientWrapperRef.overrideWith(() => codePushClientWrapper),
-            isJsonModeRef.overrideWith(() => true),
-            loggerRef.overrideWith(() => logger),
-            shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
-          },
-        );
-      }
-
       test('emits JSON success with flat organization fields', () async {
         final (:exitCode, :json) = await captureJson(
-          () => runJsonMode(command.run),
+          () => runWithOverrides(command.run, jsonMode: true),
         );
         expect(exitCode, equals(ExitCode.success.code));
         expect(json['status'], 'success');
@@ -197,7 +175,7 @@ void main() {
 
       test('does not leak timestamps or protocol-internal fields', () async {
         final json = (await captureJson(
-          () => runJsonMode(command.run),
+          () => runWithOverrides(command.run, jsonMode: true),
         )).json;
         final orgs =
             ((json['data'] as Map<String, dynamic>)['organizations']
@@ -216,7 +194,7 @@ void main() {
           () => codePushClientWrapper.getOrganizationMemberships(),
         ).thenAnswer((_) async => []);
         final (:exitCode, :json) = await captureJson(
-          () => runJsonMode(command.run),
+          () => runWithOverrides(command.run, jsonMode: true),
         );
         expect(exitCode, equals(ExitCode.success.code));
         final data = json['data'] as Map<String, dynamic>;

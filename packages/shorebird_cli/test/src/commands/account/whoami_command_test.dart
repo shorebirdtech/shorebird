@@ -34,13 +34,13 @@ void main() {
     late Progress progress;
     late WhoamiCommand command;
 
-    R runWithOverrides<R>(R Function() body) {
+    R runWithOverrides<R>(R Function() body, {bool jsonMode = false}) {
       return runScoped(
         body,
         values: {
           authRef.overrideWith(() => auth),
           codePushClientWrapperRef.overrideWith(() => codePushClientWrapper),
-          isJsonModeRef.overrideWith(() => false),
+          isJsonModeRef.overrideWith(() => jsonMode),
           loggerRef.overrideWith(() => logger),
           shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
         },
@@ -236,18 +236,7 @@ void main() {
 
       test('in --json mode, emits JSON error envelope', () async {
         final (:exitCode, :json) = await captureJson(
-          () => runScoped(
-            command.run,
-            values: {
-              authRef.overrideWith(() => auth),
-              codePushClientWrapperRef.overrideWith(
-                () => codePushClientWrapper,
-              ),
-              isJsonModeRef.overrideWith(() => true),
-              loggerRef.overrideWith(() => logger),
-              shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
-            },
-          ),
+          () => runWithOverrides(command.run, jsonMode: true),
         );
         expect(exitCode, equals(ExitCode.software.code));
         expect(json['status'], 'error');
@@ -263,18 +252,7 @@ void main() {
 
       test('in --json mode, emits fetch_failed envelope', () async {
         final (:exitCode, :json) = await captureJson(
-          () => runScoped(
-            command.run,
-            values: {
-              authRef.overrideWith(() => auth),
-              codePushClientWrapperRef.overrideWith(
-                () => codePushClientWrapper,
-              ),
-              isJsonModeRef.overrideWith(() => true),
-              loggerRef.overrideWith(() => logger),
-              shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
-            },
-          ),
+          () => runWithOverrides(command.run, jsonMode: true),
         );
         expect(exitCode, equals(ExitCode.software.code));
         expect(json['status'], 'error');
@@ -290,22 +268,9 @@ void main() {
     });
 
     group('--json', () {
-      R runJsonMode<R>(R Function() body) {
-        return runScoped(
-          body,
-          values: {
-            authRef.overrideWith(() => auth),
-            codePushClientWrapperRef.overrideWith(() => codePushClientWrapper),
-            isJsonModeRef.overrideWith(() => true),
-            loggerRef.overrideWith(() => logger),
-            shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
-          },
-        );
-      }
-
       test('emits JSON success with projected user fields', () async {
         final (:exitCode, :json) = await captureJson(
-          () => runJsonMode(command.run),
+          () => runWithOverrides(command.run, jsonMode: true),
         );
         expect(exitCode, equals(ExitCode.success.code));
         expect(json['status'], 'success');
@@ -325,7 +290,7 @@ void main() {
           () => auth.credentialKind,
         ).thenReturn(CredentialKind.gitHubActionsOidc);
         final json = (await captureJson(
-          () => runJsonMode(command.run),
+          () => runWithOverrides(command.run, jsonMode: true),
         )).json;
         final data = json['data'] as Map<String, dynamic>;
         expect(data['credential'], 'github_actions_oidc');
@@ -336,7 +301,7 @@ void main() {
           () => codePushClientWrapper.getPlanLevel(),
         ).thenAnswer((_) async => 'free');
         final json = (await captureJson(
-          () => runJsonMode(command.run),
+          () => runWithOverrides(command.run, jsonMode: true),
         )).json;
         final userData =
             (json['data'] as Map<String, dynamic>)['user']
@@ -350,7 +315,7 @@ void main() {
           () => codePushClientWrapper.getPlanLevel(),
         ).thenAnswer((_) async => null);
         final json = (await captureJson(
-          () => runJsonMode(command.run),
+          () => runWithOverrides(command.run, jsonMode: true),
         )).json;
         final userData =
             (json['data'] as Map<String, dynamic>)['user']
@@ -361,7 +326,7 @@ void main() {
 
       test('does not leak protocol-internal fields', () async {
         final json = (await captureJson(
-          () => runJsonMode(command.run),
+          () => runWithOverrides(command.run, jsonMode: true),
         )).json;
         final userData =
             (json['data'] as Map<String, dynamic>)['user']
