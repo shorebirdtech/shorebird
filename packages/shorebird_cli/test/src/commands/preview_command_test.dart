@@ -36,6 +36,13 @@ import 'package:test/test.dart';
 import '../helpers.dart';
 import '../mocks.dart';
 
+/// The exit code of a mock process that exits after its output is delivered.
+///
+/// Dart doesn't guarantee that order for a real process, and preview doesn't
+/// wait for the output: a child the app left running can hold the pipe open.
+Future<int> exitAfterOutput() =>
+    Future.delayed(Duration.zero, () => ExitCode.success.code);
+
 void main() {
   useTempWorkingDirectory();
   group(PreviewCommand, () {
@@ -571,7 +578,7 @@ void main() {
         ).thenAnswer((_) async => process);
         when(
           () => process.exitCode,
-        ).thenAnswer((_) async => ExitCode.success.code);
+        ).thenAnswer((_) => exitAfterOutput());
         when(() => process.stdout).thenAnswer((_) => const Stream.empty());
         when(() => process.stderr).thenAnswer((_) => const Stream.empty());
         when(() => releaseArtifact.url).thenReturn(releaseArtifactUrl);
@@ -1299,6 +1306,29 @@ channel: ${track.channel}
         completer.complete(0);
         await expectLater(await result, equals(ExitCode.success.code));
         verify(() => logger.err(output)).called(1);
+      });
+
+      test('logs whole lines when a character spans two chunks', () async {
+        when(
+          () => artifactManager.extractZip(
+            zipFile: any(named: 'zipFile'),
+            outputDirectory: any(named: 'outputDirectory'),
+          ),
+        ).thenAnswer(setupAndroidShorebirdYaml);
+        final bytes = utf8.encode('caf\u00e9\nnext\n');
+        when(() => process.stdout).thenAnswer(
+          (_) => Stream.fromIterable([bytes.sublist(0, 4), bytes.sublist(4)]),
+        );
+        when(() => process.stderr).thenAnswer(
+          (_) => Stream.fromIterable([bytes.sublist(0, 4), bytes.sublist(4)]),
+        );
+
+        final result = await runWithOverrides(command.run);
+        expect(result, equals(ExitCode.success.code));
+        verify(() => logger.info('caf\u00e9')).called(1);
+        verify(() => logger.info('next')).called(1);
+        verify(() => logger.err('caf\u00e9')).called(1);
+        verify(() => logger.err('next')).called(1);
       });
 
       test('handles non-UTF8 bytes in output without throwing', () async {
@@ -2577,7 +2607,7 @@ channel: ${DeploymentTrack.staging.channel}
         ).thenAnswer((_) => Stream.value(utf8.encode('hello error')));
         when(
           () => process.exitCode,
-        ).thenAnswer((_) async => ExitCode.success.code);
+        ).thenAnswer((_) => exitAfterOutput());
 
         when(
           () => shorebirdProcess.start(any(), any()),
@@ -2791,6 +2821,31 @@ channel: ${DeploymentTrack.staging.channel}
           verify(() => logger.info('hello world')).called(1);
           verify(() => logger.err('hello error')).called(1);
         });
+      });
+
+      test('logs whole lines when a character spans two chunks', () async {
+        setupPreviewArtifact(
+          baseDirectory: Directory(
+            p.join(
+              previewDirectory.path,
+              'linux_${releaseVersion}_$releaseArtifactId',
+            ),
+          ),
+        );
+        final bytes = utf8.encode('caf\u00e9\nnext\n');
+        when(() => process.stdout).thenAnswer(
+          (_) => Stream.fromIterable([bytes.sublist(0, 4), bytes.sublist(4)]),
+        );
+        when(() => process.stderr).thenAnswer(
+          (_) => Stream.fromIterable([bytes.sublist(0, 4), bytes.sublist(4)]),
+        );
+
+        final result = await runWithOverrides(command.run);
+        expect(result, equals(ExitCode.success.code));
+        verify(() => logger.info('caf\u00e9')).called(1);
+        verify(() => logger.info('next')).called(1);
+        verify(() => logger.err('caf\u00e9')).called(1);
+        verify(() => logger.err('next')).called(1);
       });
 
       test('handles non-UTF8 bytes in output without throwing', () async {
@@ -3037,21 +3092,26 @@ channel: ${DeploymentTrack.staging.channel}
       });
 
       group('log output', () {
-        final rawLogOutput =
-            '''
+        const rawLogOutput = '''
 2025-01-31 10:15:29.807 Df macos_sandbox[33557:2cc3d] [com.apple.network:] networkd_settings_read_from_file initialized networkd settings by reading plist directly
 
 2025-01-31 10:15:29.807 Df macos_sandbox[33557:2cc3d] [com.apple.network:path] nw_path_libinfo_path_check [5E11C960-BB0A-456A-8024-620DAB6CCF17 Hostname#941210b4:0 tcp, legacy-socket, attribution: developer]
         libinfo check path: satisfied (Path is satisfied), interface: en0, ipv4, dns
 
 2025-01-31 10:15:29.808 Df macos_sandbox[33557:2cc12] [dev.shorebird:updater::updater] [shorebird] Reporting successful launch.
-'''
-                .split('\n');
+2025-01-31 10:15:29.809 Df macos_sandbox[33557:2cc12] (FlutterMacOS) flutter: first café
+  (Metal) second
+2025-01-31 10:15:29.810 Df macos_sandbox[33557:2cc3d] [com.apple.network:] hidden
+=== Messages dropped during live streaming (use `log show` to see what they were)
+''';
 
         setUp(() {
           setupMacosShorebirdYaml();
           when(() => open.newApplication(path: any(named: 'path'))).thenAnswer(
-            (_) async => Stream.fromIterable(rawLogOutput.map(utf8.encode)),
+            (_) async => Stream.fromIterable(
+              // Small chunks, to split lines and the é.
+              utf8.encode(rawLogOutput).map((byte) => [byte]),
+            ),
           );
         });
 
@@ -3074,6 +3134,34 @@ channel: ${DeploymentTrack.staging.channel}
                 logger.info(any(that: contains('nw_path_libinfo_path_check'))),
           );
         });
+
+        test('hides every line of a filtered entry', () async {
+          await runWithOverrides(command.run);
+
+          verifyNever(
+            () => logger.info(any(that: contains('libinfo check path'))),
+          );
+        });
+
+        test('shows every line of an entry that is not filtered', () async {
+          await runWithOverrides(command.run);
+
+          verifyInOrder([
+            () => logger.info('(FlutterMacOS) flutter: first café'),
+            () => logger.info('  (Metal) second'),
+          ]);
+        });
+
+        test(
+          'shows the dropped messages notice after a hidden entry',
+          () async {
+            await runWithOverrides(command.run);
+
+            verify(
+              () => logger.info(any(that: startsWith('=== Messages dropped'))),
+            ).called(1);
+          },
+        );
       });
 
       group('non-UTF8 handling', () {
@@ -3200,7 +3288,7 @@ channel: ${DeploymentTrack.staging.channel}
         ).thenAnswer((_) => Stream.value(utf8.encode('hello error')));
         when(
           () => process.exitCode,
-        ).thenAnswer((_) async => ExitCode.success.code);
+        ).thenAnswer((_) => exitAfterOutput());
 
         when(
           () => shorebirdProcess.start(any(), any()),
