@@ -179,12 +179,7 @@ void main() {
       ).thenReturn(patchNumber.toString());
       when(() => argResults['require-change']).thenReturn(false);
 
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-          checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-        ),
-      ).thenAnswer((_) async => {});
+      stubValidatePreconditions(shorebirdValidator);
       when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(shorebirdYaml);
 
       when(
@@ -235,12 +230,7 @@ void main() {
       final exception = ShorebirdNotInitializedException();
 
       setUp(() {
-        when(
-          () => shorebirdValidator.validatePreconditions(
-            checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-            checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-          ),
-        ).thenThrow(exception);
+        stubValidatePreconditions(shorebirdValidator, throws: exception);
       });
 
       test('exits with exit code from validation error', () async {

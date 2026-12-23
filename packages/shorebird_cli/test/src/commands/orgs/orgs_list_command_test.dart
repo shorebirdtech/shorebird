@@ -67,11 +67,7 @@ void main() {
         ..testArgResults = argResults;
 
       when(() => argResults.rest).thenReturn([]);
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-        ),
-      ).thenAnswer((_) async {});
+      stubValidatePreconditions(shorebirdValidator, signInOnly: true);
       when(
         () => codePushClientWrapper.getOrganizationMemberships(),
       ).thenAnswer((_) async => [teamMembership, personalMembership]);
@@ -88,11 +84,11 @@ void main() {
       final exception = UserNotAuthorizedException();
 
       setUp(() {
-        when(
-          () => shorebirdValidator.validatePreconditions(
-            checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-          ),
-        ).thenThrow(exception);
+        stubValidatePreconditions(
+          shorebirdValidator,
+          signInOnly: true,
+          throws: exception,
+        );
       });
 
       test('returns the precondition failure exit code', () async {

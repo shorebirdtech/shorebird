@@ -107,11 +107,7 @@ void main() {
           reasonPhrase: responseStatus == HttpStatus.ok ? 'OK' : null,
         );
       });
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-        ),
-      ).thenAnswer((_) async {});
+      stubValidatePreconditions(shorebirdValidator, signInOnly: true);
       when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(
         const ShorebirdYaml(appId: appId, flavors: {'prod': prodAppId}),
       );
@@ -199,11 +195,11 @@ void main() {
 
     group('when the user is not logged in', () {
       setUp(() {
-        when(
-          () => shorebirdValidator.validatePreconditions(
-            checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-          ),
-        ).thenThrow(UserNotAuthorizedException());
+        stubValidatePreconditions(
+          shorebirdValidator,
+          signInOnly: true,
+          throws: UserNotAuthorizedException(),
+        );
       });
 
       test('exits with the precondition exit code', () async {

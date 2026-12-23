@@ -86,12 +86,7 @@ void main() {
       when(() => argResults['flavor']).thenReturn(null);
       when(() => argResults['org-id']).thenReturn('$organizationId');
 
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-          checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-        ),
-      ).thenAnswer((_) async => {});
+      stubValidatePreconditions(shorebirdValidator);
       when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(shorebirdYaml);
 
       when(

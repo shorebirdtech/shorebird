@@ -92,11 +92,7 @@ void main() {
     when(() => shorebirdEnv.canAcceptUserInput).thenReturn(true);
     when(() => browser.canOpen).thenReturn(true);
     when(() => browser.open(any())).thenAnswer((_) async => true);
-    when(
-      () => shorebirdValidator.validatePreconditions(
-        checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-      ),
-    ).thenAnswer((_) async {});
+    stubValidatePreconditions(shorebirdValidator, signInOnly: true);
     when(
       () => codePushClientWrapper.getPlan(),
     ).thenAnswer((_) async => _plan());
@@ -107,11 +103,11 @@ void main() {
   });
 
   void stubFailedSignIn(UserNotAuthorizedException exception) {
-    when(
-      () => shorebirdValidator.validatePreconditions(
-        checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-      ),
-    ).thenThrow(exception);
+    stubValidatePreconditions(
+      shorebirdValidator,
+      signInOnly: true,
+      throws: exception,
+    );
   }
 
   group(AccountBillingCommand, () {

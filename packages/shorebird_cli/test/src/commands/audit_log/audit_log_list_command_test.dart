@@ -75,11 +75,7 @@ void main() {
       stubOption('org-id', '42');
       when(() => argResults['order']).thenReturn('desc');
       when(() => argResults.wasParsed('order')).thenReturn(false);
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-        ),
-      ).thenAnswer((_) async {});
+      stubValidatePreconditions(shorebirdValidator, signInOnly: true);
       when(
         () => codePushClientWrapper.getOrganizationMemberships(),
       ).thenAnswer((_) async => [auditLogMembership]);

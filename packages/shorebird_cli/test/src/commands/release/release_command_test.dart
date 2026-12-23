@@ -2140,11 +2140,7 @@ void main() {
         when(() => argResults.wasParsed(any())).thenReturn(false);
         when(() => argResults.wasParsed('upload-from')).thenReturn(true);
         when(() => argResults.rest).thenReturn([]);
-        when(
-          () => shorebirdValidator.validatePreconditions(
-            checkUserIsAuthenticated: true,
-          ),
-        ).thenAnswer((_) async {});
+        stubValidatePreconditions(shorebirdValidator, signInOnly: true);
       });
 
       test(

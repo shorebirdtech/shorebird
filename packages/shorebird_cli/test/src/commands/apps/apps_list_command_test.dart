@@ -69,11 +69,7 @@ void main() {
 
       when(() => argResults.rest).thenReturn([]);
       when(() => argResults['include-archived']).thenReturn(false);
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-        ),
-      ).thenAnswer((_) async {});
+      stubValidatePreconditions(shorebirdValidator, signInOnly: true);
       when(
         () => codePushClientWrapper.getApps(),
       ).thenAnswer((_) async => [appWithReleases, appWithoutReleases]);
@@ -92,11 +88,11 @@ void main() {
       final exception = UserNotAuthorizedException();
 
       setUp(() {
-        when(
-          () => shorebirdValidator.validatePreconditions(
-            checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-          ),
-        ).thenThrow(exception);
+        stubValidatePreconditions(
+          shorebirdValidator,
+          signInOnly: true,
+          throws: exception,
+        );
       });
 
       test('returns the precondition failure exit code', () async {
