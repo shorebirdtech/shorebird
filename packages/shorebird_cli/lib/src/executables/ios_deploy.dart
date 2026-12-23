@@ -1,11 +1,11 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:mason_logger/mason_logger.dart';
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 import 'package:scoped_deps/scoped_deps.dart';
+import 'package:shorebird_cli/src/extensions/byte_stream.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_process.dart';
@@ -383,12 +383,4 @@ String detectFailures(String line, Logger logger) {
 extension on _DebuggerState {
   bool get isAttached => this == _DebuggerState.attached;
   bool get isNotAttached => this != _DebuggerState.attached;
-}
-
-extension on Stream<List<int>> {
-  Stream<String> asLines() {
-    return transform<String>(
-      utf8.decoder,
-    ).transform<String>(const LineSplitter());
-  }
 }
