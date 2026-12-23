@@ -14,6 +14,7 @@ import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/config/config.dart';
 import 'package:shorebird_cli/src/deployment_track.dart';
+import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/extensions/arg_results.dart';
 import 'package:shorebird_cli/src/extensions/directory.dart';
 import 'package:shorebird_cli/src/extensions/iterable.dart';
@@ -45,25 +46,54 @@ String damagedReleaseArtifactHint(ReleaseType releaseType) =>
 /// If [zipFile] is not a readable zip (cut short, or damaged in storage),
 /// fails [progress] and throws a [CommandError] with
 /// [damagedReleaseArtifactHint], exiting with [ExitCode.software].
+///
+/// [useDitto] extracts a macOS app, which was archived with `ditto`. `ditto`
+/// fails the same way for a damaged zip as for a full disk, so any failure of
+/// it is reported, with its own words for why and a hint covering both.
 Future<void> extractReleaseArtifact({
   required File zipFile,
   required Directory outputDirectory,
   required ReleaseType releaseType,
   Progress? progress,
+  bool useDitto = false,
 }) async {
+  Never fail(String message, {required String hint}) {
+    progress?.fail();
+    throw CommandError(
+      message: message,
+      hint: hint,
+      exitCode: ExitCode.software,
+    );
+  }
+
+  if (useDitto) {
+    try {
+      await ditto.extract(
+        source: zipFile.path,
+        destination: outputDirectory.path,
+      );
+    } on Exception catch (error) {
+      fail(
+        'Could not extract the release artifact downloaded from Shorebird: '
+        '${'$error'.trimRight()}',
+        hint:
+            'If your disk is full, free up space and re-run. Otherwise: '
+            '${damagedReleaseArtifactHint(releaseType)}',
+      );
+    }
+    return;
+  }
+
   try {
     await artifactManager.extractZip(
       zipFile: zipFile,
       outputDirectory: outputDirectory,
     );
   } on ArchiveException catch (error) {
-    progress?.fail();
-    throw CommandError(
-      message:
-          'The release artifact downloaded from Shorebird is damaged: '
-          '${error.message}',
+    fail(
+      'The release artifact downloaded from Shorebird is damaged: '
+      '${error.message}',
       hint: damagedReleaseArtifactHint(releaseType),
-      exitCode: ExitCode.software,
     );
   }
 }

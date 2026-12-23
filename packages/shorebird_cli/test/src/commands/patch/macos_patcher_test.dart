@@ -1334,6 +1334,40 @@ This may indicate that the patch contains native changes, which cannot be applie
         );
       });
 
+      test('fails progress and says how to recover when ditto cannot extract '
+          'the release', () async {
+        when(
+          () => ditto.extract(
+            source: any(named: 'source'),
+            destination: any(named: 'destination'),
+          ),
+        ).thenThrow(Exception("Failed to extract: Couldn't read PKZip\n"));
+
+        await expectLater(
+          () => runWithOverrides(
+            () => patcher.createPatchArtifacts(
+              appId: appId,
+              releaseId: releaseId,
+              releaseArtifact: releaseArtifactFile,
+            ),
+          ),
+          exitsWithError(
+            message:
+                'Could not extract the release artifact downloaded from '
+                "Shorebird: Exception: Failed to extract: Couldn't read PKZip",
+            hint:
+                'If your disk is full, free up space and re-run. Otherwise: '
+                '${damagedReleaseArtifactHint(ReleaseType.macos)}',
+            exitCode: ExitCode.software,
+          ),
+        );
+        verify(
+          () => logger.progress('Extracting release artifact'),
+        ).called(1);
+        verify(() => progress.fail()).called(1);
+        verifyNever(() => progress.complete());
+      });
+
       group('when creating diff fails', () {
         setUp(() {
           when(
