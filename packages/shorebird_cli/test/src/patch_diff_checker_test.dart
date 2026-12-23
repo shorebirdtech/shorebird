@@ -594,6 +594,118 @@ Remove these lines before your next release'''),
         });
 
         test(
+          'points at --show-dex-diff when an ELF literal is hidden',
+          () async {
+            const soPath = 'base/lib/arm64-v8a/libnative.so';
+            const androidDiff = AndroidFileSetDiff(
+              addedPaths: {},
+              removedPaths: {},
+              changedPaths: {soPath},
+              elfDiffResults: {
+                soPath: ElfDiffResult(
+                  differences: [
+                    ElfDifference(
+                      kind: ElfDifferenceKind.functionCodeChanged,
+                      description: 'Function code changed in compute',
+                      codeDiff: ElfCodeDiff(
+                        oldRegion: [
+                          ElfCanonicalInstruction(
+                            address: 0,
+                            tokens: 'adrp,x0,S:elf-secret,',
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              },
+            );
+            when(
+              () => archiveDiffer.changedFiles(any(), any()),
+            ).thenAnswer((_) async => androidDiff);
+            when(
+              () => archiveDiffer.nativeFileSetDiff(any()),
+            ).thenReturn(androidDiff);
+
+            Future<void> check({required bool showDexDiff}) => runWithOverrides(
+              () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+                localArchive: localArtifact,
+                releaseArchive: releaseArtifact,
+                archiveDiffer: archiveDiffer,
+                allowAssetChanges: false,
+                allowNativeChanges: true,
+                showDexDiff: showDexDiff,
+              ),
+            );
+
+            await check(showDexDiff: false);
+            verify(
+              () => logger.info(any(that: contains('Pass --show-dex-diff'))),
+            ).called(1);
+            verifyNever(() => logger.info(any(that: contains('elf-secret'))));
+
+            await check(showDexDiff: true);
+            verifyNever(
+              () => logger.info(any(that: contains('Pass --show-dex-diff'))),
+            );
+            verify(
+              () => logger.info(any(that: contains('elf-secret'))),
+            ).called(1);
+          },
+        );
+
+        test('never points at --show-dex-diff for Mach-O diffs', () async {
+          const runnerPath = 'Products/Applications/Runner.app/Runner';
+          const appleDiff = AppleFileSetDiff(
+            addedPaths: {},
+            removedPaths: {},
+            changedPaths: {runnerPath},
+            machODiffResults: {
+              runnerPath: MachODiffResult(
+                differences: [
+                  MachODifference(
+                    kind: MachODifferenceKind.functionCodeChanged,
+                    description: 'Function code changed in _compute',
+                    codeDiff: MachOCodeDiff(
+                      oldRegion: [
+                        MachOCanonicalInstruction(
+                          address: 0,
+                          tokens: 'add,x0,x0,S:macho-secret,',
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            },
+          );
+          when(
+            () => archiveDiffer.changedFiles(any(), any()),
+          ).thenAnswer((_) async => appleDiff);
+          when(
+            () => archiveDiffer.nativeFileSetDiff(any()),
+          ).thenReturn(appleDiff);
+
+          await runWithOverrides(
+            () => patchDiffChecker.confirmUnpatchableDiffsIfNecessary(
+              localArchive: localArtifact,
+              releaseArchive: releaseArtifact,
+              archiveDiffer: archiveDiffer,
+              allowAssetChanges: false,
+              allowNativeChanges: true,
+            ),
+          );
+
+          verify(
+            () => logger.info(any(that: contains('string(len=12)'))),
+          ).called(1);
+          verifyNever(
+            () => logger.info(any(that: contains('--show-dex-diff'))),
+          );
+          verifyNever(() => logger.info(any(that: contains('macho-secret'))));
+        });
+
+        test(
           'names Mach-O symbol/selector diffs and framework version changes',
           () async {
             const runnerPath = 'Products/Applications/Runner.app/Runner';
