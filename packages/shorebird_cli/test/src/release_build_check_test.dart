@@ -360,12 +360,12 @@ void main() {
       test(
         'reports an Error from a reader as unreadable, naming the file',
         () async {
-          // A version.json that is not an object makes the reader throw a
+          // A build number that is not a String makes the reader throw a
           // TypeError.
           writeFile('bundle/lib/libapp.so', utf8.encode('dart code'));
           writeFile(
             'bundle/data/flutter_assets/version.json',
-            utf8.encode('[]'),
+            utf8.encode('{"version": "1.0.0", "build_number": 1}'),
           );
           await expectLater(
             probe(ReleaseType.linux, p.join(projectRoot.path, 'bundle')),

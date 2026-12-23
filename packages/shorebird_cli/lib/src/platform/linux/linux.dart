@@ -55,6 +55,21 @@ class Linux {
       final buildNumber = json['build_number'] as String? ?? '';
       return buildNumber.isEmpty ? version : '$version+$buildNumber';
     }
-    throw Exception('No version found in ${versionJsonFile.path}');
+    throw Exception(
+      'No version found in ${versionJsonFile.path}. '
+      'Check the version in your pubspec.yaml',
+    );
+  }
+
+  /// Whether the version file in [bundleRoot] has a build number, even an
+  /// empty one.
+  ///
+  /// Shorebird's Linux engine reads it without checking that it is there, and
+  /// crashes the app at launch when it isn't.
+  bool bundleHasBuildNumber({required Directory bundleRoot}) {
+    final json = jsonDecode(
+      linuxBundleVersionFile(bundleRoot).readAsStringSync(),
+    );
+    return json is Map && json['build_number'] != null;
   }
 }

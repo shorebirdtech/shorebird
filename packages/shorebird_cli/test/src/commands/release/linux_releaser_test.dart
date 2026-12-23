@@ -376,6 +376,11 @@ void main() {
             bundleRoot: any(named: 'bundleRoot'),
           ),
         ).thenReturn('1.2.3+4');
+        when(
+          () => linux.bundleHasBuildNumber(
+            bundleRoot: any(named: 'bundleRoot'),
+          ),
+        ).thenReturn(true);
       });
 
       test('returns version from linux bundle', () async {
@@ -392,6 +397,11 @@ void main() {
             bundleRoot: any(named: 'bundleRoot'),
           ),
         ).thenReturn('1.2.3');
+        when(
+          () => linux.bundleHasBuildNumber(
+            bundleRoot: any(named: 'bundleRoot'),
+          ),
+        ).thenReturn(false);
 
         await expectLater(
           runWithOverrides(
@@ -406,7 +416,7 @@ void main() {
                   'message',
                   contains('1.2.3 has no build number'),
                 )
-                .having((e) => e.hint, 'hint', contains('version: 1.2.3+1'))
+                .having((e) => e.hint, 'hint', contains('version: 1.0.0+1'))
                 .having(
                   (e) => e.exitCode,
                   'exitCode',

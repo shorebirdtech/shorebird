@@ -63,11 +63,12 @@ class LinuxReleaser extends Releaser {
   Future<String> getReleaseVersion({
     required FileSystemEntity releaseArtifactRoot,
   }) async {
+    final bundleRoot = releaseArtifactRoot as Directory;
     final String releaseVersion;
+    final bool hasBuildNumber;
     try {
-      releaseVersion = linux.versionFromLinuxBundle(
-        bundleRoot: releaseArtifactRoot as Directory,
-      );
+      releaseVersion = linux.versionFromLinuxBundle(bundleRoot: bundleRoot);
+      hasBuildNumber = linux.bundleHasBuildNumber(bundleRoot: bundleRoot);
     } on Exception catch (error) {
       throw CommandError(
         message:
@@ -77,16 +78,14 @@ class LinuxReleaser extends Releaser {
       );
     }
 
-    // Shorebird's Linux engine reads the build number without checking that
-    // there is one, and crashes the app at launch when there isn't.
-    if (!releaseVersion.contains('+')) {
+    if (!hasBuildNumber) {
       throw CommandError(
         message:
             'The app version $releaseVersion has no build number. A Linux '
             'app released with Shorebird crashes at launch without one.',
         hint:
             'Add one to the version in your pubspec.yaml, such as '
-            '"version: $releaseVersion+1", or pass --build-number=1.',
+            '"version: 1.0.0+1".',
         exitCode: ExitCode.software,
       );
     }
