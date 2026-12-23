@@ -497,7 +497,7 @@ void main() {
       );
 
       group('when signed out', () {
-        final exception = UserNotAuthorizedException();
+        final exception = UserNotAuthorizedException(hint: 'Log in.');
 
         setUp(() {
           when(
