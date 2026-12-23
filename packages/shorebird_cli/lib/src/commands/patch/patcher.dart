@@ -49,7 +49,7 @@ String damagedReleaseArtifactHint(ReleaseType releaseType) =>
 ///
 /// [useDitto] extracts a macOS app, which was archived with `ditto`. `ditto`
 /// fails the same way for a damaged zip as for a full disk, so any failure of
-/// it is reported, with its own words for why.
+/// it is reported, with its own words for why and a hint covering both.
 Future<void> extractReleaseArtifact({
   required File zipFile,
   required Directory outputDirectory,
@@ -57,11 +57,11 @@ Future<void> extractReleaseArtifact({
   Progress? progress,
   bool useDitto = false,
 }) async {
-  Never fail(String message) {
+  Never fail(String message, {required String hint}) {
     progress?.fail();
     throw CommandError(
       message: message,
-      hint: damagedReleaseArtifactHint(releaseType),
+      hint: hint,
       exitCode: ExitCode.software,
     );
   }
@@ -75,7 +75,10 @@ Future<void> extractReleaseArtifact({
     } on Exception catch (error) {
       fail(
         'Could not extract the release artifact downloaded from Shorebird: '
-        '$error',
+        '${'$error'.trimRight()}',
+        hint:
+            'If your disk is full, free up space and re-run. Otherwise: '
+            '${damagedReleaseArtifactHint(releaseType)}',
       );
     }
     return;
@@ -90,6 +93,7 @@ Future<void> extractReleaseArtifact({
     fail(
       'The release artifact downloaded from Shorebird is damaged: '
       '${error.message}',
+      hint: damagedReleaseArtifactHint(releaseType),
     );
   }
 }

@@ -1372,7 +1372,7 @@ This may indicate that the patch contains native changes, which cannot be applie
             source: any(named: 'source'),
             destination: any(named: 'destination'),
           ),
-        ).thenThrow(Exception("Failed to extract: Couldn't read PKZip"));
+        ).thenThrow(Exception("Failed to extract: Couldn't read PKZip\n"));
 
         await expectLater(
           () => runWithOverrides(
@@ -1386,7 +1386,9 @@ This may indicate that the patch contains native changes, which cannot be applie
             message:
                 'Could not extract the release artifact downloaded from '
                 "Shorebird: Exception: Failed to extract: Couldn't read PKZip",
-            hint: damagedReleaseArtifactHint(ReleaseType.macos),
+            hint:
+                'If your disk is full, free up space and re-run. Otherwise: '
+                '${damagedReleaseArtifactHint(ReleaseType.macos)}',
             exitCode: ExitCode.software,
           ),
         );
