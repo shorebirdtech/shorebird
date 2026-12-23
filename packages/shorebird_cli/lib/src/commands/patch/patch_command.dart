@@ -121,9 +121,10 @@ class PatchCommand extends ShorebirdCommand {
       )
       ..addOption(
         CommonArguments.releaseVersionArg.name,
-        help: '''
-The version of the associated release (e.g. "1.0.0").
-If you are building an xcframework or aar, this number needs to match the host app's release version.
+        help:
+            '''
+The version of the release to patch (e.g. "$releaseVersionExample").
+For aar and ios-framework, the --release-version the module was released with.
 To target the latest release (e.g. the release that was most recently updated) use --release-version=latest.''',
       )
       ..addOption(

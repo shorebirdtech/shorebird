@@ -259,17 +259,20 @@ void main() {
             'flutter',
             ['--version'],
             workingDirectory: '~',
-            useVendedFlutter: false,
             environment: {'ENV_VAR': 'asdfasdf'},
           ),
         );
 
         verify(
           () => processWrapper.run(
-            'flutter',
+            any(
+              that: contains(
+                p.join('bin', 'cache', 'flutter', 'bin', 'flutter'),
+              ),
+            ),
             ['--version'],
             workingDirectory: '~',
-            environment: {'ENV_VAR': 'asdfasdf'},
+            environment: {'ENV_VAR': 'asdfasdf', ...flutterStorageBaseUrlEnv},
           ),
         ).called(1);
       });
@@ -463,17 +466,20 @@ void main() {
             'flutter',
             ['--version'],
             workingDirectory: '~',
-            useVendedFlutter: false,
             environment: {'ENV_VAR': 'asdfasdf'},
           ),
         );
 
         verify(
           () => processWrapper.runSync(
-            'flutter',
+            any(
+              that: contains(
+                p.join('bin', 'cache', 'flutter', 'bin', 'flutter'),
+              ),
+            ),
             ['--version'],
             workingDirectory: '~',
-            environment: {'ENV_VAR': 'asdfasdf'},
+            environment: {'ENV_VAR': 'asdfasdf', ...flutterStorageBaseUrlEnv},
           ),
         ).called(1);
       });
