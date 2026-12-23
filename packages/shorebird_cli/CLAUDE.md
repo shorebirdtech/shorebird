@@ -9,6 +9,15 @@
 - Every test `main` calls `useTempWorkingDirectory()` first.
 - Never verify by running commands that change a real account or your install (`login`, `logout`, `init`, `release`, `patch`, `upgrade`, `cache clean`, `apps delete`, ...); unit test instead. `RELEASING.md` steps excepted.
 
+## Push behavior down
+
+Anything that depends on the Flutter version belongs in Shorebird's Flutter (`flutter_tools`), Dart or `aot_tools`, not here. They ship with the engine they must match; the CLI runs against every supported Flutter version, so whatever it knows about one becomes a version gate. `aot_tools` exists for this: it hides how Dart patches are made.
+
+- Pass Flutter the plain input (a key, a path, a version) and let it choose the format or flags its engine needs.
+- Pass new inputs as environment variables: older Flutters ignore an unknown variable but fail on an unknown flag.
+- Add to `flutter_version_constraints.dart` only for what must be decided before Flutter runs, such as refusing an unsupported version, or for Flutter versions that already shipped. Say in the PR why it can't move down.
+- Some existing code breaks this rule, from when `flutter_tools` was hard to change. Don't copy it; move it down when you're changing it anyway.
+
 ## Designing commands
 
 - Model on `gh`: noun then verb, `shorebird api` for raw endpoints. Build only the flags users reach for.
