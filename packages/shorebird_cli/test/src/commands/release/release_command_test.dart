@@ -740,6 +740,106 @@ void main() {
       );
     });
 
+    group('when releasing more than one platform', () {
+      late Releaser iosReleaser;
+
+      setUp(() {
+        iosReleaser = MockReleaser();
+        when(() => iosReleaser.releaseType).thenReturn(ReleaseType.ios);
+        when(
+          () => iosReleaser.minimumFlutterVersion,
+        ).thenReturn(Version(0, 0, 0));
+        when(() => iosReleaser.useObfuscation).thenReturn(false);
+        when(iosReleaser.assertPreconditions).thenAnswer((_) async {});
+        when(iosReleaser.assertArgsAreValid).thenAnswer((_) async {});
+        when(() => argResults['platforms']).thenReturn(['android', 'ios']);
+        command =
+            ReleaseCommand(
+                resolveReleaser: (type) =>
+                    type == ReleaseType.ios ? iosReleaser : releaser,
+              )
+              ..testArgResults = argResults
+              ..testRunner = usageRunner();
+      });
+
+      void verifyNothingBuiltOrPublished() {
+        verify(releaser.assertPreconditions).called(1);
+        verifyNever(releaser.buildReleaseArtifacts);
+        verifyNever(iosReleaser.buildReleaseArtifacts);
+        verifyNever(
+          () => codePushClientWrapper.createRelease(
+            appId: any(named: 'appId'),
+            version: any(named: 'version'),
+            flutterRevision: any(named: 'flutterRevision'),
+            flutterVersion: any(named: 'flutterVersion'),
+            platform: any(named: 'platform'),
+          ),
+        );
+      }
+
+      test('builds none when a later one fails its preconditions', () async {
+        when(
+          iosReleaser.assertPreconditions,
+        ).thenThrow(ProcessExit(ExitCode.unavailable.code));
+
+        await expectLater(
+          () => runWithOverrides(command.run),
+          exitsWithCode(ExitCode.unavailable),
+        );
+
+        verifyNothingBuiltOrPublished();
+      });
+
+      test('builds none when a later one rejects its arguments', () async {
+        when(
+          iosReleaser.assertArgsAreValid,
+        ).thenThrow(ProcessExit(ExitCode.usage.code));
+
+        await expectLater(
+          () => runWithOverrides(command.run),
+          exitsWithCode(ExitCode.usage),
+        );
+
+        verifyNothingBuiltOrPublished();
+      });
+
+      test('builds none when a later one fails flavor validation', () async {
+        when(
+          () => shorebirdValidator.validateFlavors(
+            flavorArg: any(named: 'flavorArg'),
+            releasePlatform: ReleasePlatform.ios,
+          ),
+        ).thenThrow(ValidationFailedException());
+
+        await expectLater(
+          () => runWithOverrides(command.run),
+          exitsWithCode(ExitCode.config),
+        );
+
+        verifyNothingBuiltOrPublished();
+      });
+
+      test('checks each once, before building the first', () async {
+        when(
+          releaser.buildReleaseArtifacts,
+        ).thenThrow(ProcessExit(ExitCode.software.code));
+
+        await expectLater(
+          () => runWithOverrides(command.run),
+          exitsWithCode(ExitCode.software),
+        );
+
+        verifyInOrder([
+          releaser.assertPreconditions,
+          iosReleaser.assertPreconditions,
+          releaser.buildReleaseArtifacts,
+        ]);
+        // verifyInOrder consumed the one call each got.
+        verifyNever(releaser.assertPreconditions);
+        verifyNever(iosReleaser.assertPreconditions);
+      });
+    });
+
     group('when crash reporting is enabled on the app', () {
       setUp(() {
         when(

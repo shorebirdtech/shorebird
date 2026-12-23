@@ -282,13 +282,19 @@ Flutter, it must equal the version of the app that embeds the module.''',
       );
     }
 
+    // Check every platform before building any, so a platform this machine
+    // can't release stops the run before another platform is published.
+    final releasers = releaseTypes.map(_resolveReleaser).toList();
+    for (final releaser in releasers) {
+      await _assertCanRelease(releaser);
+    }
+
     // One Release can carry several platforms, so releases are collected by
     // id: each platform's pass re-fetches the release, and the last fetch is
     // the one whose platform statuses are complete.
     final releases = <int, Release>{};
     final manifests = <ReleaseManifest>[];
-    for (final releaseType in releaseTypes) {
-      final releaser = _resolveReleaser(releaseType);
+    for (final releaser in releasers) {
       if (upload) {
         final release = await _recordRelease(releaser);
         releases[release.id] = release;
@@ -909,6 +915,9 @@ Flutter, it must equal the version of the app that embeds the module.''',
   /// written: the build half of `shorebird release`. [publishRelease] is the
   /// other half.
   ///
+  /// [run] has already checked, with [_assertCanRelease], that [releaser] can
+  /// build here.
+  ///
   /// A dry run does not return: it exits the process with success once the
   /// build has been checked.
   ///
@@ -919,10 +928,6 @@ Flutter, it must equal the version of the app that embeds the module.''',
   ///    exception.
   @visibleForTesting
   Future<ReleaseManifest> buildRelease(Releaser releaser) async {
-    await releaser.assertPreconditions();
-    await assertArgsAreValid(releaser);
-    await _validateFlavors(releaser);
-
     // Artifacts are updated once the target Flutter is in scope
     // (_buildRelease): they are per engine revision, and the pinned one's
     // would go unused by a --flutter-version build.
@@ -972,6 +977,14 @@ Flutter, it must equal the version of the app that embeds the module.''',
           '--no-${CommonArguments.patchSigningArg.name}.',
       exitCode: ExitCode.noPerm,
     );
+  }
+
+  /// Checks that [releaser] can build a release on this machine with the given
+  /// arguments and flavors, exiting otherwise.
+  Future<void> _assertCanRelease(Releaser releaser) async {
+    await releaser.assertPreconditions();
+    await assertArgsAreValid(releaser);
+    await _validateFlavors(releaser);
   }
 
   /// Exits with [ExitCode.config] if [flavor] doesn't match the project's
