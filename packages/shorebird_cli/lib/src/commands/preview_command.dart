@@ -1,7 +1,6 @@
 // cspell:words devicectl endtemplate bryanoltman sideloadable previewable apks
 // cspell:words bundletool
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -20,6 +19,7 @@ import 'package:shorebird_cli/src/config/shorebird_yaml.dart';
 import 'package:shorebird_cli/src/deployment_track.dart';
 import 'package:shorebird_cli/src/executables/devicectl/apple_device.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
+import 'package:shorebird_cli/src/extensions/byte_stream.dart';
 import 'package:shorebird_cli/src/extensions/directory.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform.dart';
@@ -642,15 +642,22 @@ This is only applicable when previewing Android releases.''',
 
     // TODO(eseidel): Use startAndForwardOutput instead?
     // This doesn't seem to handle stderr, maybe it should?
-    // Use allowMalformed to handle non-UTF8 bytes in log stream output.
-    const decoder = Utf8Decoder(allowMalformed: true);
-    logs.listen((log) {
-      final logLine = decoder.convert(log);
-      if (logFilters.any((filter) => filter.hasMatch(logLine))) {
+
+    // A log entry can span several lines, and only its first has a timestamp.
+    // The lines after it are shown or hidden with it.
+    final entryStart = RegExp(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}');
+    var inEntry = false;
+    var showEntry = false;
+    logs.asLines().listen((line) {
+      final startsEntry = entryStart.hasMatch(line);
+      if (inEntry && !startsEntry) {
+        if (showEntry) logger.info(line);
         return;
       }
 
-      logger.info(removeLogPrefix(logLine));
+      inEntry = startsEntry;
+      showEntry = !logFilters.any((filter) => filter.hasMatch(line));
+      if (showEntry) logger.info(removeLogPrefix(line));
     }, onDone: completer.complete);
 
     return completer.future.then((_) => ExitCode.success.code);
@@ -778,15 +785,8 @@ This is only applicable when previewing Android releases.''',
       deviceId: deviceId,
       since: logsSince,
     );
-    // adb logcat sometimes lets non-utf8 characters through, so we need to
-    // not crash when it does.
-    const decoder = Utf8Decoder(allowMalformed: true);
-    process.stdout.listen((event) {
-      logger.info(decoder.convert(event));
-    });
-    process.stderr.listen((event) {
-      logger.err(decoder.convert(event));
-    });
+    process.stdout.asLines().listen(logger.info);
+    process.stderr.asLines().listen(logger.err);
 
     return process.exitCode;
   }
@@ -1272,10 +1272,8 @@ Skipping the ios-deploy fallback because it does not support iOS 17 or later.'''
   /// Returns the process exit code.
   Future<int> startAndForwardOutput(String executable) async {
     final proc = await process.start(executable, []);
-    // Use allowMalformed to handle non-UTF8 bytes in process output.
-    const decoder = Utf8Decoder(allowMalformed: true);
-    proc.stdout.listen((log) => logger.info(decoder.convert(log)));
-    proc.stderr.listen((log) => logger.err(decoder.convert(log)));
+    proc.stdout.asLines().listen(logger.info);
+    proc.stderr.asLines().listen(logger.err);
     return proc.exitCode;
   }
 }
