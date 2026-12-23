@@ -138,9 +138,9 @@ abstract class MetricsSubcommand<T> extends ShorebirdCommand
     int? releaseId;
     final version = releaseVersion;
     if (version != null) {
-      late final Release? release;
+      late final Release release;
       final fetchError = await guardApiCall(
-        () async => release = await codePushClientWrapper.maybeGetRelease(
+        () async => release = await codePushClientWrapper.getRelease(
           appId: appId,
           releaseVersion: version,
         ),
@@ -148,13 +148,7 @@ abstract class MetricsSubcommand<T> extends ShorebirdCommand
         message: 'Failed to fetch releases.',
       );
       if (fetchError != null) return fetchError;
-      if (release == null) {
-        return reportError(
-          message: 'Release not found: "$version".',
-          hint: 'Run "shorebird releases list" to see available releases.',
-        );
-      }
-      releaseId = release!.id;
+      releaseId = release.id;
     }
 
     final progress = isJsonMode

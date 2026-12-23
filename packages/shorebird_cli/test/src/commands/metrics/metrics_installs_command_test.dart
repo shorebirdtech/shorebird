@@ -66,7 +66,7 @@ void main() {
   setUp(() {
     harness.setUp();
     when(
-      () => harness.codePushClientWrapper.maybeGetRelease(
+      () => harness.codePushClientWrapper.getRelease(
         appId: any(named: 'appId'),
         releaseVersion: any(named: 'releaseVersion'),
       ),
