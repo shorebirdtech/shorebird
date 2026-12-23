@@ -1564,6 +1564,8 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
       release = await codePushClientWrapper.getRelease(
         appId: appId,
         releaseVersion: releaseVersion,
+        // The version came from the build, not from the user's arguments.
+        notFoundExitCode: ExitCode.software,
       );
     }
 

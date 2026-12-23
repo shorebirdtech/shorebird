@@ -964,9 +964,14 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
   }
 
   /// Fetches the release for the given [appId] and [releaseVersion].
+  ///
+  /// Throws a [CommandError] with [notFoundExitCode] if there is none: by
+  /// default a usage error, for a version the user typed. Pass
+  /// [ExitCode.software] for one they didn't.
   Future<Release> getRelease({
     required String appId,
     required String releaseVersion,
+    ExitCode notFoundExitCode = ExitCode.usage,
   }) async {
     final release = await maybeGetRelease(
       appId: appId,
@@ -979,7 +984,7 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
         hint:
             'Run `shorebird releases list --app-id $appId` to see its '
             'releases.',
-        exitCode: ExitCode.software,
+        exitCode: notFoundExitCode,
       );
     }
 
