@@ -122,7 +122,7 @@ void main() {
         setUp(() {
           stubValidatePreconditions(
             shorebirdValidator,
-            throws: UserNotAuthorizedException(),
+            throws: UserNotAuthorizedException(hint: 'Log in.'),
           );
         });
 
@@ -145,7 +145,7 @@ void main() {
             equals({
               'code': 'precondition_failed',
               'message': UserNotAuthorizedException().message,
-              'hint': UserNotAuthorizedException().hint,
+              'hint': 'Log in.',
             }),
           );
         });
