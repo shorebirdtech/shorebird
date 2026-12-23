@@ -36,8 +36,10 @@ import 'package:test/test.dart';
 import '../helpers.dart';
 import '../mocks.dart';
 
-/// The exit code of a mock process that exits once its output has been read,
-/// as real processes do.
+/// The exit code of a mock process that exits after its output is delivered.
+///
+/// Dart doesn't guarantee that order for a real process, and preview doesn't
+/// wait for the output: a child the app left running can hold the pipe open.
 Future<int> exitAfterOutput() =>
     Future.delayed(Duration.zero, () => ExitCode.success.code);
 
@@ -3097,14 +3099,19 @@ channel: ${DeploymentTrack.staging.channel}
         libinfo check path: satisfied (Path is satisfied), interface: en0, ipv4, dns
 
 2025-01-31 10:15:29.808 Df macos_sandbox[33557:2cc12] [dev.shorebird:updater::updater] [shorebird] Reporting successful launch.
-2025-01-31 10:15:29.809 Df macos_sandbox[33557:2cc12] (FlutterMacOS) flutter: first
-  second
+2025-01-31 10:15:29.809 Df macos_sandbox[33557:2cc12] (FlutterMacOS) flutter: first café
+  (Metal) second
+2025-01-31 10:15:29.810 Df macos_sandbox[33557:2cc3d] [com.apple.network:] hidden
+=== Messages dropped during live streaming (use `log show` to see what they were)
 ''';
 
         setUp(() {
           setupMacosShorebirdYaml();
           when(() => open.newApplication(path: any(named: 'path'))).thenAnswer(
-            (_) async => Stream.value(utf8.encode(rawLogOutput)),
+            (_) async => Stream.fromIterable(
+              // Small chunks, to split lines and the é.
+              utf8.encode(rawLogOutput).map((byte) => [byte]),
+            ),
           );
         });
 
@@ -3140,10 +3147,21 @@ channel: ${DeploymentTrack.staging.channel}
           await runWithOverrides(command.run);
 
           verifyInOrder([
-            () => logger.info('(FlutterMacOS) flutter: first'),
-            () => logger.info('  second'),
+            () => logger.info('(FlutterMacOS) flutter: first café'),
+            () => logger.info('  (Metal) second'),
           ]);
         });
+
+        test(
+          'shows the dropped messages notice after a hidden entry',
+          () async {
+            await runWithOverrides(command.run);
+
+            verify(
+              () => logger.info(any(that: startsWith('=== Messages dropped'))),
+            ).called(1);
+          },
+        );
       });
 
       group('non-UTF8 handling', () {

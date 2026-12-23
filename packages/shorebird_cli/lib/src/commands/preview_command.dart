@@ -644,8 +644,11 @@ This is only applicable when previewing Android releases.''',
     // This doesn't seem to handle stderr, maybe it should?
 
     // A log entry can span several lines, and only its first has a timestamp.
-    // The lines after it are shown or hidden with it.
-    final entryStart = RegExp(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}');
+    // The lines after it are shown or hidden with it. `log` also prints its own
+    // notices, such as "=== Messages dropped during live streaming".
+    final entryStart = RegExp(
+      r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}|=== Messages dropped)',
+    );
     var inEntry = false;
     var showEntry = false;
     logs.asLines().listen((line) {
