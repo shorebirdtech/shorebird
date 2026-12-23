@@ -377,14 +377,19 @@ origin/flutter_release/3.10.6''';
           ),
         );
         verify(
-          () => process.run('git', [
-            'for-each-ref',
-            '--points-at',
-            pointsAt,
-            '--format',
-            format,
-            pattern,
-          ], workingDirectory: directory),
+          () => process.run(
+            'git',
+            [
+              'for-each-ref',
+              '--points-at',
+              pointsAt,
+              '--format',
+              format,
+              pattern,
+            ],
+            workingDirectory: directory,
+            runInShell: false,
+          ),
         ).called(1);
       });
 
