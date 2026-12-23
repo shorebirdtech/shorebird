@@ -189,6 +189,7 @@ void main() {
     setUpAll(() {
       registerFallbackValue(FakeCreateBuildRunRequest());
       registerFallbackValue(CreatePatchMetadata.forTest());
+      registerFallbackValue(const CreatePatchResponse(id: 1, number: 1));
       registerFallbackValue(DeploymentTrack.stable);
       registerFallbackValue(ReleaseType.android);
       registerFallbackValue(FakeDiffStatus());
@@ -4798,7 +4799,6 @@ A patch cannot change the Flutter version a release was built with. To fix this,
       }
 
       setUpAll(() {
-        registerFallbackValue(patchToAddTo);
         registerFallbackValue(ReleasePlatform.windows);
       });
 
