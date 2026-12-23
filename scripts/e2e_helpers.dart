@@ -403,15 +403,34 @@ Future<String?> waitForAndroidApp(
 /// Polls process [pid]'s Android log until it matches [until] or [timeout]
 /// passes. Returns whether it matched, and the log. [args] go to each
 /// `adb logcat`, such as a format (`-v epoch`).
+Future<(bool, String)> watchAndroidLog(
+  String pid, {
+  required RegExp until,
+  required Duration timeout,
+  List<String> args = const [],
+}) async {
+  final log = await followAndroidLog(
+    pid,
+    until: until.hasMatch,
+    limit: (_) => timeout,
+    args: args,
+  );
+  return (until.hasMatch(log), log);
+}
+
+/// Polls process [pid]'s Android log until [until] holds of it, or the time
+/// since it started passes [limit] of the log so far (so a wait may lengthen
+/// once a line shows that more is coming). Returns the log. [args] go to each
+/// `adb logcat`.
 ///
 /// Polls dumps (`adb logcat -d`) rather than following the log: logd files
 /// lines by timestamp, and a follower skips a line filed behind what it already
 /// read. A followed logcat missed a line in 1 of 40 launches in e2e run
 /// 50162101990, and dumps in none.
-Future<(bool, String)> watchAndroidLog(
+Future<String> followAndroidLog(
   String pid, {
-  required RegExp until,
-  required Duration timeout,
+  required bool Function(String log) until,
+  required Duration Function(String log) limit,
   List<String> args = const [],
 }) async {
   final stopwatch = Stopwatch()..start();
@@ -419,9 +438,9 @@ Future<(bool, String)> watchAndroidLog(
   do {
     await Future<void>.delayed(const Duration(milliseconds: 500));
     log = await dumpAndroidLog(pid, args: args);
-    if (until.hasMatch(log)) return (true, log);
-  } while (stopwatch.elapsed < timeout);
-  return (false, log);
+    if (until(log)) break;
+  } while (stopwatch.elapsed < limit(log));
+  return log;
 }
 
 /// Everything process [pid] has logged so far. [args] go to `adb logcat`.
