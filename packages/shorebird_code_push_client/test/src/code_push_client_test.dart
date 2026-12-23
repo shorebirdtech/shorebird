@@ -202,13 +202,45 @@ void main() {
 
     group('checkSuccess', () {
       test('returns for a 2xx response', () {
-        expect(
-          () => codePushClient.checkSuccess(
-            http.Response('', HttpStatus.noContent),
-          ),
-          returnsNormally,
-        );
+        for (final statusCode in [200, 204, 299]) {
+          expect(
+            () => codePushClient.checkSuccess(http.Response('', statusCode)),
+            returnsNormally,
+            reason: '$statusCode',
+          );
+        }
       });
+
+      test('throws just outside the 2xx range', () {
+        for (final statusCode in [199, 300]) {
+          expect(
+            () => codePushClient.checkSuccess(http.Response('', statusCode)),
+            throwsA(
+              isA<CodePushException>().having(
+                (e) => e.statusCode,
+                'statusCode',
+                statusCode,
+              ),
+            ),
+          );
+        }
+      });
+
+      test(
+        'surfaces a JSON object that is not an ErrorResponse as details',
+        () {
+          expect(
+            () => codePushClient.checkSuccess(
+              http.Response('{"error": "x"}', HttpStatus.badGateway),
+            ),
+            throwsA(
+              isA<CodePushException>()
+                  .having((e) => e.details, 'details', '{"error": "x"}')
+                  .having((e) => e.response, 'response', isNull),
+            ),
+          );
+        },
+      );
 
       test("throws the server's error for any other response", () {
         expect(
