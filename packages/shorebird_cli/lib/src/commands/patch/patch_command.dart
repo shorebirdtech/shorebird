@@ -18,6 +18,7 @@ import 'package:shorebird_cli/src/build_history.dart';
 import 'package:shorebird_cli/src/cache.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/command_error.dart';
+import 'package:shorebird_cli/src/commands/build_preconditions.dart';
 import 'package:shorebird_cli/src/commands/patch/patch.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/config/config.dart';
@@ -45,7 +46,6 @@ import 'package:shorebird_cli/src/shorebird_command.dart';
 import 'package:shorebird_cli/src/shorebird_documentation.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
-import 'package:shorebird_cli/src/shorebird_validator.dart';
 import 'package:shorebird_cli/src/split_debug_info.dart';
 import 'package:shorebird_cli/src/third_party/flutter_tools/lib/flutter_tools.dart';
 import 'package:shorebird_cli/src/version.dart';
@@ -537,9 +537,10 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
 
     // Check every platform before building any, so a platform this machine
     // can't patch stops the run before another platform's patch is published.
-    for (final releaseType in releaseTypes) {
-      await _assertCanPatch(_resolvePatcher(releaseType));
-    }
+    await checkEveryPlatform(
+      releaseTypes,
+      (releaseType) => _assertCanPatch(_resolvePatcher(releaseType)),
+    );
 
     // Decided once, so every platform built by this run sends the same key.
     // A build added to an existing patch joins that patch, so it has no key.
@@ -1367,14 +1368,10 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
       _track ??= _resolveTrack();
     }
 
-    try {
-      await shorebirdValidator.validateFlavors(
-        flavorArg: flavor,
-        releasePlatform: patcher.releaseType.releasePlatform,
-      );
-    } on ValidationFailedException catch (e) {
-      throw PreconditionFailedExit(e);
-    }
+    await assertFlavorIsValid(
+      flavor: flavor,
+      releaseType: patcher.releaseType,
+    );
     _checkedReleaseTypes.add(patcher.releaseType);
   }
 

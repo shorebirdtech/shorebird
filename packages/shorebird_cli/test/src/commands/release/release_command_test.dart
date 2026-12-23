@@ -740,6 +740,124 @@ void main() {
       );
     });
 
+    group('when releasing more than one platform', () {
+      late Releaser iosReleaser;
+
+      setUp(() {
+        iosReleaser = MockReleaser();
+        when(() => iosReleaser.releaseType).thenReturn(ReleaseType.ios);
+        when(
+          () => iosReleaser.minimumFlutterVersion,
+        ).thenReturn(Version(0, 0, 0));
+        when(() => iosReleaser.useObfuscation).thenReturn(false);
+        when(iosReleaser.assertPreconditions).thenAnswer((_) async {});
+        when(iosReleaser.assertArgsAreValid).thenAnswer((_) async {});
+        when(() => argResults['platforms']).thenReturn(['android', 'ios']);
+        command =
+            ReleaseCommand(
+                resolveReleaser: (type) =>
+                    type == ReleaseType.ios ? iosReleaser : releaser,
+              )
+              ..testArgResults = argResults
+              ..testRunner = usageRunner();
+      });
+
+      void verifyNothingBuiltOrPublished() {
+        verify(releaser.assertPreconditions).called(1);
+        verifyNever(releaser.buildReleaseArtifacts);
+        verifyNever(iosReleaser.buildReleaseArtifacts);
+        verifyNever(
+          () => codePushClientWrapper.createRelease(
+            appId: any(named: 'appId'),
+            version: any(named: 'version'),
+            flutterRevision: any(named: 'flutterRevision'),
+            flutterVersion: any(named: 'flutterVersion'),
+            platform: any(named: 'platform'),
+          ),
+        );
+      }
+
+      test('builds none when a later one fails its preconditions', () async {
+        when(
+          iosReleaser.assertPreconditions,
+        ).thenThrow(ProcessExit(ExitCode.unavailable.code));
+
+        await expectLater(
+          () => runWithOverrides(command.run),
+          exitsWithCode(ExitCode.unavailable),
+        );
+
+        verifyNothingBuiltOrPublished();
+        verify(
+          () => logger.info(
+            'Stopped while checking ios. Nothing was built or published.',
+          ),
+        ).called(1);
+      });
+
+      test('builds none when a later one rejects its arguments', () async {
+        when(
+          iosReleaser.assertArgsAreValid,
+        ).thenThrow(ProcessExit(ExitCode.usage.code));
+
+        await expectLater(
+          () => runWithOverrides(command.run),
+          exitsWithCode(ExitCode.usage),
+        );
+
+        verifyNothingBuiltOrPublished();
+      });
+
+      test('builds none when a later one fails flavor validation', () async {
+        when(
+          () => shorebirdValidator.validateFlavors(
+            flavorArg: any(named: 'flavorArg'),
+            releasePlatform: ReleasePlatform.ios,
+          ),
+        ).thenThrow(ValidationFailedException());
+
+        await expectLater(
+          () => runWithOverrides(command.run),
+          exitsWithCode(ExitCode.config),
+        );
+
+        verifyNothingBuiltOrPublished();
+      });
+
+      test('checks each once, before building the first', () async {
+        when(
+          releaser.buildReleaseArtifacts,
+        ).thenThrow(ProcessExit(ExitCode.software.code));
+
+        await expectLater(
+          () => runWithOverrides(command.run),
+          exitsWithCode(ExitCode.software),
+        );
+
+        Future<void> validateFlavors(ReleasePlatform platform) =>
+            shorebirdValidator.validateFlavors(
+              flavorArg: any(named: 'flavorArg'),
+              releasePlatform: platform,
+            );
+        verifyInOrder([
+          releaser.assertPreconditions,
+          releaser.assertArgsAreValid,
+          () => validateFlavors(ReleasePlatform.android),
+          iosReleaser.assertPreconditions,
+          iosReleaser.assertArgsAreValid,
+          () => validateFlavors(ReleasePlatform.ios),
+          releaser.buildReleaseArtifacts,
+        ]);
+        // verifyInOrder consumed the one call each got.
+        verifyNever(releaser.assertPreconditions);
+        verifyNever(releaser.assertArgsAreValid);
+        verifyNever(() => validateFlavors(ReleasePlatform.android));
+        verifyNever(iosReleaser.assertPreconditions);
+        verifyNever(iosReleaser.assertArgsAreValid);
+        verifyNever(() => validateFlavors(ReleasePlatform.ios));
+      });
+    });
+
     group('when crash reporting is enabled on the app', () {
       setUp(() {
         when(
@@ -3829,6 +3947,31 @@ Did you mean --release-version=1.0.0+1?''',
           );
         },
       );
+
+      test('fetches refs to find the version of an unknown commit', () async {
+        const hash = 'deadbeef';
+        var fetched = false;
+        when(() => argResults['flutter-version']).thenReturn(hash);
+        when(shorebirdFlutter.fetchRemoteRefs).thenAnswer((_) async {
+          fetched = true;
+        });
+        when(
+          () => shorebirdFlutter.resolveFlutterVersion(hash),
+        ).thenAnswer((_) async => fetched ? flutterVersion : null);
+        final laterFlutterVersion = Version(3, 23, 0);
+        when(
+          () => releaser.minimumFlutterVersion,
+        ).thenReturn(laterFlutterVersion);
+
+        await expectLater(
+          () => runWithOverrides(() => command.assertArgsAreValid(releaser)),
+          exitsWithError(
+            message: startsWith('At least Flutter $laterFlutterVersion'),
+            hint: isNotNull,
+          ),
+        );
+        verify(shorebirdFlutter.fetchRemoteRefs).called(1);
+      });
 
       group('when shorebird.yaml pins an old Flutter', () {
         late MockReleaser releaser;
