@@ -381,6 +381,22 @@ void main() {
         );
       });
 
+      test('handles a non-object JSON error body', () async {
+        stubJson(['Bad Gateway'], statusCode: HttpStatus.badGateway);
+        await expectLater(
+          runWithOverrides(() => client.getSummary(appId: appId)),
+          throwsA(
+            isA<CodePushException>()
+                .having(
+                  (e) => e.message,
+                  'message',
+                  'An unknown error occurred. (HTTP 502)',
+                )
+                .having((e) => e.details, 'details', '["Bad Gateway"]'),
+          ),
+        );
+      });
+
       test('throws CodePushException on non-object 2xx JSON body', () async {
         stubJson(<Object>[]);
         await expectLater(
