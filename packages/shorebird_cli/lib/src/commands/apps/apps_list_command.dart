@@ -4,7 +4,6 @@ import 'package:shorebird_cli/src/commands/enterprises/enterprise_scoped_command
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
-import 'package:shorebird_cli/src/shorebird_validator.dart';
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
 
@@ -67,13 +66,8 @@ class AppsListCommand extends ShorebirdCommand with EnterpriseScopedCommand {
     final scopeError = rejectConflictingScope();
     if (scopeError != null) return scopeError;
     if (isEnterpriseRoute) return _listEnterpriseApps();
-    try {
-      await shorebirdValidator.validatePreconditions(
-        checkUserIsAuthenticated: true,
-      );
-    } on PreconditionFailedException catch (error) {
-      return reportPreconditionFailure(error);
-    }
+    final signInError = await requireSignIn();
+    if (signInError != null) return signInError;
 
     final includeArchived = results[_includeArchivedArgName] as bool;
 

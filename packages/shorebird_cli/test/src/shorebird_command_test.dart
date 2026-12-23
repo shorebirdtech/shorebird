@@ -461,6 +461,82 @@ void main() {
       }
     });
 
+    group('requireSignIn', () {
+      late ShorebirdValidator shorebirdValidator;
+
+      R runWithOverrides<R>(R Function() body, {bool jsonMode = false}) {
+        return runScoped(
+          body,
+          values: {
+            isJsonModeRef.overrideWith(() => jsonMode),
+            shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
+          },
+        );
+      }
+
+      setUp(() {
+        shorebirdValidator = MockShorebirdValidator();
+      });
+
+      test(
+        'returns null, having checked only sign-in, when signed in',
+        () async {
+          when(
+            () => shorebirdValidator.validatePreconditions(
+              checkUserIsAuthenticated: true,
+            ),
+          ).thenAnswer((_) async {});
+
+          expect(await runWithOverrides(command.requireSignIn), isNull);
+          verify(
+            () => shorebirdValidator.validatePreconditions(
+              checkUserIsAuthenticated: true,
+            ),
+          ).called(1);
+        },
+      );
+
+      group('when signed out', () {
+        final exception = UserNotAuthorizedException();
+
+        setUp(() {
+          when(
+            () => shorebirdValidator.validatePreconditions(
+              checkUserIsAuthenticated: true,
+            ),
+          ).thenThrow(exception);
+        });
+
+        test('returns the exit code and leaves stdout alone', () async {
+          final captured = <String>[];
+          final exitCode = await captureStdout(
+            () => runWithOverrides(command.requireSignIn),
+            captured: captured,
+          );
+          expect(exitCode, equals(ExitCode.noUser.code));
+          expect(captured, isEmpty);
+        });
+
+        test('emits a precondition_failed envelope with --json', () async {
+          final (:exitCode, :json) = await captureJson(
+            () async => (await runWithOverrides<Future<int?>>(
+              command.requireSignIn,
+              jsonMode: true,
+            ))!,
+          );
+          expect(exitCode, equals(ExitCode.noUser.code));
+          expect(
+            json['error'],
+            equals({
+              'code': 'precondition_failed',
+              'message': exception.message,
+              'hint': exception.hint,
+            }),
+          );
+        });
+      });
+    });
+
     group('guardApiCall', () {
       late ShorebirdLogger logger;
 
