@@ -585,6 +585,28 @@ MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA
         );
       });
 
+      test('returns the signature when stderr is malformed UTF-8', () async {
+        when(() => proc.stdout).thenAnswer(
+          (_) => Stream.value(utf8.encode('base64signature\n')),
+        );
+        when(() => proc.stderr).thenAnswer((_) => Stream.value([0xff]));
+        when(() => proc.exitCode).thenAnswer((_) async => 0);
+        when(
+          () => shorebirdProcess.start(any(), any()),
+        ).thenAnswer((_) async => proc);
+
+        await runScoped(
+          () async {
+            final signature = await codeSigner.signWithCmd(
+              data: 'hash-to-sign',
+              command: 'sign-script.sh',
+            );
+            expect(signature, equals('base64signature'));
+          },
+          values: {processRef.overrideWith(() => shorebirdProcess)},
+        );
+      });
+
       test('refuses empty output', () async {
         when(() => proc.stdout).thenAnswer(
           (_) => Stream.value(utf8.encode('  \n  ')),
