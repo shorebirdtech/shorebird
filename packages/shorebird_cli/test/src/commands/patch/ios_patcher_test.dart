@@ -1234,35 +1234,39 @@ This may indicate that the patch contains native changes, which cannot be applie
         });
 
         group('when releaseVersion is provided', () {
-          void writeInfoPlist({required String name, required String number}) {
-            File(p.join(projectRoot.path, 'ios', 'Runner', 'Info.plist'))
-              ..createSync(recursive: true)
-              ..writeAsStringSync('''
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>CFBundleShortVersionString</key>
-	<string>$name</string>
-	<key>CFBundleVersion</key>
-	<string>$number</string>
-</dict>
-</plist>
-''');
+          /// A release whose Runner executable Xcode compiled with
+          /// [buildNumber].
+          File releaseCompiledWith(String buildNumber) {
+            final executable = latin1.encode(
+              'code\x00@(#)PROGRAM:Runner  PROJECT:Runner-$buildNumber\n\x00',
+            );
+            final archive = Archive()
+              ..addFile(
+                ArchiveFile.bytes(
+                  'Products/Applications/Runner.app/Runner',
+                  executable,
+                ),
+              );
+            return File(p.join(projectRoot.path, 'release.xcarchive.zip'))
+              ..writeAsBytesSync(ZipEncoder().encode(archive));
           }
 
           // The real parser: its --build-number has a default, which must not
           // read as the user's choice.
-          Future<List<String>> argsBuiltWith(List<String> args) async {
+          Future<List<String>> buildArgs({
+            required File? releaseArchive,
+            String releaseVersion = '1.2.3+4',
+            List<String> args = const ['ios'],
+          }) async {
             final argParser = PatchCommand().argParser;
             patcher = IosPatcher(
               argParser: argParser,
               argResults: argParser.parse(args),
               flavor: null,
               target: null,
-            );
+            )..releaseArchive = releaseArchive;
             await runWithOverrides(
-              () => patcher.buildPatchArtifact(releaseVersion: '1.2.3+4'),
+              () => patcher.buildPatchArtifact(releaseVersion: releaseVersion),
             );
             return verify(
                   () => artifactBuilder.buildIpa(
@@ -1275,54 +1279,78 @@ This may indicate that the patch contains native changes, which cannot be applie
                 as List<String>;
           }
 
-          const releaseVersionArgs = ['--build-name=1.2.3', '--build-number=4'];
-
-          test('builds with the version of the release', () async {
-            writeInfoPlist(
-              name: r'$(FLUTTER_BUILD_NAME)',
-              number: r'$(FLUTTER_BUILD_NUMBER)',
+          test('builds with the build number of the release', () async {
+            expect(
+              await buildArgs(releaseArchive: releaseCompiledWith('4')),
+              ['--build-number=4'],
             );
-            expect(await argsBuiltWith(['ios']), releaseVersionArgs);
           });
 
-          test(r'reads the ${} form of the variables', () async {
-            writeInfoPlist(
-              name: r'${FLUTTER_BUILD_NAME}',
-              number: r'${FLUTTER_BUILD_NUMBER}',
+          test('passes nothing when Info.plist has another number than '
+              'the one compiled in', () async {
+            // 40 also starts with the release version's number.
+            for (final compiledIn in ['2', '40', '14']) {
+              expect(
+                await buildArgs(
+                  releaseArchive: releaseCompiledWith(compiledIn),
+                ),
+                isEmpty,
+                reason: compiledIn,
+              );
+            }
+          });
+
+          test('passes nothing when the release had no build number', () async {
+            expect(
+              await buildArgs(
+                releaseArchive: releaseCompiledWith('1.2.3'),
+                releaseVersion: '1.2.3+1.2.3',
+              ),
+              isEmpty,
             );
-            expect(await argsBuiltWith(['ios']), releaseVersionArgs);
+            expect(
+              await buildArgs(
+                releaseArchive: releaseCompiledWith('4'),
+                releaseVersion: '1.2.3',
+              ),
+              isEmpty,
+            );
           });
 
           test("keeps the user's own build number", () async {
-            writeInfoPlist(
-              name: r'$(FLUTTER_BUILD_NAME)',
-              number: r'$(FLUTTER_BUILD_NUMBER)',
+            for (final args in [
+              ['ios', '--build-number=9'],
+              ['ios', '--', '--build-number=9'],
+            ]) {
+              expect(
+                await buildArgs(
+                  releaseArchive: releaseCompiledWith('4'),
+                  args: args,
+                ),
+                ['--build-number=9'],
+              );
+            }
+          });
+
+          test('adds the build number to a build name the user '
+              'passed', () async {
+            expect(
+              await buildArgs(
+                releaseArchive: releaseCompiledWith('4'),
+                args: ['ios', '--build-name=1.2.3'],
+              ),
+              ['--build-name=1.2.3', '--build-number=4'],
             );
-            expect(await argsBuiltWith(['ios', '--build-number=9']), [
-              '--build-number=9',
-            ]);
           });
 
-          test(
-            'passes no version when Info.plist sets either itself',
-            () async {
-              writeInfoPlist(name: r'$(FLUTTER_BUILD_NAME)', number: '4');
-              expect(await argsBuiltWith(['ios']), isEmpty);
-
-              writeInfoPlist(name: '1.2.3', number: r'$(FLUTTER_BUILD_NUMBER)');
-              expect(await argsBuiltWith(['ios']), isEmpty);
-            },
-          );
-
-          test('passes no version when Info.plist is missing', () async {
-            expect(await argsBuiltWith(['ios']), isEmpty);
+          test('passes nothing when guessing the release', () async {
+            expect(await buildArgs(releaseArchive: null), isEmpty);
           });
 
-          test('passes no version when Info.plist cannot be parsed', () async {
-            File(p.join(projectRoot.path, 'ios', 'Runner', 'Info.plist'))
-              ..createSync(recursive: true)
-              ..writeAsStringSync('not a plist');
-            expect(await argsBuiltWith(['ios']), isEmpty);
+          test('passes nothing when the release is damaged', () async {
+            final archive = File(p.join(projectRoot.path, 'release.zip'))
+              ..writeAsStringSync('not a zip');
+            expect(await buildArgs(releaseArchive: archive), isEmpty);
           });
         });
 

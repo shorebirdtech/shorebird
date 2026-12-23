@@ -154,6 +154,11 @@ More info: ${linkPercentageUrl.toLink()}.
   /// order (`<abi>/App.ref.link`) from it.
   Directory? releaseSupplementDirectory;
 
+  /// The release's primary artifact, as downloaded. Set by the patch command
+  /// before building the patch, but not for a build that only guesses which
+  /// release to patch.
+  File? releaseArchive;
+
   /// Additional gen_snapshot arguments needed to match the release's
   /// obfuscation flags. Used by Apple patchers for
   /// `ArtifactBuilder.buildElfAotSnapshot`
@@ -603,7 +608,7 @@ More info: ${linkPercentageUrl.toLink()}.
   /// An Android release version can include a flavor's `versionNameSuffix`,
   /// which Gradle would add a second time, and a Windows one is read from the
   /// exe, whose version the app can set itself. An iOS app can too, so
-  /// `IosPatcher` checks its Info.plist before using this.
+  /// `IosPatcher` checks the number against the release and leaves the name.
   ///
   /// Context: https://github.com/shorebirdtech/shorebird/issues/2270
   List<String> buildNameAndNumberArgsFromReleaseVersion(
