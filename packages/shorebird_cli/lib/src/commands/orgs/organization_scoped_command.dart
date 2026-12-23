@@ -5,7 +5,6 @@ import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
-import 'package:shorebird_cli/src/shorebird_validator.dart';
 import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
 
 /// Help text for `--org-id` on commands that act on one organization.
@@ -42,13 +41,8 @@ mixin OrganizationScopedCommand on ShorebirdCommand {
   /// `(membership: null, errorCode: <code>)` once the failure is reported.
   Future<({OrganizationMembership? membership, int? errorCode})>
   resolveOrganization({String? orgId}) async {
-    try {
-      await shorebirdValidator.validatePreconditions(
-        checkUserIsAuthenticated: true,
-      );
-    } on PreconditionFailedException catch (error) {
-      return (membership: null, errorCode: reportPreconditionFailure(error));
-    }
+    final signInError = await requireSignIn();
+    if (signInError != null) return (membership: null, errorCode: signInError);
 
     late final List<OrganizationMembership> memberships;
     final fetchError = await guardApiCall(

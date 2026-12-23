@@ -13,7 +13,6 @@ import 'package:shorebird_cli/src/jq.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
-import 'package:shorebird_cli/src/shorebird_validator.dart';
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 
 /// {@template api_command}
@@ -230,13 +229,8 @@ Examples:
       }
     }
 
-    try {
-      await shorebirdValidator.validatePreconditions(
-        checkUserIsAuthenticated: true,
-      );
-    } on PreconditionFailedException catch (error) {
-      return reportPreconditionFailure(error);
-    }
+    final signInError = await requireSignIn();
+    if (signInError != null) return signInError;
 
     final params = <String, Object?>{
       for (final field in results['raw-field'] as List<String>)

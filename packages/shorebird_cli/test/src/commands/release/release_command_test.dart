@@ -2168,6 +2168,33 @@ void main() {
         },
       );
 
+      test('publishes nothing when signed out', () async {
+        final exception = UserNotAuthorizedException();
+        when(
+          () => shorebirdValidator.validatePreconditions(
+            checkUserIsAuthenticated: true,
+          ),
+        ).thenAnswer((_) async => throw exception);
+
+        expect(
+          await runScoped(
+            () => runWithOverrides(command.run),
+            values: {isJsonModeRef.overrideWith(() => false)},
+          ),
+          equals(ExitCode.noUser.code),
+        );
+        verifyNever(() => releaseBuildCheck.check(any()));
+        verifyNever(
+          () => codePushClientWrapper.createRelease(
+            appId: any(named: 'appId'),
+            version: any(named: 'version'),
+            flutterRevision: any(named: 'flutterRevision'),
+            flutterVersion: any(named: 'flutterVersion'),
+            platform: any(named: 'platform'),
+          ),
+        );
+      });
+
       test('publishes from the directory holding the manifest', () async {
         when(
           () => argResults.option('upload-from'),

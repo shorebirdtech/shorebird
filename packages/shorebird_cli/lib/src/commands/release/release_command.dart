@@ -386,13 +386,8 @@ Flutter, it must equal the version of the app that embeds the module.''',
       );
     }
 
-    try {
-      await shorebirdValidator.validatePreconditions(
-        checkUserIsAuthenticated: true,
-      );
-    } on PreconditionFailedException catch (error) {
-      return reportPreconditionFailure(error);
-    }
+    final signInError = await requireSignIn();
+    if (signInError != null) return signInError;
 
     final ReleaseManifest manifest;
     try {

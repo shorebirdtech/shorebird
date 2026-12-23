@@ -6,7 +6,6 @@ import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_process.dart';
-import 'package:shorebird_cli/src/shorebird_validator.dart';
 
 /// {@template shorebird_create_command}
 /// `shorebird create`
@@ -21,13 +20,8 @@ class CreateCommand extends ShorebirdProxyCommand {
 
   @override
   Future<int> run() async {
-    try {
-      await shorebirdValidator.validatePreconditions(
-        checkUserIsAuthenticated: true,
-      );
-    } on PreconditionFailedException catch (e) {
-      return reportPreconditionFailure(e);
-    }
+    final signInError = await requireSignIn();
+    if (signInError != null) return signInError;
 
     final createExitCode = await process.stream('flutter', [
       'create',

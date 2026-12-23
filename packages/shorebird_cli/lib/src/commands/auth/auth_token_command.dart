@@ -7,7 +7,6 @@ import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
 import 'package:shorebird_cli/src/shorebird_documentation.dart';
-import 'package:shorebird_cli/src/shorebird_validator.dart';
 
 /// {@template auth_token_command}
 /// `shorebird auth token`
@@ -79,13 +78,8 @@ class AuthTokenCommand extends ShorebirdCommand {
       );
     }
 
-    try {
-      await shorebirdValidator.validatePreconditions(
-        checkUserIsAuthenticated: true,
-      );
-    } on PreconditionFailedException catch (error) {
-      return reportPreconditionFailure(error);
-    }
+    final signInError = await requireSignIn();
+    if (signInError != null) return signInError;
 
     late final String token;
     final tokenError = await guardApiCall(

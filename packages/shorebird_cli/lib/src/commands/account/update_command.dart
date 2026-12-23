@@ -3,7 +3,6 @@ import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
-import 'package:shorebird_cli/src/shorebird_validator.dart';
 
 /// {@template account_update_command}
 /// `shorebird account update`
@@ -44,13 +43,8 @@ class AccountUpdateCommand extends ShorebirdCommand {
       );
     }
 
-    try {
-      await shorebirdValidator.validatePreconditions(
-        checkUserIsAuthenticated: true,
-      );
-    } on PreconditionFailedException catch (error) {
-      return reportPreconditionFailure(error);
-    }
+    final signInError = await requireSignIn();
+    if (signInError != null) return signInError;
 
     final updateError = await guardApiCall(
       () => codePushClientWrapper.updateCurrentUser(displayName: displayName),

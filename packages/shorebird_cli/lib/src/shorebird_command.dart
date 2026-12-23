@@ -369,6 +369,21 @@ Valid platforms: $validPlatformNames''',
     return error.exitCode.code;
   }
 
+  /// Checks that the user is signed in, and returns null if so.
+  ///
+  /// Otherwise reports it as [reportPreconditionFailure] does and returns the
+  /// exit code for the caller to return from `run`.
+  Future<int?> requireSignIn() async {
+    try {
+      await shorebirdValidator.validatePreconditions(
+        checkUserIsAuthenticated: true,
+      );
+      return null;
+    } on PreconditionFailedException catch (error) {
+      return reportPreconditionFailure(error);
+    }
+  }
+
   /// Runs [body], an API call (or a few) that reports its own failures by
   /// throwing [ProcessExit], and returns null if it succeeds.
   ///
