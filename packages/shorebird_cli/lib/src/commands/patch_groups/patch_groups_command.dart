@@ -5,8 +5,10 @@ import 'package:shorebird_cli/src/shorebird_command.dart';
 class PatchGroupsCommand extends ShorebirdCommand {
   /// Creates the patch groups command.
   PatchGroupsCommand() {
+    addSubcommand(PatchGroupsAddCommand());
     addSubcommand(PatchGroupsInfoCommand());
     addSubcommand(PatchGroupsListCommand());
+    addSubcommand(PatchGroupsRemoveCommand());
   }
 
   @override
