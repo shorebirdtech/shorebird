@@ -296,7 +296,7 @@ class CodePushClient {
       ),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Creates a Stripe billing portal session on the currently logged-in
@@ -331,7 +331,7 @@ class CodePushClient {
       body: json.encode({'display_name': displayName}),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Whether the currently logged-in user receives email notifications.
@@ -352,7 +352,7 @@ class CodePushClient {
       body: json.encode({'are_email_notifications_enabled': enabled}),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Create a new artifact for a specific [patchId].
@@ -827,7 +827,7 @@ class CodePushClient {
       body: json.encode(UpdateBuildRunRequest(releaseId: releaseId).toJson()),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Uploads the file at [path] to [upload], the session the server opened
@@ -883,7 +883,7 @@ class CodePushClient {
       ),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Lists all patch groups for [appId], newest first, following every page.
@@ -946,7 +946,7 @@ class CodePushClient {
       ),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Promotes each active member release's latest uploaded patch in
@@ -1051,7 +1051,7 @@ class CodePushClient {
       Uri.parse('$_v1/apps/$appId/releases/$releaseId'),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Deletes the [platform] artifacts of the release with the provided
@@ -1069,7 +1069,7 @@ class CodePushClient {
       ).replace(queryParameters: {'platform': platform.value}),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Gets whether the release with [releaseId] is production on each of its
@@ -1114,7 +1114,7 @@ class CodePushClient {
   Future<void> deleteApp({required String appId}) async {
     final response = await _httpClient.delete(Uri.parse('$_v1/apps/$appId'));
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Rename the app with the provided [appId] to [displayName].
@@ -1127,7 +1127,7 @@ class CodePushClient {
       body: json.encode({'name': displayName}),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Archive the app with the provided [appId], stopping it serving patches
@@ -1140,7 +1140,7 @@ class CodePushClient {
       Uri.parse('$_v1/apps/$appId/archive'),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Unarchive the app with the provided [appId], putting it back to serving
@@ -1152,7 +1152,7 @@ class CodePushClient {
       Uri.parse('$_v1/apps/$appId/unarchive'),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Move the app with the provided [appId] into [organizationId].
@@ -1168,7 +1168,7 @@ class CodePushClient {
       body: json.encode({'app_id': appId}),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Delete the channel with the provided [channelId] from [appId].
@@ -1180,7 +1180,7 @@ class CodePushClient {
       Uri.parse('$_v1/apps/$appId/channels/$channelId'),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Fetches the app with the provided [appId], or `null` if no such app is
@@ -1217,7 +1217,7 @@ class CodePushClient {
       Uri.parse('$_v1/apps/$appId/channels'),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
 
     final channels = json.decode(response.body) as List;
     return channels
@@ -1324,7 +1324,7 @@ class CodePushClient {
       ),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Raises the share of its channel's devices that the patch with [patchId]
@@ -1353,7 +1353,7 @@ class CodePushClient {
       body: json.encode(request.toJson()),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Rolls back the patch with [patchId] under [releaseId] for [appId].
@@ -1387,7 +1387,7 @@ class CodePushClient {
     );
 
     if (response.statusCode == HttpStatus.notModified) return false;
-    _checkSuccess(response);
+    checkSuccess(response);
     return true;
   }
 
@@ -1419,7 +1419,7 @@ class CodePushClient {
     );
 
     if (response.statusCode == HttpStatus.notModified) return false;
-    _checkSuccess(response);
+    checkSuccess(response);
     return true;
   }
 
@@ -1453,7 +1453,7 @@ class CodePushClient {
       body: json.encode(UpdateOrganizationRequest(name: name).toJson()),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Gets the members of organization [organizationId] and their roles.
@@ -1514,7 +1514,7 @@ class CodePushClient {
       ),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Sets member [userId]'s role in organization [organizationId] to [role].
@@ -1528,7 +1528,7 @@ class CodePushClient {
       body: json.encode(UpdateOrganizationUserRequest(role: role).toJson()),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Removes member [userId] from organization [organizationId].
@@ -1540,7 +1540,7 @@ class CodePushClient {
       Uri.parse('$_v1/organizations/$organizationId/users/$userId'),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Gets one page of organization [organizationId]'s audit log.
@@ -1652,7 +1652,7 @@ class CodePushClient {
       ),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Gets the unrevoked keys of service account [serviceAccountId] in
@@ -1685,7 +1685,7 @@ class CodePushClient {
       ),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Gets the trust rules of service account [serviceAccountId] in
@@ -1738,7 +1738,7 @@ class CodePushClient {
       ),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Gets the apps in organization [organizationId] that the user can see.
@@ -1826,7 +1826,7 @@ class CodePushClient {
       body: json.encode(SetEnterpriseMemberRoleRequest(role: role).toJson()),
     );
 
-    _checkSuccess(response);
+    checkSuccess(response);
   }
 
   /// Gets the service accounts of every organization in enterprise
@@ -1959,7 +1959,7 @@ class CodePushClient {
       ),
     );
 
-    _checkSuccess(httpResponse);
+    checkSuccess(httpResponse);
   }
 
   /// Returns a GCP upload link for measuring upload speed.
@@ -2178,16 +2178,19 @@ class CodePushClient {
   /// Closes the client.
   void close() => _httpClient.close();
 
-  /// Throws the server's error unless [response] has a 2xx status code.
-  void _checkSuccess(http.Response response) {
+  /// Throws the server's error, as the [CodePushException] for its status,
+  /// unless [response] has a 2xx status code.
+  ///
+  /// For callers of [send], whose responses are unchecked.
+  void checkSuccess(http.Response response) {
     if (!response.isSuccess) {
       throw _parseErrorResponse(response.statusCode, response.body);
     }
   }
 
-  /// The JSON object in [response]'s body, after [_checkSuccess].
+  /// The JSON object in [response]'s body, after [checkSuccess].
   Map<String, dynamic> _decodeBody(http.Response response) {
-    _checkSuccess(response);
+    checkSuccess(response);
     return json.decode(response.body) as Map<String, dynamic>;
   }
 
@@ -2203,22 +2206,24 @@ class CodePushClient {
       _ => CodePushException.new,
     };
 
-    final ErrorResponse error;
     try {
-      final body = json.decode(response) as Map<String, dynamic>;
-      error = ErrorResponse.fromJson(body);
+      final body = json.decode(response);
+      if (body is Map<String, dynamic>) {
+        final error = ErrorResponse.fromJson(body);
+        return exceptionBuilder(
+          message: error.message,
+          details: error.details,
+          statusCode: statusCode,
+          response: error,
+        );
+      }
     } on Exception {
-      throw exceptionBuilder(
-        message: unknownErrorMessageFor(statusCode),
-        details: _truncateBody(response),
-        statusCode: statusCode,
-      );
+      // Not an ErrorResponse; described by its status and body below.
     }
     return exceptionBuilder(
-      message: error.message,
-      details: error.details,
+      message: unknownErrorMessageFor(statusCode),
+      details: _truncateBody(response),
       statusCode: statusCode,
-      response: error,
     );
   }
 

@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import 'package:scoped_deps/scoped_deps.dart';
@@ -17,8 +16,6 @@ CrashApiClient get crashApiClient => read(crashApiClientRef);
 class CrashApiClient {
   /// Creates a [CrashApiClient].
   const CrashApiClient();
-
-  static const _maxUnknownErrorBodyLength = 200;
 
   /// Fetches the aggregate crash summary for [appId].
   Future<CrashSummary> getSummary({
@@ -91,9 +88,7 @@ class CrashApiClient {
 
     final streamed = await client.send(http.Request('GET', uri));
     final response = await http.Response.fromStream(streamed);
-    if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw _parseErrorResponse(response.statusCode, response.body);
-    }
+    client.checkSuccess(response);
 
     final decoded = json.decode(response.body);
     if (decoded is! Map<String, dynamic>) {
@@ -103,42 +98,5 @@ class CrashApiClient {
       );
     }
     return decoded;
-  }
-
-  CodePushException _parseErrorResponse(int statusCode, String body) {
-    final builder = switch (statusCode) {
-      HttpStatus.conflict => CodePushConflictException.new,
-      HttpStatus.notFound => CodePushNotFoundException.new,
-      HttpStatus.upgradeRequired => CodePushUpgradeRequiredException.new,
-      HttpStatus.forbidden => CodePushForbiddenException.new,
-      _ => CodePushException.new,
-    };
-
-    try {
-      final decoded = json.decode(body);
-      if (decoded is Map<String, dynamic>) {
-        final error = ErrorResponse.fromJson(decoded);
-        return builder(
-          message: error.message,
-          details: error.details,
-          statusCode: statusCode,
-          response: error,
-        );
-      }
-    } on Exception {
-      // Fall through to generic HTTP status error below.
-    }
-    return builder(
-      message: 'An unknown error occurred. (HTTP $statusCode)',
-      details: _truncateBody(body),
-      statusCode: statusCode,
-    );
-  }
-
-  static String? _truncateBody(String body) {
-    final collapsed = body.replaceAll(RegExp(r'\s+'), ' ').trim();
-    if (collapsed.isEmpty) return null;
-    if (collapsed.length <= _maxUnknownErrorBodyLength) return collapsed;
-    return '${collapsed.substring(0, _maxUnknownErrorBodyLength)}...';
   }
 }

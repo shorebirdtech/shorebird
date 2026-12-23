@@ -200,6 +200,35 @@ void main() {
       });
     });
 
+    group('checkSuccess', () {
+      test('returns for a 2xx response', () {
+        expect(
+          () => codePushClient.checkSuccess(
+            http.Response('', HttpStatus.noContent),
+          ),
+          returnsNormally,
+        );
+      });
+
+      test("throws the server's error for any other response", () {
+        expect(
+          () => codePushClient.checkSuccess(
+            http.Response(
+              json.encode(errorResponse.toJson()),
+              HttpStatus.notFound,
+            ),
+          ),
+          throwsA(
+            isA<CodePushNotFoundException>().having(
+              (e) => e.response,
+              'response',
+              errorResponse,
+            ),
+          ),
+        );
+      });
+    });
+
     group('CodePushException', () {
       test('toString is correct', () {
         const exceptionWithDetails = CodePushException(
@@ -340,6 +369,31 @@ void main() {
                     'statusCode',
                     HttpStatus.badGateway,
                   )
+                  .having((e) => e.response, 'response', isNull),
+            ),
+          );
+        });
+
+        test('surfaces a JSON body that is not an object as details', () {
+          when(() => httpClient.send(any())).thenAnswer(
+            (_) async => http.StreamedResponse(
+              Stream.value(utf8.encode('["Bad Gateway"]')),
+              HttpStatus.badGateway,
+            ),
+          );
+
+          expect(
+            codePushClient.getCurrentUser(),
+            throwsA(
+              isA<CodePushException>()
+                  .having(
+                    (e) => e.message,
+                    'message',
+                    CodePushClient.unknownErrorMessageFor(
+                      HttpStatus.badGateway,
+                    ),
+                  )
+                  .having((e) => e.details, 'details', '["Bad Gateway"]')
                   .having((e) => e.response, 'response', isNull),
             ),
           );
