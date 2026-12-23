@@ -963,13 +963,13 @@ void main() {
               oldRegion: [
                 MachOCanonicalInstruction(
                   address: 0x0,
-                  tokens: 'add,x8,x8,S:__DATA,__const+0x4,',
+                  tokens: 'add,x8,x8,S:__DATA%2C__const+0x4,',
                 ),
               ],
               newRegion: [
                 MachOCanonicalInstruction(
                   address: 0x0,
-                  tokens: 'add,x8,x8,S:__DATA,__const+0x8,',
+                  tokens: 'add,x8,x8,S:__DATA%2C__const+0x8,',
                 ),
               ],
             ),
