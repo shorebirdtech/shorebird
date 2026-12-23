@@ -11,6 +11,7 @@ import 'package:shorebird_cli/src/auth/shorebird_oauth.dart';
 import 'package:shorebird_cli/src/browser.dart';
 import 'package:shorebird_cli/src/commands/login_command.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
+import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:test/test.dart';
 
 import '../helpers.dart';
@@ -32,6 +33,7 @@ void main() {
     late Directory applicationConfigHome;
     late ShorebirdLogger logger;
     late Progress progress;
+    late ShorebirdEnv shorebirdEnv;
     late LoginCommand command;
 
     R runWithOverrides<R>(R Function() body) {
@@ -41,6 +43,7 @@ void main() {
           authRef.overrideWith(() => auth),
           browserRef.overrideWith(() => browser),
           loggerRef.overrideWith(() => logger),
+          shorebirdEnvRef.overrideWith(() => shorebirdEnv),
         },
       );
     }
@@ -53,6 +56,7 @@ void main() {
       httpClient = MockHttpClient();
       logger = MockShorebirdLogger();
       progress = MockProgress();
+      shorebirdEnv = MockShorebirdEnv();
 
       when(() => auth.isAuthenticated).thenReturn(false);
       when(() => auth.isUsingApiKey).thenReturn(false);
@@ -350,6 +354,19 @@ Waiting for your authorization (the code expires in $expiry)...''';
       ).called(1);
       verify(
         () => logger.info(any(that: contains('console.shorebird.dev'))),
+      ).called(1);
+    });
+
+    test('names the dev console when talking to the dev server', () async {
+      when(() => shorebirdEnv.hostedEnvironment).thenReturn(devEnvironment);
+      when(
+        () => auth.login(prompt: any(named: 'prompt')),
+      ).thenThrow(UserNotFoundException());
+
+      final result = await runWithOverrides(command.run);
+      expect(result, equals(ExitCode.software.code));
+      verify(
+        () => logger.info(any(that: contains(devConsoleUrl))),
       ).called(1);
     });
 

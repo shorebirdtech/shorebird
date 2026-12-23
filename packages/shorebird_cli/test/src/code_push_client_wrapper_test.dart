@@ -369,6 +369,24 @@ void main() {
           );
         });
 
+        test('names the dev console when talking to the dev server', () async {
+          when(
+            () => shorebirdEnv.hostedEnvironment,
+          ).thenReturn(devEnvironment);
+          when(
+            () => codePushClient.getCurrentUser(),
+          ).thenAnswer((_) async => null);
+
+          await expectLater(
+            () async => runWithOverrides(codePushClientWrapper.getCurrentUser),
+            exitsWithError(
+              message: 'No Shorebird account found for these credentials.',
+              hint: contains('Create an account at $devConsoleUrl,'),
+              exitCode: ExitCode.software,
+            ),
+          );
+        });
+
         test('returns the current user on success', () async {
           const expectedUser = PrivateUser(
             id: 1,
