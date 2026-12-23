@@ -4,6 +4,23 @@
 cspell:words pubspec erickzanardo xcframeworks cupertino codesign codecov rkishan appbundle proto tlsv kingdomseed Peetee Aditya serde bipatch GLES lipo impellerc cmdline symbolicate VoiceOver OverlayPortal Reorderable XCUITest rustls webpki xcconfig boringssl NSURLSession HttpURLConnection DWARF dSYM notarization ContextMenuButtonKind monorepos symlinked GHSA
  -->
 
+## 1.6.162 (December 23, 2026)
+
+- ❓ Chore: prepare for release 1.6.161
+- ❓ Fix(redis_client): keep reconnecting after the retry budget instead of dying
+- ❓ Test(e2e): require the never-run check by default
+- ❓ Fix(shorebird_cli): detect --[no-]shorebird-native-cache and add help
+- ❓ Test(e2e): engine group, recreated engine, background start, failed
+  entrypoint and auto_update: false rows
+- ❓ Docs(shorebird_cli): push Flutter-version behavior down into Flutter
+- ❓ Fix(deps): bump github/codeql-action/upload-sarif from 4.39.5 to 4.39.7 in
+  the gh-deps group across 1 directory
+- ❓ Fix(deps): bump the dart-deps group with 3 updates
+- ❓ Feat(shorebird_cli): add patch-groups list and info commands
+- ❓ Feat(shorebird_cli): add patch-groups add and remove commands
+
+Flutter 3.50.4 and Dart 3.14.4 are unchanged from 1.6.161.
+
 ## 1.6.161 (December 22, 2026)
 
 - ✨ `shorebird release` takes `--patch-group`, repeatable, to tag a release into
