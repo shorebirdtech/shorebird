@@ -623,6 +623,14 @@ class MachOCanonicalInstruction {
   /// Canonical token representation (trailing comma stripped if rendered).
   final String tokens;
 
+  /// The token for the string literal [value]: `S:` and [value], with its
+  /// commas percent-escaped so the whole literal stays one token.
+  static String stringLiteralToken(String value) =>
+      'S:${value.replaceAll('%', '%25').replaceAll(',', '%2C')}';
+
+  static String _unescapeLiteral(String value) =>
+      value.replaceAll('%2C', ',').replaceAll('%25', '%');
+
   /// Whether this instruction carries a resolved string literal (`S:...`).
   bool get hasStringLiteral => tokens.contains('S:');
 
@@ -673,9 +681,11 @@ class MachOCanonicalInstruction {
     final count = limit != null && parts.length > limit ? limit : parts.length;
     for (var i = 0; i < count; i++) {
       final part = parts[i];
-      if (!showLiterals && part.startsWith('S:')) {
-        final literal = part.substring(2);
-        rendered.add('string(len=${literal.length})');
+      if (part.startsWith('S:')) {
+        final literal = _unescapeLiteral(part.substring(2));
+        rendered.add(
+          showLiterals ? 'S:$literal' : 'string(len=${literal.length})',
+        );
       } else {
         rendered.add(part);
       }
@@ -977,7 +987,9 @@ class MachOSlice {
     // for an address in no section.
     String? describeAddress(int addr) {
       final cstring = cstringByAddr[addr];
-      if (cstring != null) return 'S:$cstring';
+      if (cstring != null) {
+        return MachOCanonicalInstruction.stringLiteralToken(cstring);
+      }
       final name = addressToName[addr] ?? funcNames[addr];
       if (name != null) return name;
       for (final s in sections) {

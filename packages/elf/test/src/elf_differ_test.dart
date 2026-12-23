@@ -323,6 +323,33 @@ void main() {
         );
       });
 
+      test('hides all of a string literal that holds commas', () {
+        Uint8List build(int value, String literal) => ElfBuilder.build(
+          textInstructions: [
+            ElfArm64Encoder.movz(0, value),
+            ElfArm64Encoder.adrp(0, 1),
+            ElfArm64Encoder.addImm(0, 0, 0),
+            ElfArm64Encoder.movz(1, value),
+          ],
+          rodataStrings: [literal],
+          symbols: const [ElfSymbolSpec(name: 'entry_fn')],
+        );
+
+        final result = differ.diffBytes(
+          build(1, 'user,old-secret'),
+          build(2, 'user,new-secret,100%2C'),
+        );
+        expect(result.hasHiddenCodeDiff, isTrue);
+        final hidden = result.describe();
+        expect(hidden, contains('adrp x0 string(len=15)'));
+        expect(hidden, contains('adrp x0 string(len=22)'));
+        expect(hidden, isNot(contains('secret')));
+
+        final full = result.describe(showFullCodeDiff: true);
+        expect(full, contains('adrp x0 S:user,old-secret'));
+        expect(full, contains('adrp x0 S:user,new-secret,100%2C'));
+      });
+
       test('truncates codeDiff output when > 10 functions or > 4 instructions '
           'change', () {
         final oldInsns = <int>[];
