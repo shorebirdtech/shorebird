@@ -206,23 +206,19 @@ void stubValidatePreconditions(
   bool signInOnly = false,
   PreconditionFailedException? throws,
 }) {
-  final stub = signInOnly
-      ? when(
-          () => validator.validatePreconditions(checkUserIsAuthenticated: true),
-        )
-      : when(
-          () => validator.validatePreconditions(
-            checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-            checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-            validators: any(named: 'validators'),
-            supportedOperatingSystems: any(named: 'supportedOperatingSystems'),
-          ),
+  final call = signInOnly
+      ? () => validator.validatePreconditions(checkUserIsAuthenticated: true)
+      : () => validator.validatePreconditions(
+          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
+          checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
+          validators: any(named: 'validators'),
+          supportedOperatingSystems: any(named: 'supportedOperatingSystems'),
         );
-  if (throws == null) {
-    stub.thenAnswer((_) async {});
-  } else {
-    stub.thenThrow(throws);
-  }
+  // Fails through the future, as the real validator does, so a caller that
+  // doesn't await it fails its test.
+  when(call).thenAnswer((_) async {
+    if (throws != null) throw throws;
+  });
 }
 
 class MockShorebirdVersion extends Mock implements ShorebirdVersion {}
