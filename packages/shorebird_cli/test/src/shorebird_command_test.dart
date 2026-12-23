@@ -504,7 +504,7 @@ void main() {
             () => shorebirdValidator.validatePreconditions(
               checkUserIsAuthenticated: true,
             ),
-          ).thenThrow(exception);
+          ).thenAnswer((_) async => throw exception);
         });
 
         test('returns the exit code and leaves stdout alone', () async {
