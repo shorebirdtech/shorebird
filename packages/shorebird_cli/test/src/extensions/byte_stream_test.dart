@@ -1,10 +1,14 @@
 // cspell:words FFFD
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:shorebird_cli/src/extensions/byte_stream.dart';
 import 'package:test/test.dart';
 
+import '../helpers.dart';
+
 void main() {
+  useTempWorkingDirectory();
   group('asLines', () {
     test('splits lines that span chunks', () {
       final stream = Stream.fromIterable([
@@ -24,6 +28,11 @@ void main() {
         [bytes.last],
       ]);
       expect(stream.asLines(), emitsInOrder(['é', emitsDone]));
+    });
+
+    test('decodes a Stream<Uint8List>', () {
+      final stream = Stream<Uint8List>.value(utf8.encode('one'));
+      expect(stream.asLines(), emitsInOrder(['one', emitsDone]));
     });
 
     test('replaces malformed bytes and keeps going', () {
