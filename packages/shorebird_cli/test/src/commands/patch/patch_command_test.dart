@@ -2556,6 +2556,27 @@ A patch cannot change the Flutter version a release was built with. To fix this,
             expect(supplementDirectory.existsSync(), isFalse);
           });
 
+          test('gives the patch build the release artifact', () async {
+            await runWithOverrides(() => command.createPatch(patcher));
+
+            final releaseArtifact =
+                verify(
+                      () => patcher.createPatchArtifacts(
+                        appId: appId,
+                        releaseId: release.id,
+                        releaseArtifact: captureAny(named: 'releaseArtifact'),
+                        supplementDirectory: any(named: 'supplementDirectory'),
+                      ),
+                    ).captured.single
+                    as File;
+            verifyInOrder([
+              () => patcher.releaseArchive = releaseArtifact,
+              () => patcher.buildPatchArtifact(
+                releaseVersion: any(named: 'releaseVersion'),
+              ),
+            ]);
+          });
+
           test('gives the patch build the extracted supplement', () async {
             await runWithOverrides(() => command.createPatch(patcher));
 
