@@ -694,7 +694,7 @@ void main() {
       group('when releaseVersion is provided', () {
         setUp(setUpProjectRootArtifacts);
 
-        test('passes only --build-name and --build-number', () async {
+        test('passes no args the user did not', () async {
           await runWithOverrides(
             () => patcher.buildPatchArtifact(releaseVersion: '1.2.3+4'),
           );
@@ -705,7 +705,7 @@ void main() {
               // Exactly these: every arg goes to `flutter build appbundle`,
               // whose parser rejects anything it doesn't know (shorebird#4406
               // added Gradle's --init-script here and broke every patch).
-              args: ['--build-name=1.2.3', '--build-number=4'],
+              args: [],
             ),
           ).called(1);
         });

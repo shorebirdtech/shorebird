@@ -1235,7 +1235,7 @@ This may indicate that the patch contains native changes, which cannot be applie
         });
 
         group('when releaseVersion is provided', () {
-          test('forwards --build-name and --build-number to builder', () async {
+          test('passes no args the user did not', () async {
             await runWithOverrides(
               () => patcher.buildPatchArtifact(releaseVersion: '1.2.3+4'),
             );
@@ -1244,10 +1244,7 @@ This may indicate that the patch contains native changes, which cannot be applie
                 flavor: any(named: 'flavor'),
                 codesign: any(named: 'codesign'),
                 target: any(named: 'target'),
-                args: any(
-                  named: 'args',
-                  that: containsAll(['--build-name=1.2.3', '--build-number=4']),
-                ),
+                args: [],
               ),
             ).called(1);
           });

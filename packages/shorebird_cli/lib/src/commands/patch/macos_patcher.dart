@@ -138,7 +138,6 @@ class MacosPatcher extends Patcher
     final buildArgs = [
       ...argResults.forwardedArgs,
       ...extraBuildArgs,
-      ...buildNameAndNumberArgsFromReleaseVersion(releaseVersion),
     ];
 
     final macosBuildResult = await artifactBuilder.buildMacos(
