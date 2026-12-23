@@ -10,6 +10,7 @@ import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/code_signer.dart';
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/commands/commands.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/doctor.dart';
@@ -363,7 +364,12 @@ void main() {
           () => linux.versionFromLinuxBundle(
             bundleRoot: any(named: 'bundleRoot'),
           ),
-        ).thenReturn('3.27.3');
+        ).thenReturn('1.2.3+4');
+        when(
+          () => linux.bundleHasBuildNumber(
+            bundleRoot: any(named: 'bundleRoot'),
+          ),
+        ).thenReturn(true);
       });
 
       test('returns version from linux bundle', () async {
@@ -371,7 +377,63 @@ void main() {
           () =>
               releaser.getReleaseVersion(releaseArtifactRoot: releaseDirectory),
         );
-        expect(version, '3.27.3');
+        expect(version, '1.2.3+4');
+      });
+
+      test('refuses a version with no build number', () async {
+        when(
+          () => linux.versionFromLinuxBundle(
+            bundleRoot: any(named: 'bundleRoot'),
+          ),
+        ).thenReturn('1.2.3');
+        when(
+          () => linux.bundleHasBuildNumber(
+            bundleRoot: any(named: 'bundleRoot'),
+          ),
+        ).thenReturn(false);
+
+        await expectLater(
+          runWithOverrides(
+            () => releaser.getReleaseVersion(
+              releaseArtifactRoot: releaseDirectory,
+            ),
+          ),
+          throwsA(
+            isA<CommandError>()
+                .having(
+                  (e) => e.message,
+                  'message',
+                  contains('1.2.3 has no build number'),
+                )
+                .having((e) => e.hint, 'hint', contains('version: 1.0.0+1'))
+                .having(
+                  (e) => e.exitCode,
+                  'exitCode',
+                  ExitCode.software.code,
+                ),
+          ),
+        );
+      });
+
+      test('reports a version it cannot read, with a hint', () async {
+        when(
+          () => linux.versionFromLinuxBundle(
+            bundleRoot: any(named: 'bundleRoot'),
+          ),
+        ).thenThrow(Exception('oops'));
+
+        await expectLater(
+          runWithOverrides(
+            () => releaser.getReleaseVersion(
+              releaseArtifactRoot: releaseDirectory,
+            ),
+          ),
+          throwsA(
+            isA<CommandError>()
+                .having((e) => e.message, 'message', contains('oops'))
+                .having((e) => e.hint, 'hint', contains('--verbose')),
+          ),
+        );
       });
     });
 

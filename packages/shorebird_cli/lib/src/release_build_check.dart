@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/platform/android/android_manifest_version.dart';
 import 'package:shorebird_cli/src/platform/apple/plist.dart';
+import 'package:shorebird_cli/src/platform/linux/linux.dart';
 import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_manifest.dart';
 import 'package:shorebird_cli/src/release_type.dart';
@@ -628,14 +629,10 @@ class ReleaseBuildCheck {
     required bool hashDartCode,
     required bool readVersion,
   }) {
-    final versionJson = File(
-      p.join(path, 'data', 'flutter_assets', 'version.json'),
-    );
-    String? version;
-    if (readVersion && versionJson.existsSync()) {
-      final json = jsonDecode(versionJson.readAsStringSync()) as Map;
-      version = '${json['version']}+${json['build_number']}';
-    }
+    // Not the scoped `linux`: this runs in another isolate.
+    final linux = Linux();
+    final bundleRoot = Directory(path);
+    final hasVersion = linux.linuxBundleVersionFile(bundleRoot).existsSync();
     return ReleaseBuildProbe(
       dartCode: {
         if (hashDartCode)
@@ -647,7 +644,9 @@ class ReleaseBuildCheck {
       shorebirdYaml: _readIfExists(
         p.join(path, 'data', 'flutter_assets', 'shorebird.yaml'),
       ),
-      version: version,
+      version: readVersion && hasVersion
+          ? linux.versionFromLinuxBundle(bundleRoot: bundleRoot)
+          : null,
       versionSource: 'its data/flutter_assets/version.json',
     );
   }

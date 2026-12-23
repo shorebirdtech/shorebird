@@ -12,6 +12,7 @@ import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/code_signer.dart';
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/commands/commands.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/doctor.dart';
@@ -475,13 +476,21 @@ void main() {
       });
 
       group('when an executable does not exist', () {
-        test('throws exception', () {
-          expect(
+        test('reports it, with a hint', () async {
+          await expectLater(
             () => runWithOverrides(
               () =>
                   releaser.getReleaseVersion(releaseArtifactRoot: projectRoot),
             ),
-            throwsA(isA<Exception>()),
+            throwsA(
+              isA<CommandError>()
+                  .having(
+                    (e) => e.message,
+                    'message',
+                    contains('No .exe found in release artifact'),
+                  )
+                  .having((e) => e.hint, 'hint', contains('--verbose')),
+            ),
           );
         });
       });
@@ -519,6 +528,24 @@ void main() {
             ),
           ).called(1);
           verify(() => powershell.getProductVersion(executable)).called(1);
+        });
+
+        test('reports a powershell failure, with a hint', () async {
+          when(() => powershell.getProductVersion(any())).thenAnswer(
+            (_) async => throw const ProcessException('powershell.exe', []),
+          );
+          await expectLater(
+            runWithOverrides(
+              () => releaser.getReleaseVersion(
+                releaseArtifactRoot: projectRoot,
+              ),
+            ),
+            throwsA(
+              isA<CommandError>()
+                  .having((e) => e.message, 'message', contains('powershell'))
+                  .having((e) => e.hint, 'hint', contains('--verbose')),
+            ),
+          );
         });
       });
     });

@@ -360,12 +360,12 @@ void main() {
       test(
         'reports an Error from a reader as unreadable, naming the file',
         () async {
-          // A version.json that is not an object makes the reader throw a
+          // A build number that is not a String makes the reader throw a
           // TypeError.
           writeFile('bundle/lib/libapp.so', utf8.encode('dart code'));
           writeFile(
             'bundle/data/flutter_assets/version.json',
-            utf8.encode('[]'),
+            utf8.encode('{"version": "1.0.0", "build_number": 1}'),
           );
           await expectLater(
             probe(ReleaseType.linux, p.join(projectRoot.path, 'bundle')),
@@ -577,6 +577,19 @@ void main() {
           result.dartCode,
           equals({'libapp.so': sha(utf8.encode('dart code'))}),
         );
+      });
+
+      test('reads a Linux bundle whose version has no build number', () async {
+        writeFile('bundle/lib/libapp.so', utf8.encode('dart code'));
+        writeFile(
+          'bundle/data/flutter_assets/version.json',
+          utf8.encode(jsonEncode({'version': '1.2.3'})),
+        );
+        final result = await probe(
+          ReleaseType.linux,
+          p.join(projectRoot.path, 'bundle'),
+        );
+        expect(result.version, equals('1.2.3'));
       });
 
       test('reads a Linux bundle with no version file', () async {
