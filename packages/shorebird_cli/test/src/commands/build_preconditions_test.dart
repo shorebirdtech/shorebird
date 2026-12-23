@@ -4,8 +4,10 @@ import 'package:platform/platform.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/commands/build_preconditions.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
+import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_validator.dart';
+import 'package:shorebird_cli/src/third_party/flutter_tools/lib/flutter_tools.dart';
 import 'package:shorebird_cli/src/validators/validators.dart';
 import 'package:test/test.dart';
 
@@ -38,22 +40,48 @@ void main() {
     validator = MockValidator();
   });
 
-  group('assertBuildPreconditions', () {
-    void stubValidatePreconditions({PreconditionFailedException? throws}) {
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-          checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-          validators: any(named: 'validators'),
-          supportedOperatingSystems: any(named: 'supportedOperatingSystems'),
+  group('checkEveryPlatform', () {
+    test('stops at the first that fails, naming it', () async {
+      final checked = <ReleaseType>[];
+      await expectLater(
+        runWithOverrides(
+          () => checkEveryPlatform(
+            [ReleaseType.android, ReleaseType.ios, ReleaseType.macos],
+            (type) async {
+              checked.add(type);
+              if (type == ReleaseType.ios) {
+                throw ProcessExit(ExitCode.unavailable.code);
+              }
+            },
+          ),
         ),
-      ).thenAnswer((_) async {
-        if (throws != null) throw throws;
-      });
-    }
+        exitsWithCode(ExitCode.unavailable),
+      );
+      expect(checked, [ReleaseType.android, ReleaseType.ios]);
+      verify(
+        () => logger.info(
+          'Stopped while checking ios. Nothing was built or published.',
+        ),
+      ).called(1);
+    });
 
+    test('adds nothing when only one platform was asked for', () async {
+      await expectLater(
+        runWithOverrides(
+          () => checkEveryPlatform(
+            [ReleaseType.ios],
+            (_) async => throw ProcessExit(ExitCode.unavailable.code),
+          ),
+        ),
+        exitsWithCode(ExitCode.unavailable),
+      );
+      verifyNever(() => logger.info(any()));
+    });
+  });
+
+  group('assertBuildPreconditions', () {
     test('checks auth, init, validators and OS', () async {
-      stubValidatePreconditions();
+      stubValidatePreconditions(shorebirdValidator);
 
       await expectLater(
         runWithOverrides(
@@ -77,7 +105,7 @@ void main() {
 
     test('exits with the failing precondition exit code', () async {
       final exception = ValidationFailedException();
-      stubValidatePreconditions(throws: exception);
+      stubValidatePreconditions(shorebirdValidator, throws: exception);
 
       await expectLater(
         () => runWithOverrides(assertBuildPreconditions),
@@ -87,7 +115,7 @@ void main() {
 
     test('carries the failure for the runner to report', () async {
       final exception = UserNotAuthorizedException();
-      stubValidatePreconditions(throws: exception);
+      stubValidatePreconditions(shorebirdValidator, throws: exception);
 
       await expectLater(
         () => runWithOverrides(assertBuildPreconditions),

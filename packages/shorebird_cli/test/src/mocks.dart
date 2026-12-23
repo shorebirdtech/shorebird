@@ -195,6 +195,32 @@ class MockShorebirdProcessResult extends Mock
 
 class MockShorebirdValidator extends Mock implements ShorebirdValidator {}
 
+/// Stubs [validator] to pass every precondition check, or to throw [throws].
+///
+/// Matches whichever checks the command asks for, so use `verify` where the
+/// exact ones matter. With [signInOnly], matches only a call that checks the
+/// user is signed in and nothing else, for commands that run outside an app
+/// directory.
+void stubValidatePreconditions(
+  ShorebirdValidator validator, {
+  bool signInOnly = false,
+  PreconditionFailedException? throws,
+}) {
+  final call = signInOnly
+      ? () => validator.validatePreconditions(checkUserIsAuthenticated: true)
+      : () => validator.validatePreconditions(
+          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
+          checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
+          validators: any(named: 'validators'),
+          supportedOperatingSystems: any(named: 'supportedOperatingSystems'),
+        );
+  // Fails through the future, as the real validator does, so a caller that
+  // doesn't await it fails its test.
+  when(call).thenAnswer((_) async {
+    if (throws != null) throw throws;
+  });
+}
+
 class MockShorebirdVersion extends Mock implements ShorebirdVersion {}
 
 class MockShorebirdYaml extends Mock implements ShorebirdYaml {}

@@ -380,6 +380,15 @@ void main() {
           result.breakingDifferences.map((d) => d.kind),
           contains(MachODifferenceKind.cstringLiteralChanged),
         );
+        expect(
+          result.breakingDifferences.map((d) => d.description),
+          containsAll([
+            'C string literal added: string(len=5)',
+            'C string literal removed: string(len=4)',
+          ]),
+        );
+        expect(result.describe(), isNot(contains('gamma')));
+        expect(result.describe(), isNot(contains('beta')));
 
         final reorderedResult = differ.diffBytes(oldBytes, reorderedBytes);
         expect(reorderedResult.isSafe, isFalse);
@@ -642,6 +651,39 @@ void main() {
           expect(removedResult.describe(), contains('function body removed'));
         },
       );
+
+      test('hides all of a literal that holds commas in instructions', () {
+        Uint8List build(int value, String literal) => MachOBuilder.buildThin(
+          cstrings: [literal],
+          cstringVmaddr: 0x2000,
+          textInstructions: [
+            Arm64Encoder.movz(0, value),
+            Arm64Encoder.adrp(0, 1),
+            Arm64Encoder.addImm(0, 0, 0),
+            Arm64Encoder.movz(1, value),
+          ],
+        );
+
+        final result = const MachODiffer().diffBytes(
+          build(1, 'user,old-secret'),
+          build(2, 'user,new-secret,100%2C'),
+        );
+        expect(result.hasHiddenCodeDiff, isTrue);
+        // The instruction lines only: a changed literal is also named in full
+        // by its own `C string literal added` or `removed` line.
+        final hidden = result
+            .describe()
+            .split('\n')
+            .where((line) => line.startsWith('      '))
+            .join('\n');
+        expect(hidden, contains('add x0 x0 string(len=15)'));
+        expect(hidden, contains('add x0 x0 string(len=22)'));
+        expect(hidden, isNot(contains('secret')));
+
+        final full = result.describe(showFullCodeDiff: true);
+        expect(full, contains('add x0 x0 S:user,old-secret'));
+        expect(full, contains('add x0 x0 S:user,new-secret,100%2C'));
+      });
 
       test('handles string literal redaction, token limits, and '
           'defaultDetailedFunctionLimit in describe()', () {
@@ -930,13 +972,13 @@ void main() {
               oldRegion: [
                 MachOCanonicalInstruction(
                   address: 0x0,
-                  tokens: 'add,x8,x8,S:__DATA,__const+0x4,',
+                  tokens: 'add,x8,x8,S:__DATA%2C__const+0x4,',
                 ),
               ],
               newRegion: [
                 MachOCanonicalInstruction(
                   address: 0x0,
-                  tokens: 'add,x8,x8,S:__DATA,__const+0x8,',
+                  tokens: 'add,x8,x8,S:__DATA%2C__const+0x8,',
                 ),
               ],
             ),
@@ -2156,7 +2198,7 @@ void main() {
         );
         expect(
           result.breakingDifferences.single.description,
-          'C string literal added: "Dec  8 2026"',
+          'C string literal added: string(len=11)',
         );
       });
 

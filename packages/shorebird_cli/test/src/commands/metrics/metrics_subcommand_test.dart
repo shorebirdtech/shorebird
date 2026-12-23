@@ -1,6 +1,7 @@
 import 'package:args/command_runner.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/commands/metrics/metrics.dart';
 import 'package:shorebird_cli/src/shorebird_validator.dart';
 import 'package:shorebird_cli/src/third_party/flutter_tools/lib/src/base/process.dart';
@@ -8,6 +9,8 @@ import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 import 'package:test/test.dart';
 
 import '../../helpers.dart';
+import '../../matchers.dart';
+import '../../mocks.dart';
 import 'metrics_test_harness.dart';
 
 void main() {
@@ -64,7 +67,7 @@ void main() {
         ),
       ).thenAnswer((_) async => response);
       when(
-        () => harness.codePushClientWrapper.maybeGetRelease(
+        () => harness.codePushClientWrapper.getRelease(
           appId: any(named: 'appId'),
           releaseVersion: any(named: 'releaseVersion'),
         ),
@@ -73,12 +76,7 @@ void main() {
 
     test('returns the precondition failure exit code', () async {
       final exception = ShorebirdNotInitializedException();
-      when(
-        () => harness.shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-          checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-        ),
-      ).thenThrow(exception);
+      stubValidatePreconditions(harness.shorebirdValidator, throws: exception);
 
       final result = await harness.run(command.run);
 
@@ -141,7 +139,7 @@ void main() {
 
         expect(result, equals(ExitCode.success.code));
         verify(
-          () => harness.codePushClientWrapper.maybeGetRelease(
+          () => harness.codePushClientWrapper.getRelease(
             appId: metricsTestAppId,
             releaseVersion: '1.0.0+1',
           ),
@@ -157,20 +155,20 @@ void main() {
       group('when the release does not exist', () {
         setUp(() {
           when(
-            () => harness.codePushClientWrapper.maybeGetRelease(
+            () => harness.codePushClientWrapper.getRelease(
               appId: any(named: 'appId'),
               releaseVersion: any(named: 'releaseVersion'),
             ),
-          ).thenAnswer((_) async => null);
+          ).thenThrow(
+            CommandError(message: 'Release not found.', hint: 'List them.'),
+          );
         });
 
-        test('reports a usage error', () async {
-          final result = await harness.run(command.run);
-
-          expect(result, equals(ExitCode.usage.code));
-          verify(
-            () => harness.logger.err('Release not found: "1.0.0+1".'),
-          ).called(1);
+        test('exits with the not-found error', () async {
+          await expectLater(
+            harness.run(command.run),
+            exitsWithError(message: 'Release not found.', hint: 'List them.'),
+          );
         });
 
         test('reports a usage error envelope in --json mode', () async {
@@ -179,13 +177,14 @@ void main() {
           expect(exitCode, equals(ExitCode.usage.code));
           final error = json['error'] as Map<String, dynamic>;
           expect(error['code'], equals('usage_error'));
-          expect(error['message'], equals('Release not found: "1.0.0+1".'));
+          expect(error['message'], equals('Release not found.'));
+          expect(error['hint'], equals('List them.'));
         });
       });
 
       test('reports a failed release lookup in --json mode', () async {
         when(
-          () => harness.codePushClientWrapper.maybeGetRelease(
+          () => harness.codePushClientWrapper.getRelease(
             appId: any(named: 'appId'),
             releaseVersion: any(named: 'releaseVersion'),
           ),

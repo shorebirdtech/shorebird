@@ -4,7 +4,6 @@ import 'package:shorebird_cli/src/commands/invitations/invitation_error_hints.da
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
-import 'package:shorebird_cli/src/shorebird_validator.dart';
 
 /// {@template invitations_accept_command}
 /// `shorebird invitations accept <id>`
@@ -100,13 +99,8 @@ abstract class InvitationResponseCommand extends ShorebirdCommand {
     }
     final invitationId = results.rest.single;
 
-    try {
-      await shorebirdValidator.validatePreconditions(
-        checkUserIsAuthenticated: true,
-      );
-    } on PreconditionFailedException catch (error) {
-      return reportPreconditionFailure(error);
-    }
+    final signInError = await requireSignIn();
+    if (signInError != null) return signInError;
 
     final responseError = await withInvitationErrorHints(
       () => guardApiCall(

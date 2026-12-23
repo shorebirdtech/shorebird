@@ -62,11 +62,7 @@ void main() {
       when(() => argResults['name']).thenReturn('Acme Corp');
       when(() => argResults['org-id']).thenReturn('42');
       when(() => argResults.rest).thenReturn([]);
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-        ),
-      ).thenAnswer((_) async {});
+      stubValidatePreconditions(shorebirdValidator, signInOnly: true);
       when(
         () => codePushClientWrapper.getOrganizationMemberships(),
       ).thenAnswer((_) async => [membership]);

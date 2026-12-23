@@ -172,14 +172,7 @@ void main() {
           MacosEntitlementsValidator(),
           flavorValidator,
         ]);
-        when(
-          () => shorebirdValidator.validatePreconditions(
-            checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-            checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-            validators: any(named: 'validators'),
-            supportedOperatingSystems: any(named: 'supportedOperatingSystems'),
-          ),
-        ).thenAnswer((_) async {});
+        stubValidatePreconditions(shorebirdValidator);
         await runWithOverrides(releaser.assertPreconditions);
         final validators =
             verify(
@@ -207,18 +200,7 @@ void main() {
         final exception = ValidationFailedException();
 
         setUp(() {
-          when(
-            () => shorebirdValidator.validatePreconditions(
-              checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-              checkShorebirdInitialized: any(
-                named: 'checkShorebirdInitialized',
-              ),
-              validators: any(named: 'validators'),
-              supportedOperatingSystems: any(
-                named: 'supportedOperatingSystems',
-              ),
-            ),
-          ).thenThrow(exception);
+          stubValidatePreconditions(shorebirdValidator, throws: exception);
         });
 
         test('exits with code 70', () async {

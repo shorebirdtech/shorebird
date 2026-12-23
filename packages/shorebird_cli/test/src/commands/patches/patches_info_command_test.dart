@@ -56,12 +56,12 @@ void main() {
     late Progress progress;
     late PatchesInfoCommand command;
 
-    R runWithOverrides<R>(R Function() body) {
+    R runWithOverrides<R>(R Function() body, {bool jsonMode = false}) {
       return runScoped(
         body,
         values: {
           codePushClientWrapperRef.overrideWith(() => codePushClientWrapper),
-          isJsonModeRef.overrideWith(() => false),
+          isJsonModeRef.overrideWith(() => jsonMode),
           loggerRef.overrideWith(() => logger),
           shorebirdEnvRef.overrideWith(() => shorebirdEnv),
           shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
@@ -89,12 +89,7 @@ void main() {
         () => argResults['patch-number'],
       ).thenReturn(patchNumber.toString());
       when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(shorebirdYaml);
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-          checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-        ),
-      ).thenAnswer((_) async {});
+      stubValidatePreconditions(shorebirdValidator);
       when(
         () => codePushClientWrapper.getRelease(
           appId: any(named: 'appId'),
@@ -120,12 +115,7 @@ void main() {
       final exception = ShorebirdNotInitializedException();
 
       setUp(() {
-        when(
-          () => shorebirdValidator.validatePreconditions(
-            checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-            checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-          ),
-        ).thenThrow(exception);
+        stubValidatePreconditions(shorebirdValidator, throws: exception);
       });
 
       test('returns the precondition failure exit code', () async {
@@ -317,18 +307,7 @@ void main() {
 
       test('in --json mode, emits JSON error envelope', () async {
         final (:exitCode, :json) = await captureJson(
-          () => runScoped(
-            command.run,
-            values: {
-              codePushClientWrapperRef.overrideWith(
-                () => codePushClientWrapper,
-              ),
-              isJsonModeRef.overrideWith(() => true),
-              loggerRef.overrideWith(() => logger),
-              shorebirdEnvRef.overrideWith(() => shorebirdEnv),
-              shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
-            },
-          ),
+          () => runWithOverrides(command.run, jsonMode: true),
         );
         expect(exitCode, equals(ExitCode.software.code));
         expect(json['status'], 'error');
@@ -342,22 +321,9 @@ void main() {
     });
 
     group('--json', () {
-      R runJsonMode<R>(R Function() body) {
-        return runScoped(
-          body,
-          values: {
-            codePushClientWrapperRef.overrideWith(() => codePushClientWrapper),
-            isJsonModeRef.overrideWith(() => true),
-            loggerRef.overrideWith(() => logger),
-            shorebirdEnvRef.overrideWith(() => shorebirdEnv),
-            shorebirdValidatorRef.overrideWith(() => shorebirdValidator),
-          },
-        );
-      }
-
       test('emits JSON success with patch details', () async {
         final (:exitCode, :json) = await captureJson(
-          () => runJsonMode(command.run),
+          () => runWithOverrides(command.run, jsonMode: true),
         );
         expect(exitCode, equals(ExitCode.success.code));
         expect(json['status'], 'success');
@@ -387,7 +353,7 @@ void main() {
         );
 
         final (:exitCode, :json) = await captureJson(
-          () => runJsonMode(command.run),
+          () => runWithOverrides(command.run, jsonMode: true),
         );
 
         expect(exitCode, equals(ExitCode.success.code));
@@ -403,7 +369,7 @@ void main() {
 
         test('emits usage_error envelope', () async {
           final (:exitCode, :json) = await captureJson(
-            () => runJsonMode(command.run),
+            () => runWithOverrides(command.run, jsonMode: true),
           );
           expect(exitCode, equals(ExitCode.usage.code));
           expect(json['status'], 'error');

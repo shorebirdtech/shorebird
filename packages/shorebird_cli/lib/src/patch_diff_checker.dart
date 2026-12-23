@@ -330,7 +330,7 @@ class PatchDiffChecker {
       logger.info(yellow.wrap(nativeDiffForLog.prettyString));
 
       // Show detailed DEX diff information if available.
-      var dexDetailWasHidden = false;
+      var codeDetailWasHidden = false;
       if (contentDiffs is AndroidFileSetDiff &&
           contentDiffs.dexDiffResults.isNotEmpty) {
         for (final dexPath in nativeDiffForLog.changedPaths.where(
@@ -338,20 +338,11 @@ class PatchDiffChecker {
         )) {
           final dexResult = contentDiffs.dexDiffResults[dexPath];
           if (dexResult != null) {
-            if (dexResult.hasHiddenCodeDiff) dexDetailWasHidden = true;
+            if (dexResult.hasHiddenCodeDiff) codeDetailWasHidden = true;
             logger.info(
               yellow.wrap(dexResult.describe(showFullCodeDiff: showDexDiff)),
             );
           }
-        }
-        if (!showDexDiff && dexDetailWasHidden) {
-          logger.info(
-            yellow.wrap(
-              '\nPass --show-dex-diff to see every differing instruction. '
-              'That output includes every instruction in full and any '
-              'string constants or payload data they carry.',
-            ),
-          );
         }
       }
 
@@ -363,11 +354,22 @@ class PatchDiffChecker {
         )) {
           final elfResult = contentDiffs.elfDiffResults[elfPath];
           if (elfResult != null) {
+            if (elfResult.hasHiddenCodeDiff) codeDetailWasHidden = true;
             logger.info(
               yellow.wrap(elfResult.describe(showFullCodeDiff: showDexDiff)),
             );
           }
         }
+      }
+
+      if (!showDexDiff && codeDetailWasHidden) {
+        logger.info(
+          yellow.wrap(
+            '\nPass --show-dex-diff to see every differing instruction. '
+            'That output includes every instruction in full and any '
+            'string constants or payload data they carry.',
+          ),
+        );
       }
 
       // Name the dependencies whose versions moved, which usually explains a
@@ -393,9 +395,7 @@ class PatchDiffChecker {
           final machOResult = contentDiffs.machODiffResults[machOPath];
           if (machOResult != null) {
             logger.info(
-              yellow.wrap(
-                machOResult.describe(showFullCodeDiff: showDexDiff),
-              ),
+              yellow.wrap(machOResult.describe()),
             );
           }
         }

@@ -49,11 +49,7 @@ void main() {
       final logger = MockShorebirdLogger();
       final shorebirdValidator = MockShorebirdValidator();
       final codePushClientWrapper = MockCodePushClientWrapper();
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-        ),
-      ).thenAnswer((_) async {});
+      stubValidatePreconditions(shorebirdValidator, signInOnly: true);
       when(
         codePushClientWrapper.getOrganizationMemberships,
       ).thenAnswer((_) async => []);

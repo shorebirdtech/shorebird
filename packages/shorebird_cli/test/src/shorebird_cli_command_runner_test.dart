@@ -1615,7 +1615,7 @@ Engine • revision unknown (Flutter not installed yet)'''),
             equals({
               'code': 'precondition_failed',
               'message': UserNotAuthorizedException().message,
-              'hint': UserNotAuthorizedException().hint,
+              'hint': 'Log in.',
             }),
           );
         });
@@ -2393,7 +2393,7 @@ class _PreconditionCommand extends ShorebirdCommand {
 
   @override
   Future<int> run() async =>
-      reportPreconditionFailure(UserNotAuthorizedException());
+      reportPreconditionFailure(UserNotAuthorizedException(hint: 'Log in.'));
 }
 
 class _ThrowingCommand extends ShorebirdCommand {

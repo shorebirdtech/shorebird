@@ -207,18 +207,7 @@ void main() {
 
       group('when validation succeeds', () {
         setUp(() {
-          when(
-            () => shorebirdValidator.validatePreconditions(
-              checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-              checkShorebirdInitialized: any(
-                named: 'checkShorebirdInitialized',
-              ),
-              validators: any(named: 'validators'),
-              supportedOperatingSystems: any(
-                named: 'supportedOperatingSystems',
-              ),
-            ),
-          ).thenAnswer((_) async {});
+          stubValidatePreconditions(shorebirdValidator);
         });
 
         test('returns normally', () async {
@@ -230,30 +219,13 @@ void main() {
       });
 
       group('when validation fails', () {
+        final exception = ValidationFailedException();
+
         setUp(() {
-          final exception = ValidationFailedException();
-          when(
-            () => shorebirdValidator.validatePreconditions(
-              checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-              checkShorebirdInitialized: any(
-                named: 'checkShorebirdInitialized',
-              ),
-              validators: any(named: 'validators'),
-            ),
-          ).thenThrow(exception);
+          stubValidatePreconditions(shorebirdValidator, throws: exception);
         });
 
         test('exits with code 70', () async {
-          final exception = ValidationFailedException();
-          when(
-            () => shorebirdValidator.validatePreconditions(
-              checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-              checkShorebirdInitialized: any(
-                named: 'checkShorebirdInitialized',
-              ),
-              validators: any(named: 'validators'),
-            ),
-          ).thenThrow(exception);
           await expectLater(
             () => runWithOverrides(patcher.assertPreconditions),
             exitsWithCode(exception.exitCode),

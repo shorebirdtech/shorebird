@@ -5,7 +5,6 @@ import 'package:shorebird_cli/src/formatters/formatters.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
-import 'package:shorebird_cli/src/shorebird_validator.dart';
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
 
@@ -56,13 +55,8 @@ class OrgsListCommand extends ShorebirdCommand with EnterpriseScopedCommand {
     final scopeError = rejectConflictingScope();
     if (scopeError != null) return scopeError;
     if (isEnterpriseRoute) return _listEnterpriseOrganizations();
-    try {
-      await shorebirdValidator.validatePreconditions(
-        checkUserIsAuthenticated: true,
-      );
-    } on PreconditionFailedException catch (error) {
-      return reportPreconditionFailure(error);
-    }
+    final signInError = await requireSignIn();
+    if (signInError != null) return signInError;
 
     late final List<OrganizationMembership> memberships;
     final fetchError = await guardApiCall(

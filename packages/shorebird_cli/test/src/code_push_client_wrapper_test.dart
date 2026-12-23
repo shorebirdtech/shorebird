@@ -369,6 +369,24 @@ void main() {
           );
         });
 
+        test('names the dev console when talking to the dev server', () async {
+          when(
+            () => shorebirdEnv.hostedEnvironment,
+          ).thenReturn(devEnvironment);
+          when(
+            () => codePushClient.getCurrentUser(),
+          ).thenAnswer((_) async => null);
+
+          await expectLater(
+            () async => runWithOverrides(codePushClientWrapper.getCurrentUser),
+            exitsWithError(
+              message: 'No Shorebird account found for these credentials.',
+              hint: contains('Create an account at $devConsoleUrl,'),
+              exitCode: ExitCode.software,
+            ),
+          );
+        });
+
         test('returns the current user on success', () async {
           const expectedUser = PrivateUser(
             id: 1,
@@ -2413,7 +2431,7 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
           verify(() => progress.fail(error)).called(1);
         });
 
-        test('exits with code 70 when release does not exist', () async {
+        test('exits with a usage error when release does not exist', () async {
           when(
             () => codePushClient.getReleases(appId: any(named: 'appId')),
           ).thenAnswer((_) async => []);
@@ -2428,11 +2446,30 @@ You can manage this release in the ${link(uri: uri, message: 'Shorebird Console'
             exitsWithError(
               message: contains('Release not found: "$releaseVersion"'),
               hint: contains('shorebird releases list --app-id $appId'),
-              exitCode: ExitCode.software,
             ),
           );
 
           verify(() => progress.complete()).called(1);
+        });
+
+        test('exits with notFoundExitCode when given', () async {
+          when(
+            () => codePushClient.getReleases(appId: any(named: 'appId')),
+          ).thenAnswer((_) async => []);
+
+          await expectLater(
+            () async => runWithOverrides(
+              () => codePushClientWrapper.getRelease(
+                appId: appId,
+                releaseVersion: releaseVersion,
+                notFoundExitCode: ExitCode.software,
+              ),
+            ),
+            exitsWithError(
+              message: 'Release not found: "$releaseVersion".',
+              exitCode: ExitCode.software,
+            ),
+          );
         });
 
         test('returns release when release exists', () async {

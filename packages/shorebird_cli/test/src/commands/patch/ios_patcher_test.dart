@@ -208,18 +208,7 @@ void main() {
 
       group('when validation succeeds', () {
         setUp(() {
-          when(
-            () => shorebirdValidator.validatePreconditions(
-              checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-              checkShorebirdInitialized: any(
-                named: 'checkShorebirdInitialized',
-              ),
-              validators: any(named: 'validators'),
-              supportedOperatingSystems: any(
-                named: 'supportedOperatingSystems',
-              ),
-            ),
-          ).thenAnswer((_) async {});
+          stubValidatePreconditions(shorebirdValidator);
         });
 
         test('returns normally', () async {
@@ -231,33 +220,13 @@ void main() {
       });
 
       group('when validation fails', () {
+        final exception = ValidationFailedException();
+
         setUp(() {
-          final exception = ValidationFailedException();
-          when(
-            () => shorebirdValidator.validatePreconditions(
-              checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-              checkShorebirdInitialized: any(
-                named: 'checkShorebirdInitialized',
-              ),
-              validators: any(named: 'validators'),
-            ),
-          ).thenThrow(exception);
+          stubValidatePreconditions(shorebirdValidator, throws: exception);
         });
 
         test('exits with code 70', () async {
-          final exception = ValidationFailedException();
-          when(
-            () => shorebirdValidator.validatePreconditions(
-              checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-              checkShorebirdInitialized: any(
-                named: 'checkShorebirdInitialized',
-              ),
-              validators: any(named: 'validators'),
-              supportedOperatingSystems: any(
-                named: 'supportedOperatingSystems',
-              ),
-            ),
-          ).thenThrow(exception);
           await expectLater(
             () => runWithOverrides(patcher.assertPreconditions),
             exitsWithCode(exception.exitCode),
@@ -1234,16 +1203,36 @@ This may indicate that the patch contains native changes, which cannot be applie
         });
 
         group('when releaseVersion is provided', () {
+          void writeXcodeProject(String buildNumber) {
+            File(
+                p.join(
+                  projectRoot.path,
+                  'ios',
+                  'Runner.xcodeproj',
+                  'project.pbxproj',
+                ),
+              )
+              ..createSync(recursive: true)
+              ..writeAsStringSync(
+                '\t\t\t\tCURRENT_PROJECT_VERSION = $buildNumber;\n',
+              );
+          }
+
+          setUp(() => writeXcodeProject(r'"$(FLUTTER_BUILD_NUMBER)"'));
+
           /// A release whose Runner executable Xcode compiled with
           /// [buildNumber].
-          File releaseCompiledWith(String buildNumber) {
+          File releaseCompiledWith(
+            String buildNumber, {
+            String path = 'Products/Applications/Runner.app/Runner',
+          }) {
             final executable = latin1.encode(
               'code\x00@(#)PROGRAM:Runner  PROJECT:Runner-$buildNumber\n\x00',
             );
             final archive = Archive()
               ..addFile(
                 ArchiveFile.bytes(
-                  'Products/Applications/Runner.app/Runner',
+                  path,
                   executable,
                 ),
               );
@@ -1298,6 +1287,39 @@ This may indicate that the patch contains native changes, which cannot be applie
                 reason: compiledIn,
               );
             }
+          });
+
+          test('passes nothing when the Xcode project fixes the build '
+              'number', () async {
+            writeXcodeProject('4');
+            expect(
+              await buildArgs(releaseArchive: releaseCompiledWith('4')),
+              isEmpty,
+            );
+          });
+
+          test('passes nothing when there is no Xcode project', () async {
+            Directory(
+              p.join(projectRoot.path, 'ios', 'Runner.xcodeproj'),
+            ).deleteSync(recursive: true);
+            expect(
+              await buildArgs(releaseArchive: releaseCompiledWith('4')),
+              isEmpty,
+            );
+          });
+
+          test('reads the build number only from the app executable', () async {
+            expect(
+              await buildArgs(
+                releaseArchive: releaseCompiledWith(
+                  '4',
+                  path:
+                      'Products/Applications/Runner.app/Frameworks/'
+                      'Other.framework/Other',
+                ),
+              ),
+              isEmpty,
+            );
           });
 
           test('passes nothing when the release had no build number', () async {

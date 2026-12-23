@@ -20,11 +20,11 @@ void main() {
     late ShorebirdFlutter shorebirdFlutter;
     late FlutterVersionsListCommand command;
 
-    R runWithOverrides<R>(R Function() body) {
+    R runWithOverrides<R>(R Function() body, {bool jsonMode = false}) {
       return runScoped(
         body,
         values: {
-          isJsonModeRef.overrideWith(() => false),
+          isJsonModeRef.overrideWith(() => jsonMode),
           loggerRef.overrideWith(() => logger),
           shorebirdFlutterRef.overrideWith(() => shorebirdFlutter),
         },
@@ -124,19 +124,11 @@ void main() {
     });
 
     group('when --json is passed', () {
-      R runJsonWithOverrides<R>(R Function() body) {
-        return runScoped(
-          body,
-          values: {
-            isJsonModeRef.overrideWith(() => true),
-            loggerRef.overrideWith(() => logger),
-            shorebirdFlutterRef.overrideWith(() => shorebirdFlutter),
-          },
-        );
-      }
-
       setUp(() {
-        command = runJsonWithOverrides(FlutterVersionsListCommand.new);
+        command = runWithOverrides(
+          FlutterVersionsListCommand.new,
+          jsonMode: true,
+        );
       });
 
       test('emits JSON success with versions and current_version', () async {
@@ -149,7 +141,7 @@ void main() {
         ).thenAnswer((_) async => versions);
 
         final (:exitCode, :json) = await captureJson(
-          () => runJsonWithOverrides(command.run),
+          () => runWithOverrides(command.run, jsonMode: true),
         );
 
         expect(exitCode, equals(ExitCode.success.code));
@@ -174,7 +166,7 @@ void main() {
         ).thenAnswer((_) async => versions);
 
         final (:exitCode, :json) = await captureJson(
-          () => runJsonWithOverrides(command.run),
+          () => runWithOverrides(command.run, jsonMode: true),
         );
 
         expect(exitCode, equals(ExitCode.success.code));
@@ -191,7 +183,7 @@ void main() {
         ).thenThrow(Exception('network error'));
 
         final (:exitCode, :json) = await captureJson(
-          () => runJsonWithOverrides(command.run),
+          () => runWithOverrides(command.run, jsonMode: true),
         );
 
         expect(exitCode, equals(ExitCode.software.code));
@@ -211,7 +203,7 @@ void main() {
         ).thenAnswer((_) async => ['1.0.0']);
 
         await captureJson(
-          () => runJsonWithOverrides(command.run),
+          () => runWithOverrides(command.run, jsonMode: true),
         );
 
         verifyNever(() => logger.progress(any()));

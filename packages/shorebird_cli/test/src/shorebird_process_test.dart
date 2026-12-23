@@ -1,4 +1,4 @@
-// cspell:ignore asdfasdf
+// cspell:ignore asdfasdf FFFD
 import 'dart:convert';
 import 'dart:io' hide Platform;
 
@@ -259,17 +259,20 @@ void main() {
             'flutter',
             ['--version'],
             workingDirectory: '~',
-            useVendedFlutter: false,
             environment: {'ENV_VAR': 'asdfasdf'},
           ),
         );
 
         verify(
           () => processWrapper.run(
-            'flutter',
+            any(
+              that: contains(
+                p.join('bin', 'cache', 'flutter', 'bin', 'flutter'),
+              ),
+            ),
             ['--version'],
             workingDirectory: '~',
-            environment: {'ENV_VAR': 'asdfasdf'},
+            environment: {'ENV_VAR': 'asdfasdf', ...flutterStorageBaseUrlEnv},
           ),
         ).called(1);
       });
@@ -463,17 +466,20 @@ void main() {
             'flutter',
             ['--version'],
             workingDirectory: '~',
-            useVendedFlutter: false,
             environment: {'ENV_VAR': 'asdfasdf'},
           ),
         );
 
         verify(
           () => processWrapper.runSync(
-            'flutter',
+            any(
+              that: contains(
+                p.join('bin', 'cache', 'flutter', 'bin', 'flutter'),
+              ),
+            ),
             ['--version'],
             workingDirectory: '~',
-            environment: {'ENV_VAR': 'asdfasdf'},
+            environment: {'ENV_VAR': 'asdfasdf', ...flutterStorageBaseUrlEnv},
           ),
         ).called(1);
       });
@@ -845,6 +851,25 @@ void main() {
         );
         expect('${runSyncResult.stdout}'.trim(), equals('arg=hello world'));
       },
+    );
+
+    test(
+      'run and runSync keep the exit code when output is malformed UTF-8',
+      () async {
+        final realProcess = ShorebirdProcess();
+        const args = ['-c', r"printf 'é \377'; printf 'bad \377' >&2; exit 4"];
+
+        final results = [
+          await runWithOverrides(() => realProcess.run('sh', args)),
+          runWithOverrides(() => realProcess.runSync('sh', args)),
+        ];
+        for (final result in results) {
+          expect(result.exitCode, equals(4));
+          expect(result.stdout, equals('é \u{FFFD}'));
+          expect(result.stderr, equals('bad \u{FFFD}'));
+        }
+      },
+      testOn: '!windows',
     );
   });
 }

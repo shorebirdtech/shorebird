@@ -161,12 +161,7 @@ void main() {
       ).thenReturn(projectRoot);
       when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(shorebirdYaml);
 
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-          checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-        ),
-      ).thenAnswer((_) async => {});
+      stubValidatePreconditions(shorebirdValidator);
 
       when(() => shorebirdYaml.appId).thenReturn(appId);
 
@@ -180,12 +175,7 @@ void main() {
     group('when validation fails', () {
       final exception = ValidationFailedException();
       setUp(() {
-        when(
-          () => shorebirdValidator.validatePreconditions(
-            checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-            checkShorebirdInitialized: any(named: 'checkShorebirdInitialized'),
-          ),
-        ).thenThrow(exception);
+        stubValidatePreconditions(shorebirdValidator, throws: exception);
       });
 
       test('exits with exit code from validation error', () async {

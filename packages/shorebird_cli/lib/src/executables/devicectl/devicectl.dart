@@ -11,6 +11,7 @@ import 'package:shorebird_cli/src/executables/devicectl/apple_device.dart';
 import 'package:shorebird_cli/src/executables/devicectl/nserror.dart';
 import 'package:shorebird_cli/src/executables/idevicesyslog.dart';
 import 'package:shorebird_cli/src/executables/xcodebuild.dart';
+import 'package:shorebird_cli/src/extensions/byte_stream.dart';
 import 'package:shorebird_cli/src/extensions/directory.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_process.dart';
@@ -361,19 +362,9 @@ Fix the profile (for example, make sure it includes this device), then create a 
       }
     }
 
-    // Use allowMalformed to handle non-UTF8 bytes in the app's output.
-    const decoder = Utf8Decoder(allowMalformed: true);
     final streamsDone = Future.wait([
-      launchProcess.stdout
-          .transform<String>(decoder)
-          .transform<String>(const LineSplitter())
-          .listen(onLine)
-          .asFuture<void>(),
-      launchProcess.stderr
-          .transform<String>(decoder)
-          .transform<String>(const LineSplitter())
-          .listen(onLine)
-          .asFuture<void>(),
+      launchProcess.stdout.asLines().listen(onLine).asFuture<void>(),
+      launchProcess.stderr.asLines().listen(onLine).asFuture<void>(),
     ]);
 
     final exitCode = await launchProcess.exitCode;

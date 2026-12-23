@@ -96,9 +96,9 @@ class ReleasesProductionCommand extends ShorebirdCommand with AppScopedCommand {
     final setArg = results['set'] as String?;
     final setting = setArg == null ? null : _settings[setArg];
 
-    Release? maybeRelease;
+    late final Release release;
     final fetchError = await guardApiCall(
-      () async => maybeRelease = await codePushClientWrapper.maybeGetRelease(
+      () async => release = await codePushClientWrapper.getRelease(
         appId: appId,
         releaseVersion: releaseVersion,
       ),
@@ -106,16 +106,6 @@ class ReleasesProductionCommand extends ShorebirdCommand with AppScopedCommand {
       message: 'Failed to fetch releases for app "$appId".',
     );
     if (fetchError != null) return fetchError;
-
-    final release = maybeRelease;
-    if (release == null) {
-      return reportError(
-        message: 'No release with version "$releaseVersion" for app "$appId".',
-        hint:
-            'Run "shorebird releases list --app-id $appId" to see its '
-            'release versions.',
-      );
-    }
 
     final platforms = [
       for (final p in _productionPlatforms.keys)

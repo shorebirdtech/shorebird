@@ -96,11 +96,7 @@ void main() {
 
       when(() => argResults['org-id']).thenReturn(null);
       when(() => argResults.rest).thenReturn([]);
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: any(named: 'checkUserIsAuthenticated'),
-        ),
-      ).thenAnswer((_) async {});
+      stubValidatePreconditions(shorebirdValidator, signInOnly: true);
       when(
         () => codePushClientWrapper.getOrganizationMemberships(),
       ).thenAnswer((_) async => [personal, team]);
@@ -125,11 +121,11 @@ void main() {
 
     test('requires the user to be signed in', () async {
       final exception = UserNotAuthorizedException();
-      when(
-        () => shorebirdValidator.validatePreconditions(
-          checkUserIsAuthenticated: true,
-        ),
-      ).thenThrow(exception);
+      stubValidatePreconditions(
+        shorebirdValidator,
+        signInOnly: true,
+        throws: exception,
+      );
       expect(
         await runWithOverrides(command.run),
         equals(exception.exitCode.code),

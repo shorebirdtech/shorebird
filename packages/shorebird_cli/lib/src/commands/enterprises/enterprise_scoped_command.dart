@@ -5,7 +5,6 @@ import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
-import 'package:shorebird_cli/src/shorebird_validator.dart';
 import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
 
 /// Enterprise scope, which widens a command to every organization in the
@@ -76,13 +75,8 @@ mixin EnterpriseScopedCommand on ShorebirdCommand {
   /// `(membership: null, errorCode: <code>)` once the failure is reported.
   Future<({EnterpriseMembership? membership, int? errorCode})>
   resolveEnterprise() async {
-    try {
-      await shorebirdValidator.validatePreconditions(
-        checkUserIsAuthenticated: true,
-      );
-    } on PreconditionFailedException catch (error) {
-      return (membership: null, errorCode: reportPreconditionFailure(error));
-    }
+    final signInError = await requireSignIn();
+    if (signInError != null) return (membership: null, errorCode: signInError);
 
     late final List<EnterpriseMembership> enterprises;
     final fetchError = await guardApiCall(

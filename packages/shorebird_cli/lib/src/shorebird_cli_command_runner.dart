@@ -109,6 +109,7 @@ class ShorebirdCliCommandRunner extends CompletionCommandRunner<int> {
     addCommand(MetricsCommand());
     addCommand(OrgsCommand());
     addCommand(PatchCommand());
+    addCommand(PatchGroupsCommand());
     addCommand(PatchesCommand());
     addCommand(PreviewCommand());
     addCommand(ReleaseCommand());

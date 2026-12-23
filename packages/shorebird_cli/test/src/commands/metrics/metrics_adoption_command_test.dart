@@ -90,18 +90,14 @@ void main() {
         updatedAt: DateTime(2026),
       );
 
-      void stubRelease(Release? release) {
+      setUp(() {
+        harness.args['release-version'] = '1.0.0+1';
         when(
-          () => harness.codePushClientWrapper.maybeGetRelease(
+          () => harness.codePushClientWrapper.getRelease(
             appId: any(named: 'appId'),
             releaseVersion: any(named: 'releaseVersion'),
           ),
         ).thenAnswer((_) async => release);
-      }
-
-      setUp(() {
-        harness.args['release-version'] = '1.0.0+1';
-        stubRelease(release);
       });
 
       test('checks the release exists, then passes the version', () async {
@@ -112,7 +108,7 @@ void main() {
 
         expect(result, equals(ExitCode.success.code));
         verify(
-          () => harness.codePushClientWrapper.maybeGetRelease(
+          () => harness.codePushClientWrapper.getRelease(
             appId: metricsTestAppId,
             releaseVersion: '1.0.0+1',
           ),
@@ -126,43 +122,6 @@ void main() {
           ),
         ).called(1);
       });
-
-      group('when the release does not exist', () {
-        setUp(() {
-          harness.args['release-version'] = '9.9.9';
-          stubRelease(null);
-        });
-
-        test('reports a usage error without querying adoption', () async {
-          final result = await harness.run(command.run);
-
-          expect(result, equals(ExitCode.usage.code));
-          verify(
-            () => harness.logger.err('Release not found: "9.9.9".'),
-          ).called(1);
-          verify(
-            () => harness.logger.info(
-              'Run "shorebird releases list" to see available releases.',
-            ),
-          ).called(1);
-          verifyNever(() => harness.codePushClientWrapper.codePushClient);
-        });
-
-        test('emits the same usage_error envelope as installs', () async {
-          final (:exitCode, :json) = await harness.runJson(command);
-
-          expect(exitCode, equals(ExitCode.usage.code));
-          expect(
-            json['error'],
-            equals({
-              'code': 'usage_error',
-              'message': 'Release not found: "9.9.9".',
-              'hint':
-                  'Run "shorebird releases list" to see available releases.',
-            }),
-          );
-        });
-      });
     });
 
     test('lets the server pick the latest release by default', () async {
@@ -172,7 +131,7 @@ void main() {
         () => harness.codePushClient.getPatchAdoption(appId: metricsTestAppId),
       ).called(1);
       verifyNever(
-        () => harness.codePushClientWrapper.maybeGetRelease(
+        () => harness.codePushClientWrapper.getRelease(
           appId: any(named: 'appId'),
           releaseVersion: any(named: 'releaseVersion'),
         ),

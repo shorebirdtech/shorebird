@@ -65,9 +65,9 @@ class ReleasesDeleteCommand extends ShorebirdCommand
       results['platform'] as String?,
     );
 
-    Release? maybeRelease;
+    late final Release release;
     final fetchError = await guardApiCall(
-      () async => maybeRelease = await codePushClientWrapper.maybeGetRelease(
+      () async => release = await codePushClientWrapper.getRelease(
         appId: appId,
         releaseVersion: releaseVersion,
       ),
@@ -75,16 +75,6 @@ class ReleasesDeleteCommand extends ShorebirdCommand
       message: 'Failed to fetch releases for app "$appId".',
     );
     if (fetchError != null) return fetchError;
-
-    final release = maybeRelease;
-    if (release == null) {
-      return reportError(
-        message: 'No release with version "$releaseVersion" for app "$appId".',
-        hint:
-            'Run "shorebird releases list --app-id $appId" to see its '
-            'release versions.',
-      );
-    }
 
     final releasePlatforms = release.platforms.keys.map((p) => p.value).toList()
       ..sort();

@@ -77,7 +77,8 @@ class IosPatcher extends Patcher
   ///
   /// [releaseVersion] is read from the built Info.plist, which an app or its
   /// build scripts can set to a number Flutter was never given. So this returns
-  /// it only if the release's executable was compiled with the same number.
+  /// it only if the Xcode project takes the number from Flutter and the
+  /// release's executable was compiled with the same one.
   ///
   /// The build name isn't compiled in. Info.plist holds a cleaned-up form of
   /// it (`1.0.0-beta.2` becomes `1.0.0.2`), and passing that would change the
@@ -93,8 +94,30 @@ class IosPatcher extends Patcher
     // one in Info.plist, but Dart code sees none.
     if (rest.length != 1 || rest.single == buildName) return [];
     final buildNumber = rest.single;
-    if (!_isCompiledWithBuildNumber(archive, buildNumber)) return [];
+    if (!_xcodeProjectUsesFlutterBuildNumber ||
+        !_isCompiledWithBuildNumber(archive, buildNumber)) {
+      return [];
+    }
     return ['--build-number=$buildNumber'];
+  }
+
+  /// Whether the Xcode project's build number is Flutter's, as in the app
+  /// template. Editing the build in Xcode replaces it with a fixed number.
+  bool get _xcodeProjectUsesFlutterBuildNumber {
+    final project = File(
+      p.join(
+        projectRoot.path,
+        'ios',
+        'Runner.xcodeproj',
+        'project.pbxproj',
+      ),
+    );
+    return project.existsSync() &&
+        project.readAsStringSync().contains(
+          RegExp(
+            r'CURRENT_PROJECT_VERSION = "\$[({]FLUTTER_BUILD_NUMBER[)}]"',
+          ),
+        );
   }
 
   /// Whether the app executable in the zipped .xcarchive [archive] has
