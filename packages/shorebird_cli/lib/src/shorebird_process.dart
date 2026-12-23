@@ -1,4 +1,6 @@
+// cspell:words FFFD
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:mason_logger/mason_logger.dart';
@@ -336,6 +338,16 @@ class ShorebirdProcessResult {
   final dynamic stderr;
 }
 
+/// How [ProcessWrapper.run] and [ProcessWrapper.runSync] decode output.
+///
+/// This is [systemEncoding], their default, except that a byte that isn't
+/// valid UTF-8 becomes U+FFFD. [systemEncoding] is strict UTF-8 everywhere but
+/// Windows, so one such byte throws a [FormatException] in place of the result
+/// and hides the exit code.
+final Encoding _outputEncoding = Platform.isWindows
+    ? systemEncoding
+    : const Utf8Codec(allowMalformed: true);
+
 /// A wrapper around [Process] that can be mocked for testing.
 // coverage:ignore-start
 @visibleForTesting
@@ -354,6 +366,8 @@ class ProcessWrapper {
       environment: environment,
       runInShell: runInShell,
       workingDirectory: workingDirectory,
+      stdoutEncoding: _outputEncoding,
+      stderrEncoding: _outputEncoding,
     );
     return ShorebirdProcessResult(
       exitCode: result.exitCode,
@@ -376,6 +390,8 @@ class ProcessWrapper {
       environment: environment,
       runInShell: runInShell,
       workingDirectory: workingDirectory,
+      stdoutEncoding: _outputEncoding,
+      stderrEncoding: _outputEncoding,
     );
     return ShorebirdProcessResult(
       exitCode: result.exitCode,
