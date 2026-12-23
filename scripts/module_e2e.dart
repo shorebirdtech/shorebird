@@ -96,8 +96,9 @@
 // auto_update: false: host C embeds a copy of the release's AAR whose bundled
 // shorebird.yaml says `auto_update: false`, as a customer who checks for
 // updates from their own code ships. With patch 1 published, a launch must
-// log the engine's "auto_update disabled" line and send no patch check, and
-// the next must still boot the release.
+// report launch success, which only an updater that read that shorebird.yaml
+// does, and send no patch check, and the next must still boot the release.
+// (The pinned engine logs nothing when it decides not to start the check.)
 //
 // Host versions (--host-versions): the module is released as host A's
 // version. A boots the patch; B, a version with no release, keeps running
@@ -180,11 +181,6 @@ const badEntrypointRunning = 'e2e-bad-entrypoint: running';
 /// What the engine logs when the entrypoint it was told to run isn't there
 /// (runtime/dart_isolate.cc `InvokeMainEntrypoint`).
 const noEntrypointLine = 'Could not resolve main entrypoint function.';
-
-/// What the engine logs when shorebird.yaml turns updates off
-/// (shell/common/shorebird/updater.cc).
-const autoUpdateOffLine =
-    'Shorebird auto_update disabled, not checking for updates.';
 
 /// What the updater logs when a launch reports success.
 const launchSuccessLine = 'Reporting successful launch';
@@ -817,8 +813,9 @@ Future<void> checkBadEntrypoint(Host host, {required bool mustCheck}) async {
 }
 
 /// With patch 1 just published: [host], built with `auto_update: false`, must
-/// log that updates are off and send no patch check, and so its next launch
-/// still boots the release.
+/// report launch success (so its updater is configured and running, not
+/// failed) and send no patch check, and so its next launch still boots the
+/// release.
 Future<void> checkNoAutoUpdate(Host host) async {
   final name = 'host ${host.name} auto_update: false';
   final pid = await startAndroidApp(host.id, activity: hostActivity);
@@ -829,7 +826,7 @@ Future<void> checkNoAutoUpdate(Host host) async {
         pid,
         until: (log) =>
             labelIn(log) != null &&
-            (log.contains(autoUpdateOffLine) || log.contains(patchCheckLine)),
+            (log.contains(launchSuccessLine) || log.contains(patchCheckLine)),
         limit: (_) => bootTimeout,
       );
       // An updater that checks anyway sends it within a second or two.
@@ -840,7 +837,7 @@ Future<void> checkNoAutoUpdate(Host host) async {
     }
   }
   check('$name: runs', 'release', labelIn(log) ?? '(no label)');
-  check('$name: updates off', 'logged', seen(log, autoUpdateOffLine));
+  check('$name: launch success', 'logged', seen(log, launchSuccessLine));
   check(
     '$name: patch check',
     'none',
