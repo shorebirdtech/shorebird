@@ -454,6 +454,7 @@ void main() {
       expect((jobs['changes']! as YamlMap)['permissions'], {
         'contents': 'read',
         'pull-requests': 'read',
+        'actions': 'read',
       });
     });
 
@@ -1487,6 +1488,97 @@ void main() {
           'permissions:',
         ),
       );
+    });
+
+    group('static push looks for a merge queue pass', () {
+      YamlMap changesJob() =>
+          ((loadYaml(_readMain(tempDir)) as YamlMap)['jobs']
+                  as YamlMap)['changes']
+              as YamlMap;
+
+      YamlMap step(String id) => (changesJob()['steps'] as YamlList)
+          .cast<YamlMap>()
+          .singleWhere((s) => s['id'] == id);
+
+      setUp(() async {
+        createPackage(tempDir, 'packages/foo', 'foo');
+        initGitRepo(tempDir);
+        await runGenerate(tempDir, extra: ['--style', 'static']);
+      });
+
+      /// Runs the lookup with a `gh` whose body is [gh], and returns what
+      /// it wrote to GITHUB_OUTPUT and the arguments `gh` got.
+      Future<({String output, String args})> lookUp(String gh) async {
+        final bin = Directory.systemTemp.createTempSync('shorebird_ci_bin');
+        addTearDown(() => bin.deleteSync(recursive: true));
+        final args = File(p.join(bin.path, 'args'));
+        final stub = File(p.join(bin.path, 'gh'))
+          ..writeAsStringSync(
+            '#!/bin/sh\necho "\$*" > "${args.path}"\n$gh\n',
+          );
+        Process.runSync('chmod', ['+x', stub.path]);
+        final output = File(p.join(bin.path, 'output'))..writeAsStringSync('');
+        final result = await Process.run(
+          'bash',
+          ['-e', '-c', step('queue')['run'] as String],
+          environment: {
+            'GITHUB_OUTPUT': output.path,
+            'GITHUB_REPOSITORY': 'o/r',
+            'GITHUB_SHA': 'abc',
+            'PATH': '${bin.path}:${Platform.environment['PATH']}',
+          },
+        );
+        expect(result.exitCode, 0, reason: '${result.stderr}');
+        return (
+          output: output.readAsStringSync(),
+          args: args.readAsStringSync().trim(),
+        );
+      }
+
+      test('on the first attempt of a push alone, and skips the filter', () {
+        expect(
+          step('queue')['if'],
+          "github.event_name == 'push' && github.run_attempt == 1",
+        );
+        expect(step('filter')['if'], "steps.queue.outputs.passed != 'true'");
+        expect((changesJob()['permissions'] as YamlMap)['actions'], 'read');
+      });
+
+      test('passes when the queue passed this commit', () async {
+        final result = await lookUp('echo 1');
+        expect(result.output, 'passed=true\n');
+        expect(
+          result.args,
+          [
+            'api',
+            'repos/o/r/actions/workflows/shorebird_ci.yaml/runs?'
+                'event=merge_group&head_sha=abc&status=success',
+            '--jq .total_count',
+          ].join(' '),
+        );
+      }, testOn: '!windows');
+
+      test('tests the push when the queue has no pass', () async {
+        expect((await lookUp('echo 0')).output, isEmpty);
+      }, testOn: '!windows');
+
+      test('tests the push when the lookup fails', () async {
+        expect((await lookUp('echo "{}"; exit 1')).output, isEmpty);
+      }, testOn: '!windows');
+    });
+
+    test('static with test_pushes: false has no queue lookup', () async {
+      createWorkspaceRoot(tempDir, members: ['packages/foo']);
+      File(p.join(tempDir.path, 'pubspec.yaml')).writeAsStringSync(
+        'shorebird_ci:\n  test_pushes: false\n',
+        mode: FileMode.append,
+      );
+      createPackage(tempDir, 'packages/foo', 'foo', useWorkspace: true);
+      initGitRepo(tempDir);
+      await runGenerate(tempDir, extra: ['--style', 'static']);
+      final yaml = _readMain(tempDir);
+      expect(yaml, isNot(contains('actions: read')));
+      expect(yaml, isNot(contains('steps.queue')));
     });
 
     test('pushes to main are tested by default', () async {

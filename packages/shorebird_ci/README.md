@@ -117,6 +117,11 @@ is the usual one to opt out: the queue lands the exact commit its
 `merge_group` run tested, so the push run tests the same packages on
 the same tree again.
 
+A `--style static` workflow does that by itself: a push whose exact
+commit passed the workflow in the merge queue skips the package jobs,
+while a push that didn't come through the queue is tested. Re-running
+the push run tests it anyway.
+
 Workflows generated before this diffed pushes against `origin/main`,
 which a push has already moved to `HEAD`, so a push to `main` tested
 nothing. `verify` fails on such a workflow; run `generate` again.

@@ -503,7 +503,7 @@ jobs:
       contents: read
       # dorny/paths-filter lists a pull request's changed files through the API.
       pull-requests: read
-    outputs:
+${testPushes ? _queuePassPermission : ''}    outputs:
 ''');
 
     for (final package in packages) {
@@ -525,9 +525,9 @@ ${repository.hasSubmodules ? '          submodules: recursive\n' : ''}          
       - run: dart pub global activate shorebird_ci $packageVersion
       - name: Verify CI coverage
         run: shorebird_ci verify
-      - uses: $pathsFilterAction
+${testPushes ? _queuePassStep(p.posix.basename(outputPath)) : ''}      - uses: $pathsFilterAction
         id: filter
-        with:
+${testPushes ? "        if: steps.queue.outputs.passed != 'true'\n" : ''}        with:
           base: \${{ github.event.merge_group.base_ref || '' }}
           filters: |
 ''');
@@ -1655,6 +1655,35 @@ ${explain ? '''
       - main
 ''';
 }
+
+/// Lets the static `changes` job look up the merge queue's run.
+const _queuePassPermission = '''
+      # The merge queue's run of this commit is looked up through the API.
+      actions: read
+''';
+
+/// Sets `passed` on a push whose commit [workflowFile] already passed in
+/// the merge queue. The filter step is skipped on it, which leaves every
+/// package's output empty and so skips its job. The queue lands the commit
+/// it tested, on every runner a push uses. A pull request's pass can't
+/// stand in: it ran on Linux alone. Re-running the push run, or a failed
+/// lookup, tests everything the push changed.
+String _queuePassStep(String workflowFile) =>
+    '''
+      # The queue lands the exact commit it tested, so its pass counts for
+      # the push. Re-run this workflow to test the push anyway.
+      - name: Look for a merge queue pass of this commit
+        id: queue
+        if: github.event_name == 'push' && github.run_attempt == 1
+        env:
+          GH_TOKEN: \${{ github.token }}
+        run: |
+          runs=\$(gh api "repos/\$GITHUB_REPOSITORY/actions/workflows/$workflowFile/runs?event=merge_group&head_sha=\$GITHUB_SHA&status=success" --jq .total_count) || runs=0
+          if [ "\$runs" -gt 0 ]; then
+            echo "::notice::The merge queue passed this commit, so its package tests are not run again."
+            echo "passed=true" >> "\$GITHUB_OUTPUT"
+          fi
+''';
 
 /// Emitted ahead of `on:` in the main workflow.
 const _concurrencyBlock = r'''
