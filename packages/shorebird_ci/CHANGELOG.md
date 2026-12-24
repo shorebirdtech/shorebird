@@ -1,5 +1,9 @@
 <!-- cspell:words toplevel -->
 
+# Unreleased
+
+- Generated static workflows skip the package jobs on a push whose exact commit already passed the same workflow in that branch's merge queue. A push that didn't come through the queue is still tested, as is a push run re-run with "Re-run all jobs". The `changes` job gains `actions: read` to look the queue's run up; if the lookup fails, the push is tested. Run `generate` again to pick this up. (#4733)
+
 # 0.3.6
 
 - The generated Redis step (for packages with `needs_redis`) pulls `redis/redis-stack-server` through `mirror.gcr.io`, Google's Docker Hub cache, pinned by digest to 7.4.0-v8, instead of `:latest` from Docker Hub, whose anonymous pull limit failed CI runs with `429 Too Many Requests` on shared runner IPs. Run `generate` again to pick this up. (#4678)
