@@ -1514,7 +1514,7 @@ void main() {
         final args = File(p.join(bin.path, 'args'));
         final stub = File(p.join(bin.path, 'gh'))
           ..writeAsStringSync(
-            '#!/bin/sh\necho "\$*" > "${args.path}"\n$gh\n',
+            '#!/bin/sh\necho "\$GH_HOST \$*" > "${args.path}"\n$gh\n',
           );
         Process.runSync('chmod', ['+x', stub.path]);
         final output = File(p.join(bin.path, 'output'))..writeAsStringSync('');
@@ -1523,7 +1523,9 @@ void main() {
           ['-e', '-c', step('queue')['run'] as String],
           environment: {
             'GITHUB_OUTPUT': output.path,
+            'GITHUB_REF_NAME': 'main',
             'GITHUB_REPOSITORY': 'o/r',
+            'GITHUB_SERVER_URL': 'https://github.com',
             'GITHUB_SHA': 'abc',
             'PATH': '${bin.path}:${Platform.environment['PATH']}',
           },
@@ -1544,19 +1546,53 @@ void main() {
         expect((changesJob()['permissions'] as YamlMap)['actions'], 'read');
       });
 
-      test('passes when the queue passed this commit', () async {
+      /// A `gh api` answering with one run per branch in [branches], put
+      /// through the lookup's own --jq filter.
+      String runsOn(List<String> branches) {
+        final runs = [
+          for (final branch in branches) '{"head_branch":"$branch"}',
+        ].join(',');
+        return "echo '{\"workflow_runs\":[$runs]}' | jq \"\$4\"";
+      }
+
+      test("passes when this branch's queue passed this commit", () async {
         const query = 'event=merge_group&head_sha=abc&status=success';
-        final result = await lookUp('echo 1');
+        final result = await lookUp(
+          runsOn(['gh-readonly-queue/main/pr-1-abc']),
+        );
         expect(result.output, 'passed=true\n');
         expect(
           result.args,
-          'api repos/o/r/actions/workflows/shorebird_ci.yaml/runs?$query '
-          '--jq .total_count',
+          startsWith(
+            'github.com api '
+            'repos/o/r/actions/workflows/shorebird_ci.yaml/runs?$query --jq ',
+          ),
         );
       }, testOn: '!windows');
 
+      test('tests the push when only another queue passed it', () async {
+        final result = await lookUp(
+          runsOn([
+            'gh-readonly-queue/develop/pr-1-abc',
+            'gh-readonly-queue/main-old/pr-1-abc',
+          ]),
+        );
+        expect(result.output, isEmpty);
+      }, testOn: '!windows');
+
+      test('looks up the workflow file --output names', () async {
+        await runGenerate(
+          tempDir,
+          extra: ['--style', 'static', '--output', '.github/workflows/ci.yaml'],
+        );
+        final yaml = File(
+          p.join(tempDir.path, '.github', 'workflows', 'ci.yaml'),
+        ).readAsStringSync();
+        expect(yaml, contains('/actions/workflows/ci.yaml/runs?'));
+      });
+
       test('tests the push when the queue has no pass', () async {
-        expect((await lookUp('echo 0')).output, isEmpty);
+        expect((await lookUp(runsOn([]))).output, isEmpty);
       }, testOn: '!windows');
 
       test('tests the push when the lookup fails', () async {

@@ -1671,14 +1671,16 @@ const _queuePassPermission = '''
 String _queuePassStep(String workflowFile) =>
     '''
       # The queue lands the exact commit it tested, so its pass counts for
-      # the push. Re-run this workflow to test the push anyway.
+      # the push. Only this branch's queue counts: another's tested a
+      # different diff. Re-run all jobs to test the push anyway.
       - name: Look for a merge queue pass of this commit
         id: queue
         if: github.event_name == 'push' && github.run_attempt == 1
         env:
           GH_TOKEN: \${{ github.token }}
         run: |
-          runs=\$(gh api "repos/\$GITHUB_REPOSITORY/actions/workflows/$workflowFile/runs?event=merge_group&head_sha=\$GITHUB_SHA&status=success" --jq .total_count) || runs=0
+          export GH_HOST="\${GITHUB_SERVER_URL#https://}"
+          runs=\$(gh api "repos/\$GITHUB_REPOSITORY/actions/workflows/$workflowFile/runs?event=merge_group&head_sha=\$GITHUB_SHA&status=success" --jq '[.workflow_runs[] | select(.head_branch | startswith("gh-readonly-queue/" + env.GITHUB_REF_NAME + "/"))] | length') || runs=0
           if [ "\$runs" -gt 0 ]; then
             echo "::notice::The merge queue passed this commit, so its package tests are not run again."
             echo "passed=true" >> "\$GITHUB_OUTPUT"

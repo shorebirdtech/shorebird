@@ -110,17 +110,20 @@ diffs the old tree against the new one, which is still what changed.
 Pushes are tested by default. A repository that would rather spend
 those CI minutes elsewhere opts out with `test_pushes: false` (under
 [Configuration](#configuration)); the workflow then has no `push:`
-trigger and a comment saying so, and `verify` reports it. A repository
-with a
-[merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)
-is the usual one to opt out: the queue lands the exact commit its
-`merge_group` run tested, so the push run tests the same packages on
-the same tree again.
+trigger and a comment saying so, and `verify` reports it.
 
-A `--style static` workflow does that by itself: a push whose exact
-commit passed the workflow in the merge queue skips the package jobs,
-while a push that didn't come through the queue is tested. Re-running
-the push run tests it anyway.
+With a
+[merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue),
+the queue lands the exact commit its `merge_group` run tested, so the
+push run would test the same packages on the same tree again:
+
+- A `--style static` workflow skips the package jobs on a push whose
+  commit passed the workflow in that branch's queue, and tests a push
+  that didn't come through it. Make the workflow a required check, so
+  the queue waits for its result. "Re-run all jobs" on the push run
+  tests it anyway.
+- A dynamic workflow tests the push again. Opt out with
+  `test_pushes: false` if every change lands through the queue.
 
 Workflows generated before this diffed pushes against `origin/main`,
 which a push has already moved to `HEAD`, so a push to `main` tested
