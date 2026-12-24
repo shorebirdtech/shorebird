@@ -2,7 +2,7 @@
 
 # Unreleased
 
-- Generated static workflows skip the package jobs on a push whose exact commit already passed the same workflow in the merge queue. A push that didn't come through the queue is still tested, as is any push run that is re-run. The `changes` job gains `actions: read` to look the queue's run up; if the lookup fails, the push is tested. Run `generate` again to pick this up.
+- Generated static workflows skip the package jobs on a push whose exact commit already passed the same workflow in the merge queue. A push that didn't come through the queue is still tested, as is any push run that is re-run. The `changes` job gains `actions: read` to look the queue's run up; if the lookup fails, the push is tested. Run `generate` again to pick this up. (#4733)
 
 # 0.3.6
 

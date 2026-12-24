@@ -1545,16 +1545,13 @@ void main() {
       });
 
       test('passes when the queue passed this commit', () async {
+        const query = 'event=merge_group&head_sha=abc&status=success';
         final result = await lookUp('echo 1');
         expect(result.output, 'passed=true\n');
         expect(
           result.args,
-          [
-            'api',
-            'repos/o/r/actions/workflows/shorebird_ci.yaml/runs?'
-                'event=merge_group&head_sha=abc&status=success',
-            '--jq .total_count',
-          ].join(' '),
+          'api repos/o/r/actions/workflows/shorebird_ci.yaml/runs?$query '
+          '--jq .total_count',
         );
       }, testOn: '!windows');
 
