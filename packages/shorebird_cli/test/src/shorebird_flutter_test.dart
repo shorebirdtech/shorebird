@@ -1,4 +1,4 @@
-// cspell:words revis precaches ENOTEMPTY refspec
+// cspell:words revis precaches ENOTEMPTY refspec uploadpack
 import 'dart:convert';
 import 'dart:io';
 
@@ -1698,6 +1698,10 @@ $revision
 
         test('know a build newer than the version index', () async {
           active.deleteSync(recursive: true);
+          // One the index knows, so that resolving the active Flutter doesn't
+          // fetch the new build by itself.
+          final known = run(origin, ['rev-parse', 'HEAD']);
+          when(() => shorebirdEnv.flutterRevision).thenReturn(known);
           final index = clone(p.basename(refsDirectory.path), [
             '--bare',
             '--config',
