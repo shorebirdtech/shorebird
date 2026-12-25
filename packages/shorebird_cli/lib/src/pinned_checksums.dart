@@ -22,6 +22,13 @@ File pinnedChecksumsFile(Directory flutterDirectory) => File(
 
 final _sha256sumLine = RegExp(r'^([0-9a-fA-F]{64}) [ *](.+)$');
 
+/// [url] relative to [ShorebirdEnv.downloadUrl], or null when another host
+/// serves it (such as bundletool).
+String? pathOnDownloadHost(String url) {
+  final base = '${shorebirdEnv.downloadUrl}/';
+  return url.startsWith(base) ? url.substring(base.length) : null;
+}
+
 /// The checksum the current Flutter checkout pins for a download from [url],
 /// or null when [url] isn't under [ShorebirdEnv.downloadUrl], the checkout
 /// has no [pinnedChecksumsFile] or the file doesn't list the path.
@@ -33,9 +40,8 @@ final _sha256sumLine = RegExp(r'^([0-9a-fA-F]{64}) [ *](.+)$');
 /// `sha256sum` line: a damaged list stops the download rather than letting
 /// unchecked bytes through.
 PinnedChecksum? pinnedChecksumFor(String url) {
-  final base = '${shorebirdEnv.downloadUrl}/';
-  if (!url.startsWith(base)) return null;
-  final path = url.substring(base.length);
+  final path = pathOnDownloadHost(url);
+  if (path == null) return null;
 
   final file = pinnedChecksumsFile(shorebirdEnv.flutterDirectory);
   if (!file.existsSync()) return null;

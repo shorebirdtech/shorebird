@@ -2958,6 +2958,23 @@ void main() {
               ),
             ).called(1);
           });
+
+          test('reports why an install was refused, as it was', () async {
+            final refusal = CommandError(
+              message: 'No access.',
+              exitCode: ExitCode.noPerm,
+            );
+            when(
+              () => shorebirdFlutter.installRevisionForBuild(
+                revision: any(named: 'revision'),
+                releaseType: any(named: 'releaseType'),
+              ),
+            ).thenThrow(refusal);
+            await expectLater(
+              () => runWithOverrides(command.run),
+              throwsA(same(refusal)),
+            );
+          });
         });
       });
     });

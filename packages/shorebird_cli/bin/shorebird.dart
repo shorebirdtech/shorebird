@@ -22,6 +22,7 @@ import 'package:shorebird_cli/src/commands/crashes/crashes.dart';
 import 'package:shorebird_cli/src/doctor.dart';
 import 'package:shorebird_cli/src/engine_config.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
+import 'package:shorebird_cli/src/flutter_download_access.dart';
 import 'package:shorebird_cli/src/http_client/http_client.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/network_checker.dart';
@@ -95,6 +96,7 @@ Command: shorebird ${args.join(' ')}
           dittoRef,
           doctorRef,
           engineConfigRef,
+          flutterDownloadAccessRef,
           gitRef,
           gradlewRef,
           httpClientRef,

@@ -20,6 +20,7 @@ trap 'rm -rf "$tmp_root"' EXIT
 system_path=/usr/bin:/bin
 # What the shims read or set, from whatever ran this.
 unset FLUTTER_ROOT FLUTTER_STORAGE_BASE_URL SHOREBIRD_DOWNLOAD_URL \
+  SHOREBIRD_DOWNLOAD_TOKEN \
   SHOREBIRD_FLUTTER_SHIM_GUARD NO_COLOR
 # A terminal that shows color, whatever this runs in; cases set TERM=dumb.
 export TERM=xterm
@@ -45,6 +46,7 @@ echo "$label $name \$*"
 echo "FLUTTER_ROOT=\${FLUTTER_ROOT:-}"
 echo "FLUTTER_STORAGE_BASE_URL=\${FLUTTER_STORAGE_BASE_URL:-}"
 echo "GUARD=\${SHOREBIRD_FLUTTER_SHIM_GUARD:-}"
+[ -z "\${SHOREBIRD_DOWNLOAD_TOKEN:-}" ] || echo "TOKEN=\$SHOREBIRD_DOWNLOAD_TOKEN"
 EOF
     chmod +x "$root/bin/$name"
   done
@@ -85,6 +87,7 @@ case "\$*" in
 esac
 echo "Setting up..." >&2
 echo "$pinned_flutter"
+[ ! -e "$sb/token" ] || cat "$sb/token"
 EOF
   chmod +x "$sb/bin/shorebird"
   default_flutter="$sb/bin/cache/flutter/$default_revision"
@@ -211,12 +214,32 @@ case_pin() {
   PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/flutter" --version
   expect_ran "pinned flutter --version"
   [[ "$code" == 0 ]] || fail "exited $code"
-  [[ "$(cat "$sb/shorebird.log")" == "flutter path --install in $project/lib guard=$sb/bin" ]] ||
+  [[ "$(cat "$sb/shorebird.log")" == "flutter path --install --download-token in $project/lib guard=$sb/bin" ]] ||
     fail "ran shorebird as: $(cat "$sb/shorebird.log")"
   expect_env "FLUTTER_ROOT=$pinned_flutter"
   expect_env "FLUTTER_STORAGE_BASE_URL=https://download.shorebird.dev"
   expect_env "GUARD="
   [[ "$err" == "Setting up..." ]] || fail "stderr: $err"
+}
+
+# A second line from the CLI is a gated Flutter's download token.
+case_pin_download_token() {
+  local name
+  new_install
+  echo "flutter_version: 3.44-lts" > "$project/shorebird.yaml"
+  echo "a.download-token" > "$sb/token"
+  for name in flutter dart; do
+    PATH="$sb/bin:$system_path" run "$sb/bin/$name" --version
+    expect_ran "pinned $name --version"
+    expect_env "FLUTTER_ROOT=$pinned_flutter"
+    expect_env "TOKEN=a.download-token"
+  done
+  rm "$sb/token"
+  # Nor does an outer run's token reach a Flutter that has none.
+  PATH="$sb/bin:$system_path" SHOREBIRD_DOWNLOAD_TOKEN=outer \
+    run "$sb/bin/flutter" --version
+  expect_ran "pinned flutter --version"
+  ! grep -q "^TOKEN=" <<< "$out" || fail "set a token the CLI didn't print"
 }
 
 case_pin_dart() {
@@ -511,7 +534,7 @@ case_default_not_installed() {
   new_install
   PATH="$sb/bin:$system_path" run "$sb/bin/flutter" doctor
   expect_ran "pinned flutter doctor"
-  [[ "$(cat "$sb/shorebird.log")" == "flutter path --install in $project guard=$sb/bin" ]] ||
+  [[ "$(cat "$sb/shorebird.log")" == "flutter path --install --download-token in $project guard=$sb/bin" ]] ||
     fail "ran shorebird as: $(cat "$sb/shorebird.log")"
 }
 
@@ -971,6 +994,7 @@ run_case() {
 }
 
 run_case "runs the pinned Flutter from a subdirectory" case_pin
+run_case "gives a gated Flutter its download token" case_pin_download_token
 run_case "runs the pinned Dart with SHOREBIRD_DOWNLOAD_URL's storage URL" case_pin_dart
 run_case "exits with the CLI's code when it can't resolve the pin" case_pin_cli_fails
 run_case "asks the CLI about a flutter_version it can't read" case_pin_unreadable_form

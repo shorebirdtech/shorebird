@@ -18,6 +18,7 @@ import 'package:shorebird_cli/src/artifact_manager.dart';
 import 'package:shorebird_cli/src/cache.dart';
 import 'package:shorebird_cli/src/cache_pruning.dart';
 import 'package:shorebird_cli/src/checksum_checker.dart';
+import 'package:shorebird_cli/src/flutter_download_access.dart';
 import 'package:shorebird_cli/src/flutter_version_constraints.dart';
 import 'package:shorebird_cli/src/http_client/http_client.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
@@ -45,6 +46,7 @@ void main() {
     late ChecksumChecker checksumChecker;
     late Directory shorebirdRoot;
     late Directory flutterDirectory;
+    late FlutterDownloadAccess flutterDownloadAccess;
     late http.Client httpClient;
     late ShorebirdLogger logger;
     late TestNativePlatform platform;
@@ -62,6 +64,7 @@ void main() {
           artifactManagerRef.overrideWith(() => artifactManager),
           cacheRef.overrideWith(() => cache),
           checksumCheckerRef.overrideWith(() => checksumChecker),
+          flutterDownloadAccessRef.overrideWith(() => flutterDownloadAccess),
           httpClientRef.overrideWith(() => httpClient),
           loggerRef.overrideWith(() => logger),
           platformRef.overrideWith(() => platform),
@@ -91,6 +94,7 @@ void main() {
       artifactManager = MockArtifactManager();
       chmodProcess = MockProcess();
       checksumChecker = MockChecksumChecker();
+      flutterDownloadAccess = MockFlutterDownloadAccess();
       httpClient = MockHttpClient();
       logger = MockShorebirdLogger();
       platform = TestNativePlatform(
@@ -1203,6 +1207,31 @@ void main() {
           expect(requests, equals(expected));
         });
 
+        test('knows the download host from one that looks like it', () {
+          String? path(String url) =>
+              runWithOverrides(() => pathOnDownloadHost(url));
+          expect(path('https://download.shorebird.dev/a/b'), equals('a/b'));
+          expect(path('https://download.shorebird.dev.evil.com/a'), isNull);
+          expect(path('http://download.shorebird.dev/a'), isNull);
+        });
+
+        test('sends the download token to the download host only', () async {
+          when(() => flutterDownloadAccess.token).thenReturn('the-token');
+          setOperatingSystem(NativePlatform.linux);
+          await runWithOverrides(() => cache.updateAll(Duration.zero));
+
+          final authorizations = {
+            for (final request in verify(
+              () => httpClient.send(captureAny()),
+            ).captured.cast<http.BaseRequest>())
+              request.url.host: request.headers['authorization'],
+          };
+          expect(authorizations, {
+            'download.shorebird.dev': 'Bearer the-token',
+            'github.com': null,
+          });
+        });
+
         test('pulls every artifact from the mirror when set', () async {
           setOperatingSystem(NativePlatform.linux);
           when(
@@ -1289,6 +1318,7 @@ void main() {
   group(CachedArtifact, () {
     late Cache cache;
     late ChecksumChecker checksumChecker;
+    late FlutterDownloadAccess flutterDownloadAccess;
     late http.Client httpClient;
     late ShorebirdLogger logger;
     late TestNativePlatform platform;
@@ -1301,6 +1331,7 @@ void main() {
         () => body(),
         values: {
           checksumCheckerRef.overrideWith(() => checksumChecker),
+          flutterDownloadAccessRef.overrideWith(() => flutterDownloadAccess),
           httpClientRef.overrideWith(() => httpClient),
           loggerRef.overrideWith(() => logger),
           shorebirdEnvRef.overrideWith(() => shorebirdEnv),
@@ -1316,6 +1347,7 @@ void main() {
     setUp(() {
       cache = MockCache();
       checksumChecker = MockChecksumChecker();
+      flutterDownloadAccess = MockFlutterDownloadAccess();
       httpClient = MockHttpClient();
       logger = MockShorebirdLogger();
       platform = TestNativePlatform();

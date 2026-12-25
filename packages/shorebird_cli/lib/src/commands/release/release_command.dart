@@ -997,6 +997,8 @@ Flutter, it must equal the version of the app that embeds the module.''',
         revision: targetFlutterRevision,
         releaseType: releaser.releaseType,
       );
+    } on CommandError {
+      rethrow;
     } on Exception {
       throw ProcessExit(ExitCode.software.code);
     }

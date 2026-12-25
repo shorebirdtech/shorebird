@@ -166,6 +166,22 @@ void main() {
         );
       });
 
+      test('reports why an install was refused, as it was', () async {
+        final refusal = CommandError(
+          message: 'No access.',
+          exitCode: ExitCode.noPerm,
+        );
+        when(
+          () => shorebirdFlutter.installRevision(
+            revision: any(named: 'revision'),
+          ),
+        ).thenThrow(refusal);
+        await expectLater(
+          () => runWithOverrides(command.run),
+          throwsA(same(refusal)),
+        );
+      });
+
       test('throws a CommandError when resolving fails', () async {
         when(
           () => shorebirdFlutter.resolveFlutterRevision(any()),

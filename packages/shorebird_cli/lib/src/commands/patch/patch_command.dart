@@ -1241,6 +1241,8 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
         revision: release.flutterRevision,
         releaseType: patcher.releaseType,
       );
+    } on CommandError {
+      rethrow;
     } on Exception {
       throw ProcessExit(ExitCode.software.code);
     }

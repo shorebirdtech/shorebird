@@ -11,13 +11,16 @@ import 'package:pub_semver/pub_semver.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/artifact_builder/shorebird_tracer.dart';
 import 'package:shorebird_cli/src/cache_pruning.dart';
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
+import 'package:shorebird_cli/src/flutter_download_access.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
 import 'package:shorebird_cli/src/shorebird_process.dart';
+import 'package:shorebird_cli/src/third_party/flutter_tools/lib/flutter_tools.dart';
 import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
 import 'package:test/test.dart';
 
@@ -35,6 +38,7 @@ void main() {
     late Directory flutterDirectory;
     late Directory refsDirectory;
     late Directory pinsDirectory;
+    late FlutterDownloadAccess flutterDownloadAccess;
     late Git git;
     late ShorebirdLogger logger;
     late TestNativePlatform platform;
@@ -50,6 +54,7 @@ void main() {
       return runScoped(
         body,
         values: {
+          flutterDownloadAccessRef.overrideWith(() => flutterDownloadAccess),
           gitRef.overrideWith(() => git),
           loggerRef.overrideWith(() => logger),
           platformRef.overrideWith(() => platform),
@@ -67,6 +72,7 @@ void main() {
     setUp(() {
       shorebirdRoot = Directory.systemTemp.createTempSync();
       flutterDirectory = Directory(p.join(shorebirdRoot.path, 'flutter'));
+      flutterDownloadAccess = MockFlutterDownloadAccess();
       git = MockGit();
       logger = MockShorebirdLogger();
       progress = MockProgress();
@@ -118,6 +124,21 @@ void main() {
           pattern: any(named: 'pattern'),
         ),
       ).thenAnswer((_) async => 'origin/flutter_release/3.10.6');
+      // No branch's head, unless a test says so.
+      when(
+        () => git.forEachRef(
+          directory: any(named: 'directory'),
+          pointsAt: any(named: 'pointsAt', that: isNotNull),
+          format: any(named: 'format'),
+          pattern: any(named: 'pattern'),
+        ),
+      ).thenAnswer((_) async => '');
+      when(
+        () => flutterDownloadAccess.authorize(
+          revision: any(named: 'revision'),
+          isInstalled: any(named: 'isInstalled'),
+        ),
+      ).thenAnswer((_) async {});
       when(() => logger.progress(any())).thenReturn(progress);
       when(() => shorebirdEnv.flutterDirectory).thenReturn(flutterDirectory);
       refsDirectory = Directory(p.join(shorebirdRoot.path, 'flutter-refs'))
@@ -1432,6 +1453,129 @@ $revision
       });
     });
 
+    test('an LTS build is named by the branch it heads, not a later build '
+        'that contains it', () async {
+      const revision = 'lts-revision';
+      when(
+        () => git.forEachRef(
+          directory: any(named: 'directory'),
+          pointsAt: revision,
+          format: any(named: 'format'),
+          pattern: 'refs/remotes/origin/flutter_release/*',
+        ),
+      ).thenAnswer((_) async => 'origin/flutter_release/3.44.9-lts.2');
+      when(
+        () => git.forEachRef(
+          directory: any(named: 'directory'),
+          contains: revision,
+          format: any(named: 'format'),
+          pattern: any(named: 'pattern'),
+        ),
+      ).thenAnswer(
+        (_) async =>
+            'origin/flutter_release/3.44.9-lts.10\n'
+            'origin/flutter_release/3.44.9-lts.2',
+      );
+      expect(
+        await runWithOverrides(
+          () =>
+              shorebirdFlutter.getVersionForRevision(flutterRevision: revision),
+        ),
+        equals('3.44.9-lts.2'),
+      );
+    });
+
+    test('a stock commit is not named by an LTS branch cut from it', () async {
+      when(
+        () => git.forEachRef(
+          directory: any(named: 'directory'),
+          contains: 'moved-on',
+          format: any(named: 'format'),
+          pattern: any(named: 'pattern'),
+        ),
+      ).thenAnswer(
+        (_) async =>
+            'origin/flutter_release/3.44.10-lts.1\n'
+            'origin/flutter_release/3.44.9',
+      );
+      expect(
+        await runWithOverrides(
+          () => shorebirdFlutter.getVersionForRevision(
+            flutterRevision: 'moved-on',
+          ),
+        ),
+        equals('3.44.9'),
+      );
+    });
+
+    group('accessLine', () {
+      const revision = 'some-revision';
+
+      String? lineOf(String? template) {
+        final file = File(
+          p.join(
+            shorebirdRoot.path,
+            revision,
+            'shorebird',
+            'ci',
+            'artifacts_manifest.template.yaml',
+          ),
+        );
+        if (template != null) {
+          file
+            ..createSync(recursive: true)
+            ..writeAsStringSync(template);
+        }
+        return runWithOverrides(
+          () => shorebirdFlutter.accessLine(revision: revision),
+        );
+      }
+
+      // As the template of a real release starts.
+      const stock =
+          'flutter_engine_revision: {{flutter_engine_revision}}\n'
+          'storage_bucket: download.shorebird.dev\n'
+          'artifact_overrides:\n';
+
+      test("is what the checkout's manifest template names", () {
+        for (final value in [
+          'access_line: 3.44-lts\n',
+          'access_line: "3.44-lts" # gated\r\n',
+          "access_line: '3.44-lts'",
+        ]) {
+          expect(lineOf('$stock$value'), equals('3.44-lts'), reason: value);
+        }
+      });
+
+      test('fails, rather than read as stock, when it cannot be read', () {
+        for (final value in [
+          'access_line: 3.44-LTS',
+          'access_line : 3.44-lts',
+          '"access_line": 3.44-lts',
+          'access_line:',
+        ]) {
+          expect(
+            () => lineOf('$stock$value\n'),
+            throwsA(
+              isA<CommandError>().having(
+                (e) => e.message,
+                'message',
+                contains('access_line'),
+              ),
+            ),
+            reason: value,
+          );
+        }
+      });
+
+      test('is null for a stock Flutter, or one with no template', () {
+        expect(lineOf(null), isNull);
+        expect(lineOf(stock), isNull);
+        expect(lineOf('$stock# access_line: 3.44-lts\n'), isNull);
+        expect(lineOf('$stock  - access_line: 3.44-lts\n'), isNull);
+      });
+    });
+
     group('getVersion', () {
       group('when getVersionString returns null', () {
         setUp(() {
@@ -1685,6 +1829,49 @@ origin/flutter_release/3.47.9''';
         );
         precacheStamp = File(
           p.join(targetDirectory.path, ShorebirdFlutter.precacheStampName),
+        );
+      });
+
+      test('gets download access for a Flutter already installed, whose '
+          'builds download more', () async {
+        createCheckout();
+        precacheStamp.createSync();
+        await runWithOverrides(
+          () => shorebirdFlutter.installRevision(revision: revision),
+        );
+        verify(
+          () => flutterDownloadAccess.authorize(
+            revision: revision,
+            isInstalled: true,
+          ),
+        ).called(1);
+      });
+
+      test('downloads nothing without access, which the checkout '
+          'decides', () async {
+        when(
+          () => flutterDownloadAccess.authorize(
+            revision: revision,
+            isInstalled: false,
+          ),
+        ).thenAnswer((_) async {
+          expect(targetDirectory.existsSync(), isTrue);
+          throw ProcessExit(ExitCode.noPerm.code);
+        });
+        await expectLater(
+          runWithOverrides(
+            () => shorebirdFlutter.installRevision(revision: revision),
+          ),
+          throwsA(isA<ProcessExit>()),
+        );
+        expect(precacheStamp.existsSync(), isFalse);
+        verifyNever(
+          () => process.run(
+            'flutter',
+            any(that: contains('precache')),
+            workingDirectory: any(named: 'workingDirectory'),
+            environment: any(named: 'environment'),
+          ),
         );
       });
 

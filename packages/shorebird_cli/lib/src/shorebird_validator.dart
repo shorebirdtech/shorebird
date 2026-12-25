@@ -81,6 +81,39 @@ class UserNotAuthorizedException implements PreconditionFailedException {
   final String? hint;
 }
 
+/// What to tell a user who isn't signed in, and how to sign in from where
+/// this runs. Only for when [Auth.isAuthenticated] is false.
+UserNotAuthorizedException notSignedInProblem() {
+  // Such as a GitHub Actions job granted an OIDC token without
+  // SHOREBIRD_PROJECT_ID.
+  if (auth.unavailableCredentialsReason case final reason?) {
+    return UserNotAuthorizedException(
+      message: reason.message,
+      hint: reason.hint,
+    );
+  }
+  final console = ShorebirdWebConsole.baseUri;
+  if (platform.environment[githubActionsEnvVar] == 'true') {
+    // Neither SHOREBIRD_TOKEN nor the ID token request variables GitHub
+    // sets for a job granted `permissions: id-token: write`.
+    final oidcHint =
+        'To sign in from GitHub Actions without a stored secret, grant the '
+        'job `permissions: id-token: write`, set $shorebirdProjectIdEnvVar '
+        'to the id of your project, and add a GitHub Actions trust rule for '
+        'this workflow at $console.';
+    const apiKeyHint =
+        'Or set $shorebirdTokenEnvVar to a service account key: '
+        '$serviceAccountsUrl';
+    return UserNotAuthorizedException(hint: '$oidcHint\n$apiKeyHint');
+  }
+  return UserNotAuthorizedException(
+    hint:
+        'If you already have an account, run `shorebird login` to sign '
+        "in.\nIf you don't have a Shorebird account, go to "
+        '$console to create one.',
+  );
+}
+
 const _validationFailedMessage = 'Aborting due to validation errors.';
 
 /// An exception thrown when validation fails.
@@ -172,44 +205,7 @@ class ShorebirdValidator {
     }
 
     if (checkUserIsAuthenticated && !auth.isAuthenticated) {
-      // Such as a GitHub Actions job granted an OIDC token without
-      // SHOREBIRD_PROJECT_ID.
-      if (auth.unavailableCredentialsReason case final reason?) {
-        _fail(
-          UserNotAuthorizedException(
-            message: reason.message,
-            hint: reason.hint,
-          ),
-        );
-      }
-    }
-
-    if (checkUserIsAuthenticated &&
-        !auth.isAuthenticated &&
-        platform.environment[githubActionsEnvVar] == 'true') {
-      // Neither SHOREBIRD_TOKEN nor the ID token request variables GitHub
-      // sets for a job granted `permissions: id-token: write`.
-      final console = ShorebirdWebConsole.baseUri;
-      final oidcHint =
-          'To sign in from GitHub Actions without a stored secret, grant the '
-          'job `permissions: id-token: write`, set $shorebirdProjectIdEnvVar '
-          'to the id of your project, and add a GitHub Actions trust rule for '
-          'this workflow at $console.';
-      const apiKeyHint =
-          'Or set $shorebirdTokenEnvVar to a service account key: '
-          '$serviceAccountsUrl';
-      _fail(UserNotAuthorizedException(hint: '$oidcHint\n$apiKeyHint'));
-    }
-
-    if (checkUserIsAuthenticated && !auth.isAuthenticated) {
-      _fail(
-        UserNotAuthorizedException(
-          hint:
-              'If you already have an account, run `shorebird login` to sign '
-              "in.\nIf you don't have a Shorebird account, go to "
-              '${ShorebirdWebConsole.baseUri} to create one.',
-        ),
-      );
+      _fail(notSignedInProblem());
     }
 
     if (checkShorebirdInitialized) {

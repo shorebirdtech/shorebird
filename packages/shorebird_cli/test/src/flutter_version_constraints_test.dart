@@ -8,12 +8,29 @@ void main() {
   useTempWorkingDirectory();
 
   group('ltsLine', () {
-    test('is the line of an LTS build', () {
-      expect(Version.parse('3.44.9-lts.2').ltsLine, equals('3.44-lts'));
+    test('is the line of an LTS build, however it is spelled', () {
+      for (final version in [
+        '3.44.9-lts.2',
+        '3.44.9-lts.2-rc0',
+        '3.44.9-lts.2+1',
+        '3.44.9-LTS.2',
+        '3.44.9-lts',
+      ]) {
+        expect(
+          Version.parse(version).ltsLine,
+          equals('3.44-lts'),
+          reason: version,
+        );
+      }
     });
 
     test('is null for any other version', () {
-      for (final version in ['3.44.9', '3.44.9-sb.1', '3.44.9-lts']) {
+      for (final version in [
+        '3.44.9',
+        '3.44.9-sb.1',
+        '3.44.0-0.1.pre',
+        '3.44.9-rc',
+      ]) {
         expect(Version.parse(version).ltsLine, isNull, reason: version);
       }
     });
