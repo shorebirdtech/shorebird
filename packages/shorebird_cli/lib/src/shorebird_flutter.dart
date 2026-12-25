@@ -541,17 +541,17 @@ class ShorebirdFlutter {
     _reclaimStrandedStagingDirectories(targetDirectory);
 
     final isUnusable = _isUnusableInstall(targetDirectory);
-    // Ahead of the early return too: a build downloads more (Gradle fetches
-    // the engine's jars), so an installed gated Flutter needs its token.
-    await flutterDownloadAccess.authorize(
-      revision: revision,
-      isInstalled: !isUnusable && precacheStamp.existsSync(),
-    );
     final precached = isUnusable ? null : _readPrecacheStamp(precacheStamp);
     if (!isUnusable &&
         targetDirectory.existsSync() &&
         precached != null &&
         precached.containsAll(wantedEntries)) {
+      // Its builds download more (Gradle fetches the engine's jars), so a
+      // gated Flutter needs its token here too.
+      await flutterDownloadAccess.authorize(
+        revision: revision,
+        isInstalled: true,
+      );
       await _ensureStableBranch(targetDirectory, revision: revision);
       markUsed(targetDirectory);
       return;
@@ -580,6 +580,13 @@ class ShorebirdFlutter {
     } else {
       await _ensureStableBranch(targetDirectory, revision: revision);
     }
+
+    // The checkout says whether it is gated. Its source is public, so only
+    // what is downloaded from here on needs access.
+    await flutterDownloadAccess.authorize(
+      revision: revision,
+      isInstalled: false,
+    );
 
     final precacheProgress = logger.progress(
       'Running ${lightCyan.wrap('flutter precache')}',
@@ -1131,84 +1138,50 @@ class ShorebirdFlutter {
   Future<String?> getVersionForRevision({
     required String flutterRevision,
   }) async {
-    return _versionOf(flutterRevision, directory: await _gitDirectory());
+    final directory = await _gitDirectory();
+    Future<String> refs({String? contains, String? pointsAt}) => git.forEachRef(
+      contains: contains,
+      pointsAt: pointsAt,
+      format: '%(refname:short)',
+      pattern: 'refs/remotes/origin/flutter_release/*',
+      directory: directory,
+    );
+    // The branch whose head it is first: an LTS build cut on top of an
+    // earlier one contains that one's commit too.
+    var result = await refs(pointsAt: flutterRevision);
+    if (result.isEmpty) result = await refs(contains: flutterRevision);
+
+    return LineSplitter.split(result)
+        .map((e) => e.replaceFirst('origin/flutter_release/', ''))
+        .toList()
+        .firstOrNull;
   }
 
-  /// The Flutter LTS line [revision] is a build of, such as `3.44-lts`, or
-  /// null when it isn't one.
+  /// The gated line installed Flutter [revision] is a build of, such as
+  /// `3.44-lts`, or null for one anyone may download.
   ///
-  /// Answered by its own checkout when it is installed, else by the refs that
-  /// answer every lookup. Those are fetched when no branch of theirs has
-  /// [revision]: it may be a build newer than they are. (Whether the commit
-  /// itself is there says nothing: these are partial clones, in which git
-  /// downloads a commit it is asked about.)
-  Future<String?> ltsLineForRevision(String revision) async {
-    final isRevisionInstalled = isInstalled(revision: revision);
-    final directory = isRevisionInstalled
-        ? _workingDirectory(revision: revision)
-        : await _gitDirectory();
-
-    Future<String?> lookUp() async {
-      try {
-        return await _versionOf(revision, directory: directory);
-      } on ProcessException catch (error) {
-        logger.detail('Failed to look up Flutter $revision: $error');
-        return null;
-      }
-    }
-
-    var version = await lookUp();
-    if (version == null && !isRevisionInstalled) {
-      try {
-        await git.fetch(directory: directory);
-        // A version pin may resolve to a newer revision now.
-        clearFlutterPinCache();
-      } on Exception catch (error) {
-        logger.detail('Failed to fetch Flutter versions: $error');
-      }
-      version = await lookUp();
-    }
-    return version == null ? null : tryParseVersion(version)?.ltsLine;
+  /// Read from the `access_line` in its checkout, which is also what has its
+  /// engine published where only accounts with access can download it. Not
+  /// from its version: branches move, and may name a build only later.
+  String? accessLine({required String revision}) {
+    final template = File(
+      p.join(
+        installDirectory(revision: revision).path,
+        'shorebird',
+        'ci',
+        'artifacts_manifest.template.yaml',
+      ),
+    );
+    if (!template.existsSync()) return null;
+    return _accessLinePattern.firstMatch(template.readAsStringSync())?[1];
   }
 
-  /// The version [revision] is, by the release branches in [directory]: the
-  /// one it is the head of, else one that contains it, since a branch moves
-  /// when Shorebird ships a fix to its version.
-  ///
-  /// A stock or side version wins over an LTS build, whose branch is cut from
-  /// one and so contains its commits too. An LTS build wins over any other
-  /// name (`3.44.9-hotfix`), which must not make it read as stock.
-  Future<String?> _versionOf(
-    String revision, {
-    required String directory,
-  }) async {
-    Future<List<String>> versions({String? contains, String? pointsAt}) async {
-      final refs = await git.forEachRef(
-        contains: contains,
-        pointsAt: pointsAt,
-        format: '%(refname:short)',
-        pattern: 'refs/remotes/origin/flutter_release/*',
-        directory: directory,
-      );
-      return LineSplitter.split(
-        refs,
-      ).map((ref) => ref.replaceFirst('origin/flutter_release/', '')).toList();
-    }
-
-    var found = await versions(pointsAt: revision);
-    if (found.isEmpty) found = await versions(contains: revision);
-    bool isStock(String name) {
-      final version = tryParseVersion(name);
-      return version != null &&
-          (!version.isPreRelease || version.isSideVersion);
-    }
-
-    return found.where(isStock).firstOrNull ??
-        found
-            .where((name) => tryParseVersion(name)?.ltsLine != null)
-            .firstOrNull ??
-        found.firstOrNull;
-  }
+  /// A top-level `access_line`, matched as text: the template has
+  /// placeholders, so it isn't YAML yet.
+  static final _accessLinePattern = RegExp(
+    r'''^access_line:[ \t]*["']?(\d+\.\d+-[a-z]+)["']?[ \t]*(?:#.*)?\r?$''',
+    multiLine: true,
+  );
 
   /// Pattern for a valid git hash (4-40 hex characters).
   /// Git allows short hashes as long as they're unambiguous.

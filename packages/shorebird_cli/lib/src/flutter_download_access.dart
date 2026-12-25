@@ -75,8 +75,8 @@ class FlutterDownloadAccess {
   String? get token =>
       _tokens.isEmpty ? null : _tokens[shorebirdEnv.flutterRevision]?.value;
 
-  /// Gets the download token for Flutter [revision] if it is a gated build,
-  /// and does nothing for any other.
+  /// Gets the download token for Flutter [revision], which is checked out, if
+  /// it is a gated build, and does nothing for any other.
   ///
   /// Throws a [CommandError] saying why when nobody is signed in or no
   /// organization of theirs has access. When the auth service can't be
@@ -91,7 +91,7 @@ class FlutterDownloadAccess {
         clock.now().isBefore(current.expiresAt.subtract(_minimumLifetime))) {
       return;
     }
-    final line = await shorebirdFlutter.ltsLineForRevision(revision);
+    final line = shorebirdFlutter.accessLine(revision: revision);
     if (line == null) return;
     _gated.add(revision);
     if (!_sendsTokens) {

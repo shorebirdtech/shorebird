@@ -1,4 +1,4 @@
-// cspell:words revis precaches ENOTEMPTY refspec uploadpack
+// cspell:words revis precaches ENOTEMPTY refspec
 import 'dart:convert';
 import 'dart:io';
 
@@ -1452,273 +1452,82 @@ $revision
       });
     });
 
-    group('an LTS build', () {
+    test('an LTS build is named by the branch it heads, not a later build '
+        'that contains it', () async {
       const revision = 'lts-revision';
-
-      void headOf(String branches) {
-        when(
-          () => git.forEachRef(
-            directory: any(named: 'directory'),
-            pointsAt: revision,
-            format: any(named: 'format'),
-            pattern: 'refs/remotes/origin/flutter_release/*',
-          ),
-        ).thenAnswer((_) async => branches);
-      }
-
-      Future<String?> version() => runWithOverrides(
-        () => shorebirdFlutter.getVersionForRevision(flutterRevision: revision),
+      when(
+        () => git.forEachRef(
+          directory: any(named: 'directory'),
+          pointsAt: revision,
+          format: any(named: 'format'),
+          pattern: 'refs/remotes/origin/flutter_release/*',
+        ),
+      ).thenAnswer((_) async => 'origin/flutter_release/3.44.9-lts.2');
+      when(
+        () => git.forEachRef(
+          directory: any(named: 'directory'),
+          contains: revision,
+          format: any(named: 'format'),
+          pattern: any(named: 'pattern'),
+        ),
+      ).thenAnswer(
+        (_) async =>
+            'origin/flutter_release/3.44.9-lts.10\n'
+            'origin/flutter_release/3.44.9-lts.2',
       );
-
-      Future<String?> line() => runWithOverrides(
-        () => shorebirdFlutter.ltsLineForRevision(revision),
+      expect(
+        await runWithOverrides(
+          () =>
+              shorebirdFlutter.getVersionForRevision(flutterRevision: revision),
+        ),
+        equals('3.44.9-lts.2'),
       );
-
-      test('is named by the branch it heads, not a later build that '
-          'contains it', () async {
-        headOf('origin/flutter_release/3.44.9-lts.2');
-        when(
-          () => git.forEachRef(
-            directory: any(named: 'directory'),
-            contains: revision,
-            format: any(named: 'format'),
-            pattern: any(named: 'pattern'),
-          ),
-        ).thenAnswer(
-          (_) async =>
-              'origin/flutter_release/3.44.9-lts.10\n'
-              'origin/flutter_release/3.44.9-lts.2',
-        );
-        expect(await version(), equals('3.44.9-lts.2'));
-      });
-
-      test('is on its line', () async {
-        headOf('origin/flutter_release/3.44.9-lts.2');
-        expect(await line(), equals('3.44-lts'));
-      });
-
-      test('is not a stock, side or unknown version', () async {
-        for (final branches in [
-          'origin/flutter_release/3.44.9',
-          'origin/flutter_release/3.47.9-sb.1',
-          'origin/flutter_release/not-a-version',
-          '',
-        ]) {
-          headOf(branches);
-          expect(await line(), isNull, reason: branches);
-        }
-      });
-
-      test('is not a commit git does not know', () async {
-        when(
-          () => git.forEachRef(
-            directory: any(named: 'directory'),
-            pointsAt: revision,
-            format: any(named: 'format'),
-            pattern: any(named: 'pattern'),
-          ),
-        ).thenThrow(const ProcessException('git', ['for-each-ref']));
-        expect(await line(), isNull);
-      });
     });
 
-    group('version lookups, with real git', () {
-      late Directory active;
+    group('accessLine', () {
+      const revision = 'some-revision';
 
-      String run(Directory directory, List<String> args) {
-        final result = Process.runSync('git', [
-          '-c',
-          'user.name=t',
-          '-c',
-          'user.email=t@example.com',
-          ...args,
-        ], workingDirectory: directory.path);
-        expect(result.exitCode, equals(0), reason: '${result.stderr}');
-        return (result.stdout as String).trim();
-      }
-
-      /// A Flutter checkout installed as [revision], with an empty history.
-      Directory checkout(String revision) {
-        final directory = Directory(p.join(shorebirdRoot.path, revision));
-        File(
-          p.join(directory.path, 'bin', 'flutter'),
-        ).createSync(recursive: true);
-        run(directory, ['init', '-q']);
-        return directory;
-      }
-
-      String commit(Directory directory) {
-        run(directory, ['commit', '-q', '--allow-empty', '-m', 'c']);
-        return run(directory, ['rev-parse', 'HEAD']);
-      }
-
-      void branch(Directory directory, String version, String commit) => run(
-        directory,
-        ['update-ref', 'refs/remotes/origin/flutter_release/$version', commit],
-      );
-
-      Future<(String?, String?)> lookUp(String revision) => runWithOverrides(
-        () async => (
-          await shorebirdFlutter.getVersionForRevision(
-            flutterRevision: revision,
+      String? lineOf(String? template) {
+        final file = File(
+          p.join(
+            shorebirdRoot.path,
+            revision,
+            'shorebird',
+            'ci',
+            'artifacts_manifest.template.yaml',
           ),
-          await shorebirdFlutter.ltsLineForRevision(revision),
-        ),
-      );
-
-      setUp(() {
-        final realProcess = ShorebirdProcess();
-        process = realProcess;
-        git = runScoped(
-          Git.new,
-          values: {processRef.overrideWith(() => realProcess)},
         );
-        active = checkout(flutterRevision);
-        // No version index, and no way to clone one: a lookup of a commit the
-        // active Flutter knows must not need it.
-        refsDirectory.deleteSync();
-        when(
-          () => shorebirdEnv.flutterGitUrl,
-        ).thenReturn(p.join(shorebirdRoot.path, 'no-such-repository'));
-      });
-
-      test('tell each build on a line from the ones it is cut from', () async {
-        final stock = commit(active);
-        final lts1 = commit(active);
-        final lts2 = commit(active);
-        branch(active, '3.44.9', stock);
-        branch(active, '3.44.9-lts.1', lts1);
-        branch(active, '3.44.9-lts.10', lts2);
-        expect(await lookUp(stock), equals(('3.44.9', null)));
-        expect(await lookUp(lts1), equals(('3.44.9-lts.1', '3.44-lts')));
-        expect(await lookUp(lts2), equals(('3.44.9-lts.10', '3.44-lts')));
-      });
-
-      test('still know a build whose branch has moved on', () async {
-        final stock = commit(active);
-        final built = commit(active);
-        final fixed = commit(active);
-        branch(active, '3.44.9', stock);
-        branch(active, '3.44.9-lts.1', fixed);
-        expect(await lookUp(built), equals(('3.44.9-lts.1', '3.44-lts')));
-      });
-
-      test('take a commit both a stock and an LTS branch head as '
-          'stock', () async {
-        final stock = commit(active);
-        branch(active, '3.44.9', stock);
-        branch(active, '3.44.10-lts.1', stock);
-        expect(await lookUp(stock), equals(('3.44.9', null)));
-      });
-
-      test("read an installed Flutter's own branches, which the active one "
-          'may lack', () async {
-        commit(active);
-        final other = checkout('other');
-        final built = commit(other);
-        branch(other, '3.44.9-lts.1', built);
-        other.renameSync(p.join(shorebirdRoot.path, built));
-        expect(
-          await runWithOverrides(
-            () => shorebirdFlutter.ltsLineForRevision(built),
-          ),
-          equals('3.44-lts'),
-        );
-      });
-
-      test(
-        'take a commit another branch also heads as the LTS build',
-        () async {
-          final built = commit(active);
-          branch(active, '3.44.9-hotfix', built);
-          branch(active, '3.44.9-lts.2', built);
-          expect(await lookUp(built), equals(('3.44.9-lts.2', '3.44-lts')));
-        },
-      );
-
-      test('take a side version an LTS build is cut from as itself', () async {
-        final side = commit(active);
-        final lts = commit(active);
-        branch(active, '3.44.9-sb.1', side);
-        branch(active, '3.44.10-lts.1', lts);
-        expect(await lookUp(side), equals(('3.44.9-sb.1', null)));
-      });
-
-      group('from a partial clone, as installs are', () {
-        late Directory origin;
-
-        setUp(() {
-          origin = Directory(p.join(shorebirdRoot.path, 'origin'))
-            ..createSync();
-          run(origin, ['init', '-q']);
-          for (final key in ['allowFilter', 'allowAnySHA1InWant']) {
-            run(origin, ['config', 'uploadpack.$key', 'true']);
-          }
-          commit(origin);
-        });
-
-        Directory clone(String name, List<String> args) {
-          final directory = Directory(p.join(shorebirdRoot.path, name));
-          if (directory.existsSync()) directory.deleteSync(recursive: true);
-          run(shorebirdRoot, [
-            'clone',
-            '-q',
-            '--filter=tree:0',
-            ...args,
-            'file://${origin.path}',
-            directory.path,
-          ]);
-          return directory;
+        if (template != null) {
+          file
+            ..createSync(recursive: true)
+            ..writeAsStringSync(template);
         }
+        return runWithOverrides(
+          () => shorebirdFlutter.accessLine(revision: revision),
+        );
+      }
 
-        /// Publishes an LTS build after the clone was made, and expects it to
-        /// be known as one.
-        Future<void> expectNewBuildKnown(Directory cloned) async {
-          final built = commit(origin);
-          run(origin, ['branch', 'flutter_release/3.44.9-lts.4', built]);
-          // What makes "is the commit here?" the wrong question: git
-          // downloads it to answer.
-          run(cloned, ['rev-parse', '$built^{commit}']);
-          expect(
-            await runWithOverrides(
-              () => shorebirdFlutter.ltsLineForRevision(built),
-            ),
-            equals('3.44-lts'),
-          );
+      // As the template of a real release starts.
+      const stock =
+          'flutter_engine_revision: {{flutter_engine_revision}}\n'
+          'storage_bucket: download.shorebird.dev\n'
+          'artifact_overrides:\n';
+
+      test("is what the checkout's manifest template names", () {
+        for (final value in [
+          'access_line: 3.44-lts\n',
+          'access_line: "3.44-lts" # gated\r\n',
+          "access_line: '3.44-lts'",
+        ]) {
+          expect(lineOf('$stock$value'), equals('3.44-lts'), reason: value);
         }
-
-        test('know a build newer than the active Flutter', () async {
-          active = clone(flutterRevision, []);
-          File(
-            p.join(active.path, 'bin', 'flutter'),
-          ).createSync(recursive: true);
-          await expectNewBuildKnown(active);
-          expect(refsDirectory.existsSync(), isFalse);
-        });
-
-        test('know a build newer than the version index', () async {
-          active.deleteSync(recursive: true);
-          // One the index knows, so that resolving the active Flutter doesn't
-          // fetch the new build by itself.
-          final known = run(origin, ['rev-parse', 'HEAD']);
-          when(() => shorebirdEnv.flutterRevision).thenReturn(known);
-          final index = clone(p.basename(refsDirectory.path), [
-            '--bare',
-            '--config',
-            'remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*',
-          ]);
-          await expectNewBuildKnown(index);
-        });
       });
 
-      test('are of no line for a commit nothing knows', () async {
-        commit(active);
-        expect(
-          await runWithOverrides(
-            () => shorebirdFlutter.ltsLineForRevision('0' * 40),
-          ),
-          isNull,
-        );
+      test('is null for a stock Flutter, or one with no template', () {
+        expect(lineOf(null), isNull);
+        expect(lineOf(stock), isNull);
+        expect(lineOf('$stock# access_line: 3.44-lts\n'), isNull);
+        expect(lineOf('$stock  - access_line: 3.44-lts\n'), isNull);
       });
     });
 
@@ -1993,25 +1802,30 @@ origin/flutter_release/3.47.9''';
         ).called(1);
       });
 
-      test('installs nothing without download access', () async {
+      test('downloads nothing without access, which the checkout '
+          'decides', () async {
         when(
           () => flutterDownloadAccess.authorize(
             revision: revision,
             isInstalled: false,
           ),
-        ).thenThrow(ProcessExit(ExitCode.noPerm.code));
+        ).thenAnswer((_) async {
+          expect(targetDirectory.existsSync(), isTrue);
+          throw ProcessExit(ExitCode.noPerm.code);
+        });
         await expectLater(
           runWithOverrides(
             () => shorebirdFlutter.installRevision(revision: revision),
           ),
           throwsA(isA<ProcessExit>()),
         );
-        expect(targetDirectory.existsSync(), isFalse);
+        expect(precacheStamp.existsSync(), isFalse);
         verifyNever(
-          () => git.clone(
-            url: any(named: 'url'),
-            outputDirectory: any(named: 'outputDirectory'),
-            args: any(named: 'args'),
+          () => process.run(
+            'flutter',
+            any(that: contains('precache')),
+            workingDirectory: any(named: 'workingDirectory'),
+            environment: any(named: 'environment'),
           ),
         );
       });

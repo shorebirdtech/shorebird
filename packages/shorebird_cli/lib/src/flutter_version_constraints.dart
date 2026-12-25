@@ -31,10 +31,8 @@ extension FlutterVersionFloor on Version {
       (_isBuiltOnRelease ? Version(major, minor, patch) : this) >= floor;
 
   /// Whether this is a side version or an LTS build.
-  bool get _isBuiltOnRelease => ltsLine != null || isSideVersion;
-
-  /// Whether this is a side version, such as `3.32.6-sb.1`.
-  bool get isSideVersion => preRelease.firstOrNull == 'sb';
+  bool get _isBuiltOnRelease =>
+      ltsLine != null || preRelease.firstOrNull == 'sb';
 }
 
 /// The minimum allowed Flutter version for Android releases.

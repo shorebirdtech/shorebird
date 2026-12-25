@@ -119,8 +119,8 @@ void main() {
       ).thenReturn(Uri.parse('https://auth.shorebird.dev'));
       when(() => shorebirdEnv.flutterRevision).thenReturn(revision);
       when(
-        () => shorebirdFlutter.ltsLineForRevision(any()),
-      ).thenAnswer((_) async => line);
+        () => shorebirdFlutter.accessLine(revision: any(named: 'revision')),
+      ).thenReturn(line);
       mints(
         jwt({
           'flutter_lines': [line],
@@ -131,8 +131,8 @@ void main() {
     test('does nothing for a stock Flutter, signed in or not', () async {
       when(() => auth.isAuthenticated).thenReturn(false);
       when(
-        () => shorebirdFlutter.ltsLineForRevision(any()),
-      ).thenAnswer((_) async => null);
+        () => shorebirdFlutter.accessLine(revision: any(named: 'revision')),
+      ).thenReturn(null);
       await authorize();
       expect(access.isGated(revision), isFalse);
       expect(token(), isNull);
