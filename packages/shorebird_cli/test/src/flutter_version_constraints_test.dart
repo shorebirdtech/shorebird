@@ -7,7 +7,25 @@ import 'helpers.dart';
 void main() {
   useTempWorkingDirectory();
 
+  group('ltsLine', () {
+    test('is the line of an LTS build', () {
+      expect(Version.parse('3.44.9-lts.2').ltsLine, equals('3.44-lts'));
+    });
+
+    test('is null for any other version', () {
+      for (final version in ['3.44.9', '3.44.9-sb.1', '3.44.9-lts']) {
+        expect(Version.parse(version).ltsLine, isNull, reason: version);
+      }
+    });
+  });
+
   group('satisfiesFloor', () {
+    test('an LTS build clears the floor its upstream version clears', () {
+      final floor = Version(3, 44, 9);
+      expect(Version.parse('3.44.9-lts.1').satisfiesFloor(floor), isTrue);
+      expect(Version.parse('3.44.8-lts.1').satisfiesFloor(floor), isFalse);
+    });
+
     test('a side version clears the floor its upstream version clears', () {
       final sideVersion = Version.parse('3.32.6-sb.1');
 

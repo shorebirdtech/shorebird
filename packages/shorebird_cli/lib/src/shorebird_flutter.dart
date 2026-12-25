@@ -1301,9 +1301,10 @@ class ShorebirdFlutter {
   /// Get the list of Flutter versions for the given [revision], oldest
   /// first.
   ///
-  /// Only full releases (`X.Y.Z`) are listed. Branches with a suffix, such as
-  /// side versions (`3.47.9-sb.1`), release candidates (`3.38.10-rc`) or
-  /// upstream pre-releases, stay usable by name with `--flutter-version` but
+  /// Only full releases (`X.Y.Z`) and Flutter LTS builds (`X.Y.Z-lts.N`) are
+  /// listed. Branches with another suffix, such as side versions
+  /// (`3.47.9-sb.1`), release candidates (`3.38.10-rc`) or upstream
+  /// pre-releases, stay usable by name with `--flutter-version` but
   /// aren't offered here. Versions are sorted by version number, not by name,
   /// so `3.47.10` comes after `3.47.9`.
   Future<List<String>> getVersions({String? revision}) async =>
@@ -1318,12 +1319,12 @@ class ShorebirdFlutter {
     final versions = <Version>[];
     for (final line in LineSplitter.split(result)) {
       final name = line.replaceFirst('origin/flutter_release/', '');
-      if (!_fullReleasePattern.hasMatch(name)) continue;
+      if (!_listedVersionPattern.hasMatch(name)) continue;
       versions.add(Version.parse(name));
     }
     versions.sort();
     return versions.map((v) => v.toString()).toList();
   }
 
-  static final _fullReleasePattern = RegExp(r'^\d+\.\d+\.\d+$');
+  static final _listedVersionPattern = RegExp(r'^\d+\.\d+\.\d+(-lts\.\d+)?$');
 }

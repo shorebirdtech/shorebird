@@ -2,6 +2,8 @@
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
+import 'package:pub_semver/pub_semver.dart';
+import 'package:shorebird_cli/src/flutter_version_constraints.dart';
 import 'package:yaml/yaml.dart';
 
 /// The checked-in shorebird.yaml key that pins a project's Flutter.
@@ -30,7 +32,8 @@ class FlutterPin {
     : source = FlutterPinSource.shorebirdYaml,
       origin = _displayPath(file);
 
-  /// What was written: `3.38`, `3.38.7`, `3.47.9-sb.1` or a fork commit.
+  /// What was written: `3.38`, `3.38.7`, `3.44-lts`, `3.47.9-sb.1` or a
+  /// fork commit.
   final String value;
 
   /// Where [value] came from.
@@ -43,9 +46,27 @@ class FlutterPin {
   /// What set the pin: `--flutter-version` or the shorebird.yaml's path.
   final String origin;
 
-  /// Whether [value] is a `major.minor` prefix, which means the newest
-  /// `major.minor.patch` Shorebird serves.
-  bool get isPrefix => _prefixPattern.hasMatch(value);
+  /// Whether [value] names a line rather than one version: a `major.minor`
+  /// prefix (`3.44`) or a Flutter LTS line (`3.44-lts`), which means the newest
+  /// version of it Shorebird serves (see [newestIn]).
+  bool get isPrefix => _prefixPattern.hasMatch(value) || _isLtsLine;
+
+  bool get _isLtsLine => _ltsLinePattern.hasMatch(value);
+
+  /// The newest of [versions], listed oldest first, on the line this pin
+  /// names, or null when there is none. Only for a pin that [isPrefix].
+  ///
+  /// `3.44` never means an LTS build, and `3.44-lts` never means anything
+  /// else.
+  String? newestIn(List<String> versions) => versions.where((version) {
+    final ltsLine = Version.parse(version).ltsLine;
+    return _isLtsLine
+        ? ltsLine == value
+        : ltsLine == null && version.startsWith('$value.');
+  }).lastOrNull;
+
+  /// The line this pin names, for messages: `3.44.x` or `3.44-lts`.
+  String get lineDescription => _isLtsLine ? value : '$value.x';
 
   /// Where the version came from, as the parenthesized part of
   /// `Using Flutter 3.47.7 (from shorebird.yaml)`.
@@ -53,7 +74,7 @@ class FlutterPin {
 
   /// Why [value] is not a pin we accept, or null if it is.
   String? get formatError {
-    if (_prefixPattern.hasMatch(value) ||
+    if (isPrefix ||
         _versionPattern.hasMatch(value) ||
         _commitPattern.hasMatch(value)) {
       return null;
@@ -65,6 +86,8 @@ class FlutterPin {
   }
 
   static final _prefixPattern = RegExp(r'^\d+\.\d+$');
+
+  static final _ltsLinePattern = RegExp(r'^\d+\.\d+-lts$');
 
   // A full version, optionally with a suffix Shorebird serves by name
   // (3.47.9-sb.1).

@@ -3174,6 +3174,42 @@ void main() {
       });
     });
 
+    group('when --flutter-version is an LTS line', () {
+      setUp(() {
+        when(() => argResults['flutter-version']).thenReturn('3.44-lts');
+        when(
+          () => shorebirdFlutter.resolveFlutterRevision(any()),
+        ).thenAnswer((_) async => '771d07b2cf');
+      });
+
+      test('builds with its newest LTS build', () async {
+        when(() => shorebirdFlutter.getVersions()).thenAnswer(
+          (_) async => ['3.44.9-lts.1', '3.44.9-lts.2', '3.44.9'],
+        );
+        await runWithOverrides(command.run);
+
+        verify(
+          () => shorebirdFlutter.resolveFlutterRevision('3.44.9-lts.2'),
+        ).called(1);
+      });
+
+      test('fails naming the line when Shorebird serves none', () async {
+        when(
+          () => shorebirdFlutter.getVersions(),
+        ).thenAnswer((_) async => ['3.44.9']);
+        await expectLater(
+          runWithOverrides(command.run),
+          throwsA(
+            isA<CommandError>().having(
+              (e) => e.message,
+              'message',
+              'Shorebird serves no Flutter 3.44-lts (from --flutter-version).',
+            ),
+          ),
+        );
+      });
+    });
+
     group('when --flutter-version is latest', () {
       test('builds with the default and says so', () async {
         await runWithOverrides(command.run);

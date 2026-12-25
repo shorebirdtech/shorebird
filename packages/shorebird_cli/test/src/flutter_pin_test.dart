@@ -70,6 +70,8 @@ void main() {
       for (final value in [
         '3.38',
         '3.38.7',
+        '3.44-lts',
+        '3.44.9-lts.1',
         '3.47.9-sb.1',
         'b9b2390',
         'b9b23902966504a9778f4c07e3a3487fa84dcb2a',
@@ -79,14 +81,56 @@ void main() {
     });
 
     test('refuses ranges, x and channels', () {
-      for (final value in ['3.38.x', '^3.38.0', '>=3.38.0', 'stable', '3']) {
+      for (final value in [
+        '3.38.x',
+        '^3.38.0',
+        '>=3.38.0',
+        'stable',
+        '3',
+        'lts',
+        '3.44-lts.1',
+        '3.44-beta',
+      ]) {
         expect(pin(value).formatError, isNotNull, reason: value);
       }
     });
 
-    test('isPrefix is true only for major.minor', () {
+    test('isPrefix is true only for major.minor and an LTS line', () {
       expect(pin('3.38').isPrefix, isTrue);
+      expect(pin('3.44-lts').isPrefix, isTrue);
       expect(pin('3.38.7').isPrefix, isFalse);
+      expect(pin('3.44.9-lts.1').isPrefix, isFalse);
+    });
+
+    group('newestIn', () {
+      const versions = [
+        '3.4.9',
+        '3.44.8',
+        '3.44.9-lts.1',
+        '3.44.9-lts.2',
+        '3.44.9',
+        '3.47.9-lts.1',
+        '3.47.10-lts.1',
+      ];
+
+      test('is the newest stock version for major.minor', () {
+        expect(pin('3.44').newestIn(versions), equals('3.44.9'));
+      });
+
+      test('is the newest LTS build for an LTS line', () {
+        expect(pin('3.44-lts').newestIn(versions), equals('3.44.9-lts.2'));
+        expect(pin('3.47-lts').newestIn(versions), equals('3.47.10-lts.1'));
+      });
+
+      test('never crosses between stock and LTS', () {
+        expect(pin('3.47').newestIn(versions), isNull);
+        expect(pin('3.4-lts').newestIn(versions), isNull);
+      });
+    });
+
+    test('lineDescription names the line', () {
+      expect(pin('3.44').lineDescription, equals('3.44.x'));
+      expect(pin('3.44-lts').lineDescription, equals('3.44-lts'));
     });
 
     test('says where it came from', () {

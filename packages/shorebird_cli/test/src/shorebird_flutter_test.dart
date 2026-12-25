@@ -1536,11 +1536,15 @@ origin/flutter_release/3.10.6''';
         ).called(1);
       });
 
-      test('lists only full releases, sorted by version number', () async {
+      test('lists only full releases and LTS builds, sorted by version '
+          'number', () async {
         const output = '''
 origin/flutter_release/3.47.10
 origin/flutter_release/3.19.0-0.4.pre
 origin/flutter_release/3.47.9-sb.1
+origin/flutter_release/3.44.9-lts.10
+origin/flutter_release/3.44.9-lts.2
+origin/flutter_release/3.44.8
 origin/flutter_release/3.9.0
 origin/flutter_release/3.38.10-rc
 origin/flutter_release/3.47.9''';
@@ -1554,7 +1558,16 @@ origin/flutter_release/3.47.9''';
 
         await expectLater(
           runWithOverrides(shorebirdFlutter.getVersions),
-          completion(equals(['3.9.0', '3.47.9', '3.47.10'])),
+          completion(
+            equals([
+              '3.9.0',
+              '3.44.8',
+              '3.44.9-lts.2',
+              '3.44.9-lts.10',
+              '3.47.9',
+              '3.47.10',
+            ]),
+          ),
         );
       });
 
