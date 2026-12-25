@@ -84,8 +84,7 @@ class FlutterDownloadAccess {
       final reason = auth.unavailableCredentialsReason;
       logger.info(
         reason == null
-            ? 'Run: shorebird login\n'
-                  'In CI, set $shorebirdTokenEnvVar.'
+            ? _signInHint
             : [reason.message, ?reason.hint].join('\n'),
       );
       throw ProcessExit(ExitCode.noUser.code);
@@ -103,7 +102,11 @@ class FlutterDownloadAccess {
       throw ProcessExit(ExitCode.tempFail.code);
     } on _MintRefused catch (error) {
       logger.err('Could not check your access to Flutter $line: $error');
-      throw ProcessExit(ExitCode.software.code);
+      if (!error.isCredentialRefused) {
+        throw ProcessExit(ExitCode.software.code);
+      }
+      logger.info(_signInHint);
+      throw ProcessExit(ExitCode.noUser.code);
     }
 
     if (!_linesOf(token).contains(line)) {
@@ -117,6 +120,10 @@ class FlutterDownloadAccess {
     }
     _tokens[revision] = token;
   }
+
+  static const _signInHint =
+      'Run: shorebird login\n'
+      'In CI, set $shorebirdTokenEnvVar.';
 
   /// Whether the download host may be sent a token: Shorebird's own, never a
   /// `SHOREBIRD_DOWNLOAD_URL` mirror. A token from the dev auth service opens
@@ -156,10 +163,12 @@ class FlutterDownloadAccess {
       if (json case {'access_token': final String token}) return token;
       throw const _MintRefused('the auth service sent no token.');
     }
-    final description = json is Map
-        ? json['error_description'] ?? json['error']
-        : null;
-    throw _MintRefused('${description ?? response.statusCode}');
+    final error = json is Map ? json['error'] : null;
+    final description = json is Map ? json['error_description'] : null;
+    throw _MintRefused(
+      '${description ?? error ?? response.statusCode}',
+      isCredentialRefused: error == 'invalid_grant',
+    );
   }
 
   Future<http.Response> _exchange(String credential) async {
@@ -220,8 +229,12 @@ class _AuthUnreachable implements Exception {
 
 /// The auth service refused the exchange.
 class _MintRefused implements Exception {
-  const _MintRefused(this.message);
+  const _MintRefused(this.message, {this.isCredentialRefused = false});
   final String message;
+
+  /// Whether signing in again may help: the login or API key is no longer
+  /// good.
+  final bool isCredentialRefused;
   @override
   String toString() => message;
 }

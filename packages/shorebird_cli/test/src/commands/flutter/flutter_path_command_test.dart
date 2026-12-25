@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/cache_pruning.dart';
 import 'package:shorebird_cli/src/commands/commands.dart';
+import 'package:shorebird_cli/src/flutter_download_access.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
@@ -27,6 +28,7 @@ void main() {
     late Directory pinsDirectory;
 
     late ArgResults argResults;
+    late FlutterDownloadAccess flutterDownloadAccess;
     late ShorebirdLogger logger;
     late ShorebirdEnv shorebirdEnv;
     late ShorebirdFlutter shorebirdFlutter;
@@ -36,6 +38,7 @@ void main() {
       return runScoped(
         body,
         values: {
+          flutterDownloadAccessRef.overrideWith(() => flutterDownloadAccess),
           isJsonModeRef.overrideWith(() => json),
           loggerRef.overrideWith(() => logger),
           shorebirdEnvRef.overrideWith(() => shorebirdEnv),
@@ -67,6 +70,7 @@ void main() {
       requestedPath = p.join(tempDirectory.path, requestedRevision);
       pinsDirectory = Directory(p.join(tempDirectory.path, 'flutter_pins'));
       argResults = MockArgResults();
+      flutterDownloadAccess = MockFlutterDownloadAccess();
       logger = MockShorebirdLogger();
       shorebirdEnv = MockShorebirdEnv();
       shorebirdFlutter = MockShorebirdFlutter();
@@ -79,6 +83,8 @@ void main() {
 
       when(() => argResults['flutter-version']).thenReturn(null);
       when(() => argResults['install']).thenReturn(false);
+      when(() => argResults['download-token']).thenReturn(false);
+      when(() => flutterDownloadAccess.isGated(any())).thenReturn(false);
       when(() => argResults['upgrade-check']).thenReturn(false);
       when(() => argResults.rest).thenReturn([]);
       when(() => logger.level).thenReturn(Level.info);
@@ -547,6 +553,84 @@ flutter_version: $value
               revision: any(named: 'revision'),
             ),
           );
+        });
+      });
+
+      group('for a gated Flutter', () {
+        late ShorebirdEnv requestedEnv;
+
+        setUp(() {
+          File('shorebird.yaml').writeAsStringSync(
+            'flutter_version: 3.44.9-lts.2\n',
+          );
+          requestedEnv = MockShorebirdEnv();
+          when(() => requestedEnv.flutterRevision).thenReturn(
+            requestedRevision,
+          );
+          when(
+            () => shorebirdEnv.copyWith(
+              flutterRevisionOverride: requestedRevision,
+            ),
+          ).thenReturn(requestedEnv);
+          when(() => argResults['download-token']).thenReturn(true);
+          when(
+            () => flutterDownloadAccess.isGated(requestedRevision),
+          ).thenReturn(true);
+          // As the real one: only the requested Flutter has a token.
+          when(() => flutterDownloadAccess.token).thenAnswer(
+            (_) => read(shorebirdEnvRef).flutterRevision == requestedRevision
+                ? 'the-token'
+                : null,
+          );
+        });
+
+        test('prints the token on a second line, for the shims', () async {
+          final result = await runCommand();
+          expect(result.exitCode, equals(ExitCode.success.code));
+          expect(result.stdout, equals([requestedPath, 'the-token']));
+        });
+
+        test('writes no pin cache entry, so the shims ask again', () async {
+          await runCommand();
+          expect(pinsDirectory.existsSync(), isFalse);
+        });
+
+        test('prints only the path without --download-token', () async {
+          when(() => argResults['download-token']).thenReturn(false);
+          expect((await runCommand()).stdout, equals([requestedPath]));
+        });
+
+        test('prints only the path when there is no token', () async {
+          when(() => flutterDownloadAccess.token).thenReturn(null);
+          expect((await runCommand()).stdout, equals([requestedPath]));
+        });
+
+        test('leaves the token out of --json', () async {
+          final (:exitCode, :json) = await captureJson(
+            () => runWithOverrides(command.run, json: true),
+          );
+          expect(exitCode, equals(ExitCode.success.code));
+          expect('$json', isNot(contains('the-token')));
+        });
+
+        test("leaves the token out of the CLI's log file", () async {
+          final logFile = File(p.join(tempDirectory.path, 'test.log'))
+            ..createSync();
+          final captured = <String>[];
+          final realStdout = stdout;
+          await IOOverrides.runZoned(
+            () => runWithOverrides(command.run),
+            stdout: () => LoggingStdout(
+              baseStdOut: CapturingStdout(
+                baseStdOut: realStdout,
+                captured: captured,
+              ),
+              logFile: logFile,
+            ),
+          );
+          expect(captured, equals([requestedPath, 'the-token']));
+          expect(logFile.readAsStringSync(), contains(requestedPath));
+          expect(logFile.readAsStringSync(), isNot(contains('the-token')));
         });
       });
 

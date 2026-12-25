@@ -262,13 +262,13 @@ shorebird.yaml, then the version this Shorebird uses when building with
     } else {
       output.writeln(path);
       if (install && results['download-token'] == true) {
+        // Read outside the override: inside it, shorebirdEnv is the override.
+        final targetEnv = shorebirdEnv.copyWith(
+          flutterRevisionOverride: revision,
+        );
         final token = runScoped(
           () => flutterDownloadAccess.token,
-          values: {
-            shorebirdEnvRef.overrideWith(
-              () => shorebirdEnv.copyWith(flutterRevisionOverride: revision),
-            ),
-          },
+          values: {shorebirdEnvRef.overrideWith(() => targetEnv)},
         );
         // Straight to stdout: LoggingStdout copies what it writes to the
         // CLI's log file.

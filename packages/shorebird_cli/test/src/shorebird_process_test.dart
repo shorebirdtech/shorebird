@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:platform/testing.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/engine_config.dart';
+import 'package:shorebird_cli/src/flutter_download_access.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform.dart';
@@ -26,6 +27,7 @@ void main() {
     };
 
     late EngineConfig engineConfig;
+    late FlutterDownloadAccess flutterDownloadAccess;
     late ShorebirdLogger logger;
     late TestNativePlatform platform;
     late ProcessWrapper processWrapper;
@@ -39,6 +41,7 @@ void main() {
         () => body(),
         values: {
           engineConfigRef.overrideWith(() => engineConfig),
+          flutterDownloadAccessRef.overrideWith(() => flutterDownloadAccess),
           loggerRef.overrideWith(() => logger),
           platformRef.overrideWith(() => platform),
           shorebirdEnvRef.overrideWith(() => shorebirdEnv),
@@ -48,6 +51,7 @@ void main() {
 
     setUp(() {
       engineConfig = const EngineConfig.empty();
+      flutterDownloadAccess = MockFlutterDownloadAccess();
       logger = MockShorebirdLogger();
       platform = TestNativePlatform(operatingSystem: NativePlatform.linux);
       processWrapper = MockProcessWrapper();
@@ -230,6 +234,43 @@ void main() {
             workingDirectory: any(named: 'workingDirectory'),
           ),
         ).called(1);
+      });
+
+      group('with a download token', () {
+        setUp(() {
+          when(() => flutterDownloadAccess.token).thenReturn('the-token');
+        });
+
+        test('gives it to flutter in the environment', () async {
+          await runWithOverrides(
+            () => shorebirdProcess.run('flutter', ['--version']),
+          );
+          verify(
+            () => processWrapper.run(
+              any(),
+              ['--version'],
+              environment: {
+                ...flutterStorageBaseUrlEnv,
+                'SHOREBIRD_DOWNLOAD_TOKEN': 'the-token',
+              },
+              workingDirectory: any(named: 'workingDirectory'),
+            ),
+          ).called(1);
+          final logged = verify(() => logger.detail(captureAny())).captured;
+          expect(logged.join(), isNot(contains('the-token')));
+        });
+
+        test('gives it to nothing else', () async {
+          await runWithOverrides(() => shorebirdProcess.run('git', ['pull']));
+          verify(
+            () => processWrapper.run(
+              'git',
+              ['pull'],
+              environment: {},
+              workingDirectory: any(named: 'workingDirectory'),
+            ),
+          ).called(1);
+        });
       });
 
       test('does not replace flutter with our local flutter if'

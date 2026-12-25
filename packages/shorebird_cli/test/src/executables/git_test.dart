@@ -365,6 +365,33 @@ origin/flutter_release/3.10.6''';
         ).called(1);
       });
 
+      test('executes correct command w/pointsAt', () async {
+        when(() => processResult.stdout).thenReturn(output);
+        await runWithOverrides(
+          () => git.forEachRef(
+            pointsAt: 'revision',
+            pattern: pattern,
+            format: format,
+            directory: directory,
+          ),
+        );
+        verify(
+          () => process.run(
+            'git',
+            [
+              'for-each-ref',
+              '--points-at',
+              'revision',
+              '--format',
+              format,
+              pattern,
+            ],
+            workingDirectory: directory,
+            runInShell: false,
+          ),
+        ).called(1);
+      });
+
       test('throws ProcessException if process exits with error', () async {
         const error = 'oops';
         when(() => processResult.exitCode).thenReturn(ExitCode.software.code);

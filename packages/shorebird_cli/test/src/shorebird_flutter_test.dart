@@ -12,12 +12,14 @@ import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/artifact_builder/shorebird_tracer.dart';
 import 'package:shorebird_cli/src/cache_pruning.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
+import 'package:shorebird_cli/src/flutter_download_access.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_flutter.dart';
 import 'package:shorebird_cli/src/shorebird_process.dart';
+import 'package:shorebird_cli/src/third_party/flutter_tools/lib/flutter_tools.dart';
 import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
 import 'package:test/test.dart';
 
@@ -35,6 +37,7 @@ void main() {
     late Directory flutterDirectory;
     late Directory refsDirectory;
     late Directory pinsDirectory;
+    late FlutterDownloadAccess flutterDownloadAccess;
     late Git git;
     late ShorebirdLogger logger;
     late TestNativePlatform platform;
@@ -50,6 +53,7 @@ void main() {
       return runScoped(
         body,
         values: {
+          flutterDownloadAccessRef.overrideWith(() => flutterDownloadAccess),
           gitRef.overrideWith(() => git),
           loggerRef.overrideWith(() => logger),
           platformRef.overrideWith(() => platform),
@@ -67,6 +71,7 @@ void main() {
     setUp(() {
       shorebirdRoot = Directory.systemTemp.createTempSync();
       flutterDirectory = Directory(p.join(shorebirdRoot.path, 'flutter'));
+      flutterDownloadAccess = MockFlutterDownloadAccess();
       git = MockGit();
       logger = MockShorebirdLogger();
       progress = MockProgress();
@@ -118,6 +123,21 @@ void main() {
           pattern: any(named: 'pattern'),
         ),
       ).thenAnswer((_) async => 'origin/flutter_release/3.10.6');
+      // No branch's head, unless a test says so.
+      when(
+        () => git.forEachRef(
+          directory: any(named: 'directory'),
+          pointsAt: any(named: 'pointsAt', that: isNotNull),
+          format: any(named: 'format'),
+          pattern: any(named: 'pattern'),
+        ),
+      ).thenAnswer((_) async => '');
+      when(
+        () => flutterDownloadAccess.authorize(
+          revision: any(named: 'revision'),
+          isInstalled: any(named: 'isInstalled'),
+        ),
+      ).thenAnswer((_) async {});
       when(() => logger.progress(any())).thenReturn(progress);
       when(() => shorebirdEnv.flutterDirectory).thenReturn(flutterDirectory);
       refsDirectory = Directory(p.join(shorebirdRoot.path, 'flutter-refs'))
@@ -1432,6 +1452,76 @@ $revision
       });
     });
 
+    group('an LTS build', () {
+      const revision = 'lts-revision';
+
+      void headOf(String branches) {
+        when(
+          () => git.forEachRef(
+            directory: any(named: 'directory'),
+            pointsAt: revision,
+            format: any(named: 'format'),
+            pattern: 'refs/remotes/origin/flutter_release/*',
+          ),
+        ).thenAnswer((_) async => branches);
+      }
+
+      Future<String?> version() => runWithOverrides(
+        () => shorebirdFlutter.getVersionForRevision(flutterRevision: revision),
+      );
+
+      Future<String?> line() => runWithOverrides(
+        () => shorebirdFlutter.ltsLineForRevision(revision),
+      );
+
+      test('is named by the branch it heads, not a later build that '
+          'contains it', () async {
+        headOf('origin/flutter_release/3.44.9-lts.2');
+        when(
+          () => git.forEachRef(
+            directory: any(named: 'directory'),
+            contains: revision,
+            format: any(named: 'format'),
+            pattern: any(named: 'pattern'),
+          ),
+        ).thenAnswer(
+          (_) async =>
+              'origin/flutter_release/3.44.9-lts.10\n'
+              'origin/flutter_release/3.44.9-lts.2',
+        );
+        expect(await version(), equals('3.44.9-lts.2'));
+      });
+
+      test('is on its line', () async {
+        headOf('origin/flutter_release/3.44.9-lts.2');
+        expect(await line(), equals('3.44-lts'));
+      });
+
+      test('is not a stock, side or unknown version', () async {
+        for (final branches in [
+          'origin/flutter_release/3.44.9',
+          'origin/flutter_release/3.47.9-sb.1',
+          'origin/flutter_release/not-a-version',
+          '',
+        ]) {
+          headOf(branches);
+          expect(await line(), isNull, reason: branches);
+        }
+      });
+
+      test('is not a commit git does not know', () async {
+        when(
+          () => git.forEachRef(
+            directory: any(named: 'directory'),
+            pointsAt: revision,
+            format: any(named: 'format'),
+            pattern: any(named: 'pattern'),
+          ),
+        ).thenThrow(const ProcessException('git', ['for-each-ref']));
+        expect(await line(), isNull);
+      });
+    });
+
     group('getVersion', () {
       group('when getVersionString returns null', () {
         setUp(() {
@@ -1685,6 +1775,44 @@ origin/flutter_release/3.47.9''';
         );
         precacheStamp = File(
           p.join(targetDirectory.path, ShorebirdFlutter.precacheStampName),
+        );
+      });
+
+      test('gets download access for a Flutter already installed, whose '
+          'builds download more', () async {
+        createCheckout();
+        precacheStamp.createSync();
+        await runWithOverrides(
+          () => shorebirdFlutter.installRevision(revision: revision),
+        );
+        verify(
+          () => flutterDownloadAccess.authorize(
+            revision: revision,
+            isInstalled: true,
+          ),
+        ).called(1);
+      });
+
+      test('installs nothing without download access', () async {
+        when(
+          () => flutterDownloadAccess.authorize(
+            revision: revision,
+            isInstalled: false,
+          ),
+        ).thenThrow(ProcessExit(ExitCode.noPerm.code));
+        await expectLater(
+          runWithOverrides(
+            () => shorebirdFlutter.installRevision(revision: revision),
+          ),
+          throwsA(isA<ProcessExit>()),
+        );
+        expect(targetDirectory.existsSync(), isFalse);
+        verifyNever(
+          () => git.clone(
+            url: any(named: 'url'),
+            outputDirectory: any(named: 'outputDirectory'),
+            args: any(named: 'args'),
+          ),
         );
       });
 
