@@ -11,6 +11,7 @@ import 'package:pub_semver/pub_semver.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/artifact_builder/shorebird_tracer.dart';
 import 'package:shorebird_cli/src/cache_pruning.dart';
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/flutter_download_access.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
@@ -1484,6 +1485,29 @@ $revision
       );
     });
 
+    test('a stock commit is not named by an LTS branch cut from it', () async {
+      when(
+        () => git.forEachRef(
+          directory: any(named: 'directory'),
+          contains: 'moved-on',
+          format: any(named: 'format'),
+          pattern: any(named: 'pattern'),
+        ),
+      ).thenAnswer(
+        (_) async =>
+            'origin/flutter_release/3.44.10-lts.1\n'
+            'origin/flutter_release/3.44.9',
+      );
+      expect(
+        await runWithOverrides(
+          () => shorebirdFlutter.getVersionForRevision(
+            flutterRevision: 'moved-on',
+          ),
+        ),
+        equals('3.44.9'),
+      );
+    });
+
     group('accessLine', () {
       const revision = 'some-revision';
 
@@ -1520,6 +1544,27 @@ $revision
           "access_line: '3.44-lts'",
         ]) {
           expect(lineOf('$stock$value'), equals('3.44-lts'), reason: value);
+        }
+      });
+
+      test('fails, rather than read as stock, when it cannot be read', () {
+        for (final value in [
+          'access_line: 3.44-LTS',
+          'access_line : 3.44-lts',
+          '"access_line": 3.44-lts',
+          'access_line:',
+        ]) {
+          expect(
+            () => lineOf('$stock$value\n'),
+            throwsA(
+              isA<CommandError>().having(
+                (e) => e.message,
+                'message',
+                contains('access_line'),
+              ),
+            ),
+            reason: value,
+          );
         }
       });
 

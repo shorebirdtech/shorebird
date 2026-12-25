@@ -10,6 +10,7 @@ import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/artifact_builder/legacy_flutter_jar.dart';
 import 'package:shorebird_cli/src/artifact_builder/shorebird_tracer.dart';
 import 'package:shorebird_cli/src/cache_pruning.dart';
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/extensions/version.dart';
 import 'package:shorebird_cli/src/flutter_download_access.dart';
@@ -1151,10 +1152,14 @@ class ShorebirdFlutter {
     var result = await refs(pointsAt: flutterRevision);
     if (result.isEmpty) result = await refs(contains: flutterRevision);
 
-    return LineSplitter.split(result)
-        .map((e) => e.replaceFirst('origin/flutter_release/', ''))
-        .toList()
-        .firstOrNull;
+    final versions = LineSplitter.split(
+      result,
+    ).map((e) => e.replaceFirst('origin/flutter_release/', '')).toList();
+    // An LTS branch also contains the stock commits it is cut from.
+    return versions
+            .where((version) => tryParseVersion(version)?.ltsLine == null)
+            .firstOrNull ??
+        versions.firstOrNull;
   }
 
   /// The gated line installed Flutter [revision] is a build of, such as
@@ -1163,6 +1168,9 @@ class ShorebirdFlutter {
   /// Read from the `access_line` in its checkout, which is also what has its
   /// engine published where only accounts with access can download it. Not
   /// from its version: branches move, and may name a build only later.
+  ///
+  /// Throws a [CommandError] for an `access_line` it can't read: taken for a
+  /// stock Flutter, its downloads would be refused with no reason given.
   String? accessLine({required String revision}) {
     final template = File(
       p.join(
@@ -1173,13 +1181,26 @@ class ShorebirdFlutter {
       ),
     );
     if (!template.existsSync()) return null;
-    return _accessLinePattern.firstMatch(template.readAsStringSync())?[1];
+    final text = template.readAsStringSync();
+    final line = _accessLinePattern.firstMatch(text)?[1];
+    if (line == null && _accessLineKeyPattern.hasMatch(text)) {
+      throw CommandError(
+        message: "Couldn't read access_line in ${template.path}.",
+        exitCode: ExitCode.software,
+      );
+    }
+    return line;
   }
 
   /// A top-level `access_line`, matched as text: the template has
   /// placeholders, so it isn't YAML yet.
   static final _accessLinePattern = RegExp(
     r'''^access_line:[ \t]*["']?(\d+\.\d+-[a-z]+)["']?[ \t]*(?:#.*)?\r?$''',
+    multiLine: true,
+  );
+
+  static final _accessLineKeyPattern = RegExp(
+    r'''^["']?access_line["']?[ \t]*:''',
     multiLine: true,
   );
 
