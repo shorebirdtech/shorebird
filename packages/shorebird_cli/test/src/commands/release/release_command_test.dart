@@ -3183,8 +3183,8 @@ void main() {
       });
 
       test('builds with its newest LTS build', () async {
-        when(() => shorebirdFlutter.getLtsVersions()).thenAnswer(
-          (_) async => ['3.44.9-lts.1', '3.44.9-lts.2'],
+        when(() => shorebirdFlutter.getVersions()).thenAnswer(
+          (_) async => ['3.44.9-lts.1', '3.44.9-lts.2', '3.44.9'],
         );
         await runWithOverrides(command.run);
 
@@ -3195,8 +3195,8 @@ void main() {
 
       test('fails naming the line when Shorebird serves none', () async {
         when(
-          () => shorebirdFlutter.getLtsVersions(),
-        ).thenAnswer((_) async => []);
+          () => shorebirdFlutter.getVersions(),
+        ).thenAnswer((_) async => ['3.44.9']);
         await expectLater(
           runWithOverrides(command.run),
           throwsA(

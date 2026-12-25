@@ -1132,32 +1132,36 @@ class ShorebirdFlutter {
     required String flutterRevision,
   }) async {
     final directory = await _gitDirectory();
-    for (final prefix in [_releaseBranches, _ltsBranches]) {
-      // An `-lts` branch also contains the commits it is based on, stock ones
-      // and earlier `-lts` builds, so it only names its head.
-      final isLts = prefix == _ltsBranches;
-      final result = await git.forEachRef(
-        contains: isLts ? null : flutterRevision,
-        pointsAt: isLts ? flutterRevision : null,
-        format: '%(refname:short)',
-        pattern: 'refs/remotes/origin/$prefix*',
-        directory: directory,
-      );
-      final branch = LineSplitter.split(result).firstOrNull;
-      if (branch != null) return branch.replaceFirst('origin/$prefix', '');
-    }
-    return null;
+    Future<String> refs({String? contains, String? pointsAt}) => git.forEachRef(
+      contains: contains,
+      pointsAt: pointsAt,
+      format: '%(refname:short)',
+      pattern: 'refs/remotes/origin/flutter_release/*',
+      directory: directory,
+    );
+    // The branch whose head it is first: an LTS build cut on top of an
+    // earlier one contains that one's commit too.
+    var result = await refs(pointsAt: flutterRevision);
+    if (result.isEmpty) result = await refs(contains: flutterRevision);
+
+    return LineSplitter.split(result)
+        .map((e) => e.replaceFirst('origin/flutter_release/', ''))
+        .toList()
+        .firstOrNull;
   }
 
-  /// The `-lts` line [revision] is a build of, such as `3.44-lts`, or null
-  /// when it isn't one.
+  /// The Flutter LTS line [revision] is a build of, such as `3.44-lts`, or
+  /// null when it isn't one.
+  ///
+  /// Only the tip of an LTS build's branch is that build: the branch also
+  /// contains the stock commits it is based on.
   Future<String?> ltsLineForRevision(String revision) async {
     final String result;
     try {
       result = await git.forEachRef(
         pointsAt: revision,
         format: '%(refname:short)',
-        pattern: 'refs/remotes/origin/$_ltsBranches*',
+        pattern: 'refs/remotes/origin/flutter_release/*',
         directory: await _gitDirectory(revision: revision),
       );
     } on ProcessException catch (error) {
@@ -1166,7 +1170,7 @@ class ShorebirdFlutter {
       return null;
     }
     return LineSplitter.split(result)
-        .map((ref) => ref.replaceFirst('origin/$_ltsBranches', ''))
+        .map((ref) => ref.replaceFirst('origin/flutter_release/', ''))
         .map((name) => tryParseVersion(name)?.ltsLine)
         .nonNulls
         .firstOrNull;
@@ -1322,12 +1326,9 @@ class ShorebirdFlutter {
     String version,
     Future<String> Function() gitDirectory,
   ) async {
-    final prefix = _ltsVersionPattern.hasMatch(version)
-        ? _ltsBranches
-        : _releaseBranches;
     try {
       final result = await git.revParse(
-        revision: 'refs/remotes/origin/$prefix$version',
+        revision: 'refs/remotes/origin/flutter_release/$version',
         directory: await gitDirectory(),
       );
       return LineSplitter.split(result).toList().firstOrNull;
@@ -1339,55 +1340,30 @@ class ShorebirdFlutter {
   /// Get the list of Flutter versions for the given [revision], oldest
   /// first.
   ///
-  /// Only full releases (`X.Y.Z`) are listed. Branches with a suffix, such as
-  /// side versions (`3.47.9-sb.1`), release candidates (`3.38.10-rc`) or
-  /// upstream pre-releases, stay usable by name with `--flutter-version` but
+  /// Only full releases (`X.Y.Z`) and Flutter LTS builds (`X.Y.Z-lts.N`) are
+  /// listed. Branches with another suffix, such as side versions
+  /// (`3.47.9-sb.1`), release candidates (`3.38.10-rc`) or upstream
+  /// pre-releases, stay usable by name with `--flutter-version` but
   /// aren't offered here. Versions are sorted by version number, not by name,
   /// so `3.47.10` comes after `3.47.9`.
   Future<List<String>> getVersions({String? revision}) async =>
       _getVersions(await _gitDirectory(revision: revision));
 
-  /// The `X.Y.Z-lts.N` versions, oldest first, for resolving a pin that names
-  /// their line. Never for display: no list, suggestion or hint names them.
-  Future<List<String>> getLtsVersions() async =>
-      _getVersions(await _gitDirectory(), lts: true);
-
-  /// Like [getLtsVersions], but reads only a git directory already on disk,
-  /// as [getInstalledVersions] does. Returns null when there is none.
-  Future<List<String>?> getInstalledLtsVersions() async {
-    final directory = _gitDirectoryOnDisk();
-    if (directory == null) return null;
-    return _getVersions(directory, lts: true);
-  }
-
-  Future<List<String>> _getVersions(
-    String directory, {
-    bool lts = false,
-  }) async {
-    final (prefix, pattern) = lts
-        ? (_ltsBranches, _ltsVersionPattern)
-        : (_releaseBranches, _fullReleasePattern);
+  Future<List<String>> _getVersions(String directory) async {
     final result = await git.forEachRef(
       format: '%(refname:short)',
-      pattern: 'refs/remotes/origin/$prefix*',
+      pattern: 'refs/remotes/origin/flutter_release/*',
       directory: directory,
     );
     final versions = <Version>[];
     for (final line in LineSplitter.split(result)) {
-      final name = line.replaceFirst('origin/$prefix', '');
-      if (!pattern.hasMatch(name)) continue;
+      final name = line.replaceFirst('origin/flutter_release/', '');
+      if (!_listedVersionPattern.hasMatch(name)) continue;
       versions.add(Version.parse(name));
     }
     versions.sort();
     return versions.map((v) => v.toString()).toList();
   }
 
-  /// Where the fork keeps each version's branch: `-lts` ones apart, since older
-  /// CLIs list every branch under `flutter_release/`.
-  static const _releaseBranches = 'flutter_release/';
-  static const _ltsBranches = 'flutter_lts/';
-
-  static final _fullReleasePattern = RegExp(r'^\d+\.\d+\.\d+$');
-
-  static final _ltsVersionPattern = RegExp(r'^\d+\.\d+\.\d+-lts\.\d+$');
+  static final _listedVersionPattern = RegExp(r'^\d+\.\d+\.\d+(-lts\.\d+)?$');
 }

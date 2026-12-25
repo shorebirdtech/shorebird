@@ -865,9 +865,7 @@ Flutter, it must equal the version of the app that embeds the module.''',
     await _fetchRemoteRefsOnce();
     final List<String> versions;
     try {
-      versions = pin.isLtsLine
-          ? await shorebirdFlutter.getLtsVersions()
-          : await shorebirdFlutter.getVersions();
+      versions = await shorebirdFlutter.getVersions();
     } on Exception catch (error) {
       throw CommandError(
         message: 'Unable to list Flutter versions to resolve $pin: $error',

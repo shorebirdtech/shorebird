@@ -1,11 +1,13 @@
 import 'dart:io';
 
 import 'package:mason_logger/mason_logger.dart';
+import 'package:pub_semver/pub_semver.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/cache_pruning.dart';
 import 'package:shorebird_cli/src/flutter_download_access.dart';
 import 'package:shorebird_cli/src/flutter_pin.dart';
 import 'package:shorebird_cli/src/flutter_pin_cache.dart';
+import 'package:shorebird_cli/src/flutter_version_constraints.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
@@ -301,7 +303,12 @@ shorebird.yaml, then the version this Shorebird uses when building with
         exitCode: ExitCode.software.code,
       );
     }
-    if (resolved == null || versions.isEmpty) {
+    // The newest stock version: an LTS build isn't an upgrade from one.
+    // getVersions lists oldest first.
+    final newest = versions
+        .where((version) => Version.parse(version).ltsLine == null)
+        .lastOrNull;
+    if (resolved == null || newest == null) {
       final fromYaml = pin.source == FlutterPinSource.flag
           ? ''
           : ' (${pin.sourceDescription})';
@@ -312,8 +319,6 @@ shorebird.yaml, then the version this Shorebird uses when building with
         exitCode: ExitCode.software.code,
       );
     }
-    // getVersions lists oldest first.
-    final newest = versions.last;
     if (isJsonMode) {
       emitJsonSuccess({'version': resolved.version, 'newest_version': newest});
     } else {
@@ -351,12 +356,9 @@ shorebird.yaml, then the version this Shorebird uses when building with
   }) async {
     var version = pin.value;
     if (pin.isPrefix) {
-      final versions = switch ((pin.isLtsLine, fetched)) {
-        (false, true) => await shorebirdFlutter.getVersions(),
-        (false, false) => await shorebirdFlutter.getInstalledVersions(),
-        (true, true) => await shorebirdFlutter.getLtsVersions(),
-        (true, false) => await shorebirdFlutter.getInstalledLtsVersions(),
-      };
+      final versions = fetched
+          ? await shorebirdFlutter.getVersions()
+          : await shorebirdFlutter.getInstalledVersions();
       final newest = pin.newestIn(versions ?? const []);
       if (newest == null) return null;
       version = newest;
