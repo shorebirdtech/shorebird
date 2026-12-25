@@ -4,6 +4,7 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:pub_semver/pub_semver.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/cache_pruning.dart';
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/flutter_download_access.dart';
 import 'package:shorebird_cli/src/flutter_pin.dart';
 import 'package:shorebird_cli/src/flutter_pin_cache.dart';
@@ -235,6 +236,14 @@ shorebird.yaml, then the version this Shorebird uses when building with
         await shorebirdFlutter.ensureLegacyFlutterJarArtifacts(
           revision: revision,
           runPubGet: false,
+        );
+      } on CommandError catch (error) {
+        // Reported here, not by the runner: only the path may go to stdout.
+        return reportError(
+          message: error.message,
+          hint: error.hint,
+          code: error.code,
+          exitCode: error.exitCode,
         );
       } on Exception {
         // installRevision has already said what failed.

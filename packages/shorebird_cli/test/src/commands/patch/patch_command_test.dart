@@ -3878,6 +3878,23 @@ A patch cannot change the Flutter version a release was built with. To fix this,
           exitsWithCode(ExitCode.software),
         );
       });
+
+      test('reports why an install was refused, as it was', () async {
+        final refusal = CommandError(
+          message: 'No access.',
+          exitCode: ExitCode.noPerm,
+        );
+        when(
+          () => shorebirdFlutter.installRevisionForBuild(
+            revision: any(named: 'revision'),
+            releaseType: any(named: 'releaseType'),
+          ),
+        ).thenThrow(refusal);
+        await expectLater(
+          () => runWithOverrides(command.run),
+          throwsA(same(refusal)),
+        );
+      });
     });
 
     group('when the patcher requires --release-version', () {

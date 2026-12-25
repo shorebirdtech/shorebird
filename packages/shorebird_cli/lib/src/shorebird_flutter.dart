@@ -1131,49 +1131,69 @@ class ShorebirdFlutter {
   Future<String?> getVersionForRevision({
     required String flutterRevision,
   }) async {
-    final directory = await _gitDirectory();
-    Future<String> refs({String? contains, String? pointsAt}) => git.forEachRef(
-      contains: contains,
-      pointsAt: pointsAt,
-      format: '%(refname:short)',
-      pattern: 'refs/remotes/origin/flutter_release/*',
-      directory: directory,
-    );
-    // The branch whose head it is first: an LTS build cut on top of an
-    // earlier one contains that one's commit too.
-    var result = await refs(pointsAt: flutterRevision);
-    if (result.isEmpty) result = await refs(contains: flutterRevision);
-
-    return LineSplitter.split(result)
-        .map((e) => e.replaceFirst('origin/flutter_release/', ''))
-        .toList()
-        .firstOrNull;
+    return _versionOf(flutterRevision, directory: await _gitDirectory());
   }
 
   /// The Flutter LTS line [revision] is a build of, such as `3.44-lts`, or
   /// null when it isn't one.
-  ///
-  /// Only the tip of an LTS build's branch is that build: the branch also
-  /// contains the stock commits it is based on.
   Future<String?> ltsLineForRevision(String revision) async {
-    final String result;
+    final String? version;
     try {
-      result = await git.forEachRef(
-        pointsAt: revision,
-        format: '%(refname:short)',
-        pattern: 'refs/remotes/origin/flutter_release/*',
-        directory: await _gitDirectory(revision: revision),
+      version = await _versionOf(
+        revision,
+        directory: await _directoryKnowing(revision),
       );
     } on ProcessException catch (error) {
-      // No ref can point at a commit this clone doesn't have.
+      // No branch can contain a commit this clone doesn't have.
       logger.detail('Failed to look up Flutter $revision: $error');
       return null;
     }
-    return LineSplitter.split(result)
-        .map((ref) => ref.replaceFirst('origin/flutter_release/', ''))
-        .map((name) => tryParseVersion(name)?.ltsLine)
-        .nonNulls
-        .firstOrNull;
+    return version == null ? null : tryParseVersion(version)?.ltsLine;
+  }
+
+  /// The version [revision] is, by the release branches in [directory]: the
+  /// one it is the head of, else one that contains it, since a branch moves
+  /// when Shorebird ships a fix to its version.
+  ///
+  /// A stock version wins over an LTS build: an LTS branch is cut from a
+  /// stock one, so it contains that one's commits too.
+  Future<String?> _versionOf(
+    String revision, {
+    required String directory,
+  }) async {
+    Future<List<String>> versions({String? contains, String? pointsAt}) async {
+      final refs = await git.forEachRef(
+        contains: contains,
+        pointsAt: pointsAt,
+        format: '%(refname:short)',
+        pattern: 'refs/remotes/origin/flutter_release/*',
+        directory: directory,
+      );
+      return LineSplitter.split(
+        refs,
+      ).map((ref) => ref.replaceFirst('origin/flutter_release/', '')).toList();
+    }
+
+    var found = await versions(pointsAt: revision);
+    if (found.isEmpty) found = await versions(contains: revision);
+    return found
+            .where((version) => tryParseVersion(version)?.ltsLine == null)
+            .firstOrNull ??
+        found.firstOrNull;
+  }
+
+  /// A git directory that has [revision]: its own checkout, else the active
+  /// Flutter's, so that looking up a revision about to be installed clones
+  /// nothing when that one knows it, else [_gitDirectory]'s.
+  Future<String> _directoryKnowing(String revision) async {
+    if (!isInstalled(revision: revision) &&
+        isInstalled(revision: shorebirdEnv.flutterRevision)) {
+      final active = _workingDirectory();
+      if (await _hasCommit(directory: active, revision: revision)) {
+        return active;
+      }
+    }
+    return _gitDirectory(revision: revision);
   }
 
   /// Pattern for a valid git hash (4-40 hex characters).

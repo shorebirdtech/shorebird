@@ -315,7 +315,12 @@ $stderr''');
       // shorebird.ps1, which run Flutter to fetch artifacts the first time.
       return {
         'FLUTTER_STORAGE_BASE_URL': shorebirdEnv.downloadUrl,
-        downloadTokenEnvVar: ?flutterDownloadAccess.token,
+        // Empty, which is unset to Flutter, in place of a token inherited
+        // from an outer run: that one may be stale, or this run's storage
+        // host one that must not get it.
+        downloadTokenEnvVar:
+            ?flutterDownloadAccess.token ??
+            (platform.environment.containsKey(downloadTokenEnvVar) ? '' : null),
       };
     }
 

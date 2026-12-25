@@ -1207,6 +1207,14 @@ void main() {
           expect(requests, equals(expected));
         });
 
+        test('knows the download host from one that looks like it', () {
+          String? path(String url) =>
+              runWithOverrides(() => pathOnDownloadHost(url));
+          expect(path('https://download.shorebird.dev/a/b'), equals('a/b'));
+          expect(path('https://download.shorebird.dev.evil.com/a'), isNull);
+          expect(path('http://download.shorebird.dev/a'), isNull);
+        });
+
         test('sends the download token to the download host only', () async {
           when(() => flutterDownloadAccess.token).thenReturn('the-token');
           setOperatingSystem(NativePlatform.linux);

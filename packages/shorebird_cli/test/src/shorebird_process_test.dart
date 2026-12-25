@@ -53,7 +53,10 @@ void main() {
       engineConfig = const EngineConfig.empty();
       flutterDownloadAccess = MockFlutterDownloadAccess();
       logger = MockShorebirdLogger();
-      platform = TestNativePlatform(operatingSystem: NativePlatform.linux);
+      platform = TestNativePlatform(
+        environment: {},
+        operatingSystem: NativePlatform.linux,
+      );
       processWrapper = MockProcessWrapper();
       runProcessResult = MockProcessResult();
       startProcess = MockProcess();
@@ -258,6 +261,37 @@ void main() {
           ).called(1);
           final logged = verify(() => logger.detail(captureAny())).captured;
           expect(logged.join(), isNot(contains('the-token')));
+        });
+
+        test('replaces one inherited from an outer run', () async {
+          platform = platform.copyWith(
+            environment: {'SHOREBIRD_DOWNLOAD_TOKEN': 'outer-token'},
+          );
+          Future<Map<String, String>> environment() async {
+            await runWithOverrides(
+              () => shorebirdProcess.run('flutter', ['--version']),
+            );
+            return verify(
+                  () => processWrapper.run(
+                    any(),
+                    ['--version'],
+                    environment: captureAny(named: 'environment'),
+                    workingDirectory: any(named: 'workingDirectory'),
+                  ),
+                ).captured.single
+                as Map<String, String>;
+          }
+
+          expect(
+            await environment(),
+            containsPair('SHOREBIRD_DOWNLOAD_TOKEN', 'the-token'),
+          );
+          // Empty is unset to Flutter.
+          when(() => flutterDownloadAccess.token).thenReturn(null);
+          expect(
+            await environment(),
+            containsPair('SHOREBIRD_DOWNLOAD_TOKEN', ''),
+          );
         });
 
         test('gives it to nothing else', () async {

@@ -54,6 +54,8 @@ Defaults to the version this Shorebird uses when building with
     final revision = await _resolveRevision();
     try {
       await shorebirdFlutter.installRevision(revision: revision);
+    } on CommandError {
+      rethrow;
     } on Exception {
       // installRevision has already reported what failed.
       return ExitCode.software.code;

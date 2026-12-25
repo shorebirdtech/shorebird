@@ -33,6 +33,9 @@
 # gets them as it gets any command.
 
 unset CDPATH
+# An outer run's, which may be stale or for another download host. A Flutter
+# that needs one gets its own (see shim_exec_resolved).
+unset SHOREBIRD_DOWNLOAD_TOKEN
 
 # Prints flutter_version from the nearest shorebird.yaml, walking up from the
 # working directory with symlinks resolved, as the CLI's findFlutterPin

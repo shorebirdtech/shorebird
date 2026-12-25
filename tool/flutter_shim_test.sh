@@ -235,7 +235,9 @@ case_pin_download_token() {
     expect_env "TOKEN=a.download-token"
   done
   rm "$sb/token"
-  PATH="$sb/bin:$system_path" run "$sb/bin/flutter" --version
+  # Nor does an outer run's token reach a Flutter that has none.
+  PATH="$sb/bin:$system_path" SHOREBIRD_DOWNLOAD_TOKEN=outer \
+    run "$sb/bin/flutter" --version
   expect_ran "pinned flutter --version"
   ! grep -q "^TOKEN=" <<< "$out" || fail "set a token the CLI didn't print"
 }

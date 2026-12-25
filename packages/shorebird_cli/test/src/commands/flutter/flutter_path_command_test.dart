@@ -6,6 +6,7 @@ import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as p;
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/cache_pruning.dart';
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/commands/commands.dart';
 import 'package:shorebird_cli/src/flutter_download_access.dart';
 import 'package:shorebird_cli/src/json_output.dart';
@@ -603,6 +604,27 @@ flutter_version: $value
         test('prints only the path when there is no token', () async {
           when(() => flutterDownloadAccess.token).thenReturn(null);
           expect((await runCommand()).stdout, equals([requestedPath]));
+        });
+
+        test('says why it was refused, as the refusal exits', () async {
+          when(
+            () => shorebirdFlutter.installRevision(
+              revision: any(named: 'revision'),
+            ),
+          ).thenThrow(
+            CommandError(
+              message: 'No access.',
+              hint: 'Ask for it.',
+              exitCode: ExitCode.noPerm,
+            ),
+          );
+          final result = await runCommand();
+          expect(result.exitCode, equals(ExitCode.noPerm.code));
+          expect(result.stdout, isEmpty);
+          final (:exitCode, :error) = await runJsonError();
+          expect(exitCode, equals(ExitCode.noPerm.code));
+          expect(error['message'], equals('No access.'));
+          expect(error['hint'], equals('Ask for it.'));
         });
 
         test('leaves the token out of --json', () async {

@@ -1522,6 +1522,121 @@ $revision
       });
     });
 
+    group('version lookups, with real git', () {
+      late Directory active;
+
+      String run(Directory directory, List<String> args) {
+        final result = Process.runSync('git', [
+          '-c',
+          'user.name=t',
+          '-c',
+          'user.email=t@example.com',
+          ...args,
+        ], workingDirectory: directory.path);
+        expect(result.exitCode, equals(0), reason: '${result.stderr}');
+        return (result.stdout as String).trim();
+      }
+
+      /// A Flutter checkout installed as [revision], with an empty history.
+      Directory checkout(String revision) {
+        final directory = Directory(p.join(shorebirdRoot.path, revision));
+        File(
+          p.join(directory.path, 'bin', 'flutter'),
+        ).createSync(recursive: true);
+        run(directory, ['init', '-q']);
+        return directory;
+      }
+
+      String commit(Directory directory) {
+        run(directory, ['commit', '-q', '--allow-empty', '-m', 'c']);
+        return run(directory, ['rev-parse', 'HEAD']);
+      }
+
+      void branch(Directory directory, String version, String commit) => run(
+        directory,
+        ['update-ref', 'refs/remotes/origin/flutter_release/$version', commit],
+      );
+
+      Future<(String?, String?)> lookUp(String revision) => runWithOverrides(
+        () async => (
+          await shorebirdFlutter.getVersionForRevision(
+            flutterRevision: revision,
+          ),
+          await shorebirdFlutter.ltsLineForRevision(revision),
+        ),
+      );
+
+      setUp(() {
+        final realProcess = ShorebirdProcess();
+        process = realProcess;
+        git = runScoped(
+          Git.new,
+          values: {processRef.overrideWith(() => realProcess)},
+        );
+        active = checkout(flutterRevision);
+        // No version index, and no way to clone one: a lookup of a commit the
+        // active Flutter knows must not need it.
+        refsDirectory.deleteSync();
+        when(
+          () => shorebirdEnv.flutterGitUrl,
+        ).thenReturn(p.join(shorebirdRoot.path, 'no-such-repository'));
+      });
+
+      test('tell each build on a line from the ones it is cut from', () async {
+        final stock = commit(active);
+        final lts1 = commit(active);
+        final lts2 = commit(active);
+        branch(active, '3.44.9', stock);
+        branch(active, '3.44.9-lts.1', lts1);
+        branch(active, '3.44.9-lts.10', lts2);
+        expect(await lookUp(stock), equals(('3.44.9', null)));
+        expect(await lookUp(lts1), equals(('3.44.9-lts.1', '3.44-lts')));
+        expect(await lookUp(lts2), equals(('3.44.9-lts.10', '3.44-lts')));
+      });
+
+      test('still know a build whose branch has moved on', () async {
+        final stock = commit(active);
+        final built = commit(active);
+        final fixed = commit(active);
+        branch(active, '3.44.9', stock);
+        branch(active, '3.44.9-lts.1', fixed);
+        expect(await lookUp(built), equals(('3.44.9-lts.1', '3.44-lts')));
+      });
+
+      test('take a commit both a stock and an LTS branch head as '
+          'stock', () async {
+        final stock = commit(active);
+        branch(active, '3.44.9', stock);
+        branch(active, '3.44.10-lts.1', stock);
+        expect(await lookUp(stock), equals(('3.44.9', null)));
+      });
+
+      test("read an installed Flutter's own branches, which the active one "
+          'may lack', () async {
+        commit(active);
+        final other = checkout('other');
+        final built = commit(other);
+        branch(other, '3.44.9-lts.1', built);
+        other.renameSync(p.join(shorebirdRoot.path, built));
+        expect(
+          await runWithOverrides(
+            () => shorebirdFlutter.ltsLineForRevision(built),
+          ),
+          equals('3.44-lts'),
+        );
+      });
+
+      test('are of no line for a commit nothing knows', () async {
+        commit(active);
+        expect(
+          await runWithOverrides(
+            () => shorebirdFlutter.ltsLineForRevision('0' * 40),
+          ),
+          isNull,
+        );
+      });
+    });
+
     group('getVersion', () {
       group('when getVersionString returns null', () {
         setUp(() {

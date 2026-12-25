@@ -442,8 +442,7 @@ abstract class CachedArtifact {
       rethrow;
     }
     final request = http.Request('GET', Uri.parse(url));
-    // Not for bundletool, which another host serves.
-    if (url.startsWith('${shorebirdEnv.downloadUrl}/')) {
+    if (pathOnDownloadHost(url) != null) {
       if (flutterDownloadAccess.token case final token?) {
         request.headers[HttpHeaders.authorizationHeader] = 'Bearer $token';
       }
