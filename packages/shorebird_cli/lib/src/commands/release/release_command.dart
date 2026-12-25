@@ -859,13 +859,15 @@ Flutter, it must equal the version of the app that embeds the module.''',
     return _resolvedFlutterVersionArg = version;
   }
 
-  /// The newest Flutter Shorebird serves that [pin], a `major.minor`
-  /// prefix, covers.
+  /// The newest Flutter Shorebird serves on the line [pin] names (see
+  /// [FlutterPin.isPrefix]).
   Future<String> _resolvePrefix(FlutterPin pin) async {
     await _fetchRemoteRefsOnce();
     final List<String> versions;
     try {
-      versions = await shorebirdFlutter.getVersions();
+      versions = pin.isLtsLine
+          ? await shorebirdFlutter.getLtsVersions()
+          : await shorebirdFlutter.getVersions();
     } on Exception catch (error) {
       throw CommandError(
         message: 'Unable to list Flutter versions to resolve $pin: $error',
@@ -873,11 +875,11 @@ Flutter, it must equal the version of the app that embeds the module.''',
         exitCode: ExitCode.software,
       );
     }
-    final matching = versions.where((v) => v.startsWith('${pin.value}.'));
-    if (matching.isEmpty) {
+    final newest = pin.newestIn(versions);
+    if (newest == null) {
       throw CommandError(
         message:
-            'Shorebird serves no Flutter ${pin.value}.x '
+            'Shorebird serves no Flutter ${pin.lineDescription} '
             '(${pin.sourceDescription}).',
         hint:
             '$_changeFlutterVersionHint. '
@@ -885,8 +887,7 @@ Flutter, it must equal the version of the app that embeds the module.''',
         exitCode: ExitCode.software,
       );
     }
-    // getVersions lists oldest first.
-    return matching.last;
+    return newest;
   }
 
   /// The hint for a `--flutter-version` (`system`, `fvm`) whose version

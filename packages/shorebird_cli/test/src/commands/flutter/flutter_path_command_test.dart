@@ -283,6 +283,19 @@ flutter_version: $value
         verifyNever(() => shorebirdFlutter.fetchRemoteRefs());
       });
 
+      test('resolves an LTS line to its newest build on disk', () async {
+        pin('3.44-lts');
+        when(() => shorebirdFlutter.getInstalledLtsVersions()).thenAnswer(
+          (_) async => ['3.44.9-lts.1', '3.44.9-lts.2'],
+        );
+        final result = await runCommand();
+        expect(result.stdout, equals([requestedPath]));
+        verify(
+          () =>
+              shorebirdFlutter.resolveInstalledFlutterRevision('3.44.9-lts.2'),
+        ).called(1);
+      });
+
       test('fails when no version on disk matches a prefix', () async {
         pin('3.38');
         when(

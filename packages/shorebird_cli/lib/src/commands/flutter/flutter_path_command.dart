@@ -324,15 +324,15 @@ shorebird.yaml, then the version this Shorebird uses when building with
   }) async {
     var version = pin.value;
     if (pin.isPrefix) {
-      final versions = fetched
-          ? await shorebirdFlutter.getVersions()
-          : await shorebirdFlutter.getInstalledVersions();
-      // Both list oldest first.
-      final matching = (versions ?? const <String>[]).where(
-        (v) => v.startsWith('$version.'),
-      );
-      if (matching.isEmpty) return null;
-      version = matching.last;
+      final versions = switch ((pin.isLtsLine, fetched)) {
+        (false, true) => await shorebirdFlutter.getVersions(),
+        (false, false) => await shorebirdFlutter.getInstalledVersions(),
+        (true, true) => await shorebirdFlutter.getLtsVersions(),
+        (true, false) => await shorebirdFlutter.getInstalledLtsVersions(),
+      };
+      final newest = pin.newestIn(versions ?? const []);
+      if (newest == null) return null;
+      version = newest;
     }
     final revision = fetched
         ? await shorebirdFlutter.resolveFlutterRevision(version)

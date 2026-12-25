@@ -1124,17 +1124,20 @@ class ShorebirdFlutter {
   Future<String?> getVersionForRevision({
     required String flutterRevision,
   }) async {
-    final result = await git.forEachRef(
-      contains: flutterRevision,
-      format: '%(refname:short)',
-      pattern: 'refs/remotes/origin/flutter_release/*',
-      directory: await _gitDirectory(),
-    );
-
-    return LineSplitter.split(result)
-        .map((e) => e.replaceFirst('origin/flutter_release/', ''))
-        .toList()
-        .firstOrNull;
+    final directory = await _gitDirectory();
+    // An `-lts` branch also contains the stock commits it is based on, so it
+    // only names a revision no stock branch has.
+    for (final prefix in [_releaseBranches, _ltsBranches]) {
+      final result = await git.forEachRef(
+        contains: flutterRevision,
+        format: '%(refname:short)',
+        pattern: 'refs/remotes/origin/$prefix*',
+        directory: directory,
+      );
+      final branch = LineSplitter.split(result).firstOrNull;
+      if (branch != null) return branch.replaceFirst('origin/$prefix', '');
+    }
+    return null;
   }
 
   /// Pattern for a valid git hash (4-40 hex characters).
@@ -1287,9 +1290,12 @@ class ShorebirdFlutter {
     String version,
     Future<String> Function() gitDirectory,
   ) async {
+    final prefix = _ltsVersionPattern.hasMatch(version)
+        ? _ltsBranches
+        : _releaseBranches;
     try {
       final result = await git.revParse(
-        revision: 'refs/remotes/origin/flutter_release/$version',
+        revision: 'refs/remotes/origin/$prefix$version',
         directory: await gitDirectory(),
       );
       return LineSplitter.split(result).toList().firstOrNull;
@@ -1309,21 +1315,47 @@ class ShorebirdFlutter {
   Future<List<String>> getVersions({String? revision}) async =>
       _getVersions(await _gitDirectory(revision: revision));
 
-  Future<List<String>> _getVersions(String directory) async {
+  /// The `X.Y.Z-lts.N` versions, oldest first, for resolving a pin that names
+  /// their line. Never for display: no list, suggestion or hint names them.
+  Future<List<String>> getLtsVersions() async =>
+      _getVersions(await _gitDirectory(), lts: true);
+
+  /// Like [getLtsVersions], but reads only a git directory already on disk,
+  /// as [getInstalledVersions] does. Returns null when there is none.
+  Future<List<String>?> getInstalledLtsVersions() async {
+    final directory = _gitDirectoryOnDisk();
+    if (directory == null) return null;
+    return _getVersions(directory, lts: true);
+  }
+
+  Future<List<String>> _getVersions(
+    String directory, {
+    bool lts = false,
+  }) async {
+    final (prefix, pattern) = lts
+        ? (_ltsBranches, _ltsVersionPattern)
+        : (_releaseBranches, _fullReleasePattern);
     final result = await git.forEachRef(
       format: '%(refname:short)',
-      pattern: 'refs/remotes/origin/flutter_release/*',
+      pattern: 'refs/remotes/origin/$prefix*',
       directory: directory,
     );
     final versions = <Version>[];
     for (final line in LineSplitter.split(result)) {
-      final name = line.replaceFirst('origin/flutter_release/', '');
-      if (!_fullReleasePattern.hasMatch(name)) continue;
+      final name = line.replaceFirst('origin/$prefix', '');
+      if (!pattern.hasMatch(name)) continue;
       versions.add(Version.parse(name));
     }
     versions.sort();
     return versions.map((v) => v.toString()).toList();
   }
 
+  /// Where the fork keeps each version's branch: `-lts` ones apart, since older
+  /// CLIs list every branch under `flutter_release/`.
+  static const _releaseBranches = 'flutter_release/';
+  static const _ltsBranches = 'flutter_lts/';
+
   static final _fullReleasePattern = RegExp(r'^\d+\.\d+\.\d+$');
+
+  static final _ltsVersionPattern = RegExp(r'^\d+\.\d+\.\d+-lts\.\d+$');
 }
