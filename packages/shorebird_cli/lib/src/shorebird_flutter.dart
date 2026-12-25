@@ -12,6 +12,7 @@ import 'package:shorebird_cli/src/artifact_builder/shorebird_tracer.dart';
 import 'package:shorebird_cli/src/cache_pruning.dart';
 import 'package:shorebird_cli/src/executables/executables.dart';
 import 'package:shorebird_cli/src/extensions/version.dart';
+import 'package:shorebird_cli/src/flutter_download_access.dart';
 import 'package:shorebird_cli/src/flutter_pin_cache.dart';
 import 'package:shorebird_cli/src/flutter_version_constraints.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
@@ -540,6 +541,12 @@ class ShorebirdFlutter {
     _reclaimStrandedStagingDirectories(targetDirectory);
 
     final isUnusable = _isUnusableInstall(targetDirectory);
+    // Ahead of the early return too: a build downloads more (Gradle fetches
+    // the engine's jars), so an installed gated Flutter needs its token.
+    await flutterDownloadAccess.authorize(
+      revision: revision,
+      isInstalled: !isUnusable && precacheStamp.existsSync(),
+    );
     final precached = isUnusable ? null : _readPrecacheStamp(precacheStamp);
     if (!isUnusable &&
         targetDirectory.existsSync() &&
@@ -1125,11 +1132,13 @@ class ShorebirdFlutter {
     required String flutterRevision,
   }) async {
     final directory = await _gitDirectory();
-    // An `-lts` branch also contains the stock commits it is based on, so it
-    // only names a revision no stock branch has.
     for (final prefix in [_releaseBranches, _ltsBranches]) {
+      // An `-lts` branch also contains the commits it is based on, stock ones
+      // and earlier `-lts` builds, so it only names its head.
+      final isLts = prefix == _ltsBranches;
       final result = await git.forEachRef(
-        contains: flutterRevision,
+        contains: isLts ? null : flutterRevision,
+        pointsAt: isLts ? flutterRevision : null,
         format: '%(refname:short)',
         pattern: 'refs/remotes/origin/$prefix*',
         directory: directory,
@@ -1138,6 +1147,29 @@ class ShorebirdFlutter {
       if (branch != null) return branch.replaceFirst('origin/$prefix', '');
     }
     return null;
+  }
+
+  /// The `-lts` line [revision] is a build of, such as `3.44-lts`, or null
+  /// when it isn't one.
+  Future<String?> ltsLineForRevision(String revision) async {
+    final String result;
+    try {
+      result = await git.forEachRef(
+        pointsAt: revision,
+        format: '%(refname:short)',
+        pattern: 'refs/remotes/origin/$_ltsBranches*',
+        directory: await _gitDirectory(revision: revision),
+      );
+    } on ProcessException catch (error) {
+      // No ref can point at a commit this clone doesn't have.
+      logger.detail('Failed to look up Flutter $revision: $error');
+      return null;
+    }
+    return LineSplitter.split(result)
+        .map((ref) => ref.replaceFirst('origin/$_ltsBranches', ''))
+        .map((name) => tryParseVersion(name)?.ltsLine)
+        .nonNulls
+        .firstOrNull;
   }
 
   /// Pattern for a valid git hash (4-40 hex characters).

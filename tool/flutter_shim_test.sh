@@ -211,7 +211,7 @@ case_pin() {
   PATH="$sb/bin:$other/bin:$system_path" run "$sb/bin/flutter" --version
   expect_ran "pinned flutter --version"
   [[ "$code" == 0 ]] || fail "exited $code"
-  [[ "$(cat "$sb/shorebird.log")" == "flutter path --install in $project/lib guard=$sb/bin" ]] ||
+  [[ "$(cat "$sb/shorebird.log")" == "flutter path --install --download-token in $project/lib guard=$sb/bin" ]] ||
     fail "ran shorebird as: $(cat "$sb/shorebird.log")"
   expect_env "FLUTTER_ROOT=$pinned_flutter"
   expect_env "FLUTTER_STORAGE_BASE_URL=https://download.shorebird.dev"
@@ -511,7 +511,7 @@ case_default_not_installed() {
   new_install
   PATH="$sb/bin:$system_path" run "$sb/bin/flutter" doctor
   expect_ran "pinned flutter doctor"
-  [[ "$(cat "$sb/shorebird.log")" == "flutter path --install in $project guard=$sb/bin" ]] ||
+  [[ "$(cat "$sb/shorebird.log")" == "flutter path --install --download-token in $project guard=$sb/bin" ]] ||
     fail "ran shorebird as: $(cat "$sb/shorebird.log")"
 }
 

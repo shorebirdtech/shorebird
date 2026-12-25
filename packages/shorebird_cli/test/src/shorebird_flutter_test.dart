@@ -1272,7 +1272,7 @@ origin/flutter_release/3.10.10''',
       ).thenAnswer((_) async => '');
       when(
         () => git.forEachRef(
-          contains: 'abc123',
+          pointsAt: 'abc123',
           directory: any(named: 'directory'),
           format: any(named: 'format'),
           pattern: 'refs/remotes/origin/flutter_lts/*',

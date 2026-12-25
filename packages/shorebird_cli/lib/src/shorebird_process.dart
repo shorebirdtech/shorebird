@@ -7,6 +7,7 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:meta/meta.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/engine_config.dart';
+import 'package:shorebird_cli/src/flutter_download_access.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform.dart';
@@ -312,7 +313,10 @@ $stderr''');
     if (executable == 'flutter') {
       // If this ever changes we also need to update shared.sh and
       // shorebird.ps1, which run Flutter to fetch artifacts the first time.
-      return {'FLUTTER_STORAGE_BASE_URL': shorebirdEnv.downloadUrl};
+      return {
+        'FLUTTER_STORAGE_BASE_URL': shorebirdEnv.downloadUrl,
+        downloadTokenEnvVar: ?flutterDownloadAccess.token,
+      };
     }
 
     return {};

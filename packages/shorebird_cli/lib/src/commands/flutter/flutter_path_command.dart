@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/cache_pruning.dart';
+import 'package:shorebird_cli/src/flutter_download_access.dart';
 import 'package:shorebird_cli/src/flutter_pin.dart';
 import 'package:shorebird_cli/src/flutter_pin_cache.dart';
 import 'package:shorebird_cli/src/json_output.dart';
@@ -62,6 +63,14 @@ shorebird.yaml, then the version this Shorebird uses when building with
         hide: true,
         negatable: false,
         help: 'Resolve and install the Flutter before printing its directory.',
+      )
+      ..addFlag(
+        'download-token',
+        hide: true,
+        negatable: false,
+        help:
+            'With --install, print the token a gated Flutter downloads with '
+            'on a second line, if there is one.',
       )
       // For `flutter upgrade` through the flutter shim in a pinned project.
       ..addFlag(
@@ -230,7 +239,10 @@ shorebird.yaml, then the version this Shorebird uses when building with
         return ExitCode.software.code;
       }
       // So the shims run this Flutter for the pin without starting the CLI.
-      if (pin != null) writeFlutterPinCacheEntry(pin: pin, revision: revision);
+      // Not a gated one: each run needs a token, which the CLI gets.
+      if (pin != null && !flutterDownloadAccess.isGated(revision)) {
+        writeFlutterPinCacheEntry(pin: pin, revision: revision);
+      }
     } else if (!shorebirdFlutter.isInstalled(revision: revision)) {
       return reportError(
         message: '$label is not installed.',
@@ -247,6 +259,21 @@ shorebird.yaml, then the version this Shorebird uses when building with
       emitJsonSuccess({'path': path, 'revision': revision});
     } else {
       output.writeln(path);
+      if (install && results['download-token'] == true) {
+        final token = runScoped(
+          () => flutterDownloadAccess.token,
+          values: {
+            shorebirdEnvRef.overrideWith(
+              () => shorebirdEnv.copyWith(flutterRevisionOverride: revision),
+            ),
+          },
+        );
+        // Straight to stdout: LoggingStdout copies what it writes to the
+        // CLI's log file.
+        if (token != null) {
+          (output is LoggingStdout ? output.baseStdOut : output).writeln(token);
+        }
+      }
     }
     return ExitCode.success.code;
   }

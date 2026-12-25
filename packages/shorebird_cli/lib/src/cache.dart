@@ -13,6 +13,7 @@ import 'package:shorebird_cli/src/artifact_manager.dart';
 import 'package:shorebird_cli/src/cache_pruning.dart';
 import 'package:shorebird_cli/src/checksum_checker.dart';
 import 'package:shorebird_cli/src/extensions/directory.dart';
+import 'package:shorebird_cli/src/flutter_download_access.dart';
 import 'package:shorebird_cli/src/flutter_version_constraints.dart';
 import 'package:shorebird_cli/src/http_client/http_client.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
@@ -441,6 +442,12 @@ abstract class CachedArtifact {
       rethrow;
     }
     final request = http.Request('GET', Uri.parse(url));
+    // Not for bundletool, which another host serves.
+    if (url.startsWith('${shorebirdEnv.downloadUrl}/')) {
+      if (flutterDownloadAccess.token case final token?) {
+        request.headers[HttpHeaders.authorizationHeader] = 'Bearer $token';
+      }
+    }
     final http.StreamedResponse response;
     try {
       response = await httpClient.send(request);

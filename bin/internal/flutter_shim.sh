@@ -358,12 +358,23 @@ shim_exec_cached() {
 }
 
 # Runs `shorebird flutter path --install` from the working directory and runs
-# $1 from the Flutter it prints.
+# $1 from the Flutter it prints. For a gated Flutter, a second line is
+# the token its downloads need: the CLI never puts one in the pin cache, so
+# every run comes here for a token.
 shim_exec_resolved() {
   shim_name=$1
   shift
-  shim_flutter_dir=$(SHOREBIRD_FLUTTER_SHIM_GUARD=$shim_bin_dir \
-    "$shim_bin_dir/shorebird" flutter path --install) || exit $?
+  shim_printed=$(SHOREBIRD_FLUTTER_SHIM_GUARD=$shim_bin_dir \
+    "$shim_bin_dir/shorebird" flutter path --install --download-token) || exit $?
+  shim_newline='
+'
+  shim_flutter_dir=${shim_printed%%"$shim_newline"*}
+  case $shim_printed in
+    *"$shim_newline"*)
+      SHOREBIRD_DOWNLOAD_TOKEN=${shim_printed#*"$shim_newline"}
+      export SHOREBIRD_DOWNLOAD_TOKEN
+      ;;
+  esac
   if [ -z "$shim_flutter_dir" ] || [ ! -x "$shim_flutter_dir/bin/$shim_name" ]; then
     shim_say "shorebird flutter path --install printed no Flutter ($shim_flutter_dir)."
     exit 1

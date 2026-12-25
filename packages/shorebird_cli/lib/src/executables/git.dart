@@ -129,16 +129,19 @@ class Git {
   }
 
   /// Iterate over all refs that match [pattern] and show them
-  /// according to the given [format].
+  /// according to the given [format]: with [contains], only refs that contain
+  /// that commit, and with [pointsAt], only refs whose tip is that commit.
   Future<String> forEachRef({
     required String directory,
     required String format,
     required String pattern,
     String? contains,
+    String? pointsAt,
   }) async {
     final result = await git([
       'for-each-ref',
       if (contains != null) ...['--contains', contains],
+      if (pointsAt != null) ...['--points-at', pointsAt],
       '--format',
       format,
       pattern,
