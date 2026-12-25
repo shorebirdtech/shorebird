@@ -2,10 +2,10 @@ import 'package:pub_semver/pub_semver.dart';
 import 'package:shorebird_cli/src/release_type.dart';
 import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
 
-/// The `-lts` line of a Flutter version.
+/// Flutter LTS builds.
 extension FlutterLtsVersion on Version {
-  /// The line this version is a build of, such as `3.44-lts` for
-  /// `3.44.9-lts.2`, or null for a version without an `-lts.N` suffix.
+  /// The Flutter LTS line this version is a build of, such as `3.44-lts` for
+  /// `3.44.9-lts.2`, or null for a version that isn't an LTS build.
   String? get ltsLine => switch (preRelease) {
     ['lts', int _] => '$major.$minor-lts',
     _ => null,
@@ -18,7 +18,7 @@ extension FlutterVersionFloor on Version {
   ///
   /// Shorebird cuts a side version of an upstream Flutter version by tagging
   /// it with an `sb` pre-release, so `3.32.6-sb.1` carries everything `3.32.6`
-  /// carries, and so does an `-lts` build (`3.44.9-lts.1`) for `3.44.9`. Semver
+  /// carries, and so does an LTS build (`3.44.9-lts.1`) for `3.44.9`. Semver
   /// sorts any pre-release below its release, which would refuse either at a
   /// floor its own upstream version clears.
   /// Upstream's own pre-releases (`3.32.6-0.1.pre`) really are earlier, so
@@ -26,7 +26,7 @@ extension FlutterVersionFloor on Version {
   bool satisfiesFloor(Version floor) =>
       (_isBuiltOnRelease ? Version(major, minor, patch) : this) >= floor;
 
-  /// Whether this is a side version or an `-lts` build.
+  /// Whether this is a side version or an LTS build.
   bool get _isBuiltOnRelease =>
       ltsLine != null || (preRelease.isNotEmpty && preRelease.first == 'sb');
 }

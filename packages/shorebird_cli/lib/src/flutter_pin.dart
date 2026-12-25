@@ -47,27 +47,26 @@ class FlutterPin {
   final String origin;
 
   /// Whether [value] names a line rather than one version: a `major.minor`
-  /// prefix (`3.44`) or an `-lts` line (`3.44-lts`), which means the newest
+  /// prefix (`3.44`) or a Flutter LTS line (`3.44-lts`), which means the newest
   /// version of it Shorebird serves (see [newestIn]).
-  bool get isPrefix => _prefixPattern.hasMatch(value) || isLtsLine;
+  bool get isPrefix => _prefixPattern.hasMatch(value) || _isLtsLine;
 
-  /// Whether [value] names an `-lts` line, such as `3.44-lts`.
-  bool get isLtsLine => _ltsLinePattern.hasMatch(value);
+  bool get _isLtsLine => _ltsLinePattern.hasMatch(value);
 
   /// The newest of [versions], listed oldest first, on the line this pin
   /// names, or null when there is none. Only for a pin that [isPrefix].
   ///
-  /// `3.44` never means an `-lts` build, and `3.44-lts` never means anything
+  /// `3.44` never means an LTS build, and `3.44-lts` never means anything
   /// else.
   String? newestIn(List<String> versions) => versions.where((version) {
     final ltsLine = Version.parse(version).ltsLine;
-    return isLtsLine
+    return _isLtsLine
         ? ltsLine == value
         : ltsLine == null && version.startsWith('$value.');
   }).lastOrNull;
 
   /// The line this pin names, for messages: `3.44.x` or `3.44-lts`.
-  String get lineDescription => isLtsLine ? value : '$value.x';
+  String get lineDescription => _isLtsLine ? value : '$value.x';
 
   /// Where the version came from, as the parenthesized part of
   /// `Using Flutter 3.47.7 (from shorebird.yaml)`.

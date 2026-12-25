@@ -1254,45 +1254,6 @@ origin/flutter_release/3.10.10''',
       });
     });
 
-    test('reads an -lts version from its flutter_lts branch', () async {
-      const version = '3.44.9-lts.1';
-      when(
-        () => git.revParse(
-          revision: 'refs/remotes/origin/flutter_lts/$version',
-          directory: any(named: 'directory'),
-        ),
-      ).thenAnswer((_) async => 'abc123');
-      when(
-        () => git.forEachRef(
-          contains: 'abc123',
-          directory: any(named: 'directory'),
-          format: any(named: 'format'),
-          pattern: 'refs/remotes/origin/flutter_release/*',
-        ),
-      ).thenAnswer((_) async => '');
-      when(
-        () => git.forEachRef(
-          contains: 'abc123',
-          directory: any(named: 'directory'),
-          format: any(named: 'format'),
-          pattern: 'refs/remotes/origin/flutter_lts/*',
-        ),
-      ).thenAnswer((_) async => 'origin/flutter_lts/$version');
-
-      await expectLater(
-        runWithOverrides(() => shorebirdFlutter.getRevisionForVersion(version)),
-        completion(equals('abc123')),
-      );
-      await expectLater(
-        runWithOverrides(
-          () => shorebirdFlutter.getVersionForRevision(
-            flutterRevision: 'abc123',
-          ),
-        ),
-        completion(equals(version)),
-      );
-    });
-
     group('getRevisionForVersion', () {
       const version = '3.16.3';
       const exception = ProcessException('git', ['rev-parse']);
@@ -1575,11 +1536,14 @@ origin/flutter_release/3.10.6''';
         ).called(1);
       });
 
-      test('lists only full releases, sorted by version number', () async {
+      test('lists only full releases and LTS builds, sorted by version '
+          'number', () async {
         const output = '''
 origin/flutter_release/3.47.10
 origin/flutter_release/3.19.0-0.4.pre
 origin/flutter_release/3.47.9-sb.1
+origin/flutter_release/3.44.9-lts.10
+origin/flutter_release/3.44.9-lts.2
 origin/flutter_release/3.44.8
 origin/flutter_release/3.9.0
 origin/flutter_release/3.38.10-rc
@@ -1598,33 +1562,12 @@ origin/flutter_release/3.47.9''';
             equals([
               '3.9.0',
               '3.44.8',
+              '3.44.9-lts.2',
+              '3.44.9-lts.10',
               '3.47.9',
               '3.47.10',
             ]),
           ),
-        );
-      });
-
-      test('getLtsVersions reads the flutter_lts branches', () async {
-        when(
-          () => git.forEachRef(
-            directory: any(named: 'directory'),
-            format: any(named: 'format'),
-            pattern: 'refs/remotes/origin/flutter_lts/*',
-          ),
-        ).thenAnswer(
-          (_) async => '''
-origin/flutter_lts/3.44.9-lts.10
-origin/flutter_lts/3.44.9-lts.2''',
-        );
-        const ltsVersions = ['3.44.9-lts.2', '3.44.9-lts.10'];
-        await expectLater(
-          runWithOverrides(shorebirdFlutter.getLtsVersions),
-          completion(equals(ltsVersions)),
-        );
-        await expectLater(
-          runWithOverrides(shorebirdFlutter.getInstalledLtsVersions),
-          completion(equals(ltsVersions)),
         );
       });
 

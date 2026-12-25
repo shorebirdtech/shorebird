@@ -285,8 +285,8 @@ flutter_version: $value
 
       test('resolves an LTS line to its newest build on disk', () async {
         pin('3.44-lts');
-        when(() => shorebirdFlutter.getInstalledLtsVersions()).thenAnswer(
-          (_) async => ['3.44.9-lts.1', '3.44.9-lts.2'],
+        when(() => shorebirdFlutter.getInstalledVersions()).thenAnswer(
+          (_) async => ['3.44.9-lts.1', '3.44.9-lts.2', '3.44.9'],
         );
         final result = await runCommand();
         expect(result.stdout, equals([requestedPath]));
@@ -633,6 +633,14 @@ flutter_version: $value
             ),
           );
           expect(pinsDirectory.existsSync(), isFalse);
+        });
+
+        test('never offers an LTS build as the newest', () async {
+          when(
+            () => shorebirdFlutter.getVersions(),
+          ).thenAnswer((_) async => ['3.38.5', '3.41.2', '3.44.9-lts.1']);
+          final result = await runCommand();
+          expect(result.stdout, equals(['3.38.5', '3.41.2']));
         });
 
         test('emits both in JSON mode', () async {
