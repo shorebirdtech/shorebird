@@ -1136,17 +1136,37 @@ class ShorebirdFlutter {
 
   /// The Flutter LTS line [revision] is a build of, such as `3.44-lts`, or
   /// null when it isn't one.
+  ///
+  /// Answered by its own checkout when it is installed, else by the refs that
+  /// answer every lookup. Those are fetched when no branch of theirs has
+  /// [revision]: it may be a build newer than they are. (Whether the commit
+  /// itself is there says nothing: these are partial clones, in which git
+  /// downloads a commit it is asked about.)
   Future<String?> ltsLineForRevision(String revision) async {
-    final String? version;
-    try {
-      version = await _versionOf(
-        revision,
-        directory: await _directoryKnowing(revision),
-      );
-    } on ProcessException catch (error) {
-      // No branch can contain a commit this clone doesn't have.
-      logger.detail('Failed to look up Flutter $revision: $error');
-      return null;
+    final isRevisionInstalled = isInstalled(revision: revision);
+    final directory = isRevisionInstalled
+        ? _workingDirectory(revision: revision)
+        : await _gitDirectory();
+
+    Future<String?> lookUp() async {
+      try {
+        return await _versionOf(revision, directory: directory);
+      } on ProcessException catch (error) {
+        logger.detail('Failed to look up Flutter $revision: $error');
+        return null;
+      }
+    }
+
+    var version = await lookUp();
+    if (version == null && !isRevisionInstalled) {
+      try {
+        await git.fetch(directory: directory);
+        // A version pin may resolve to a newer revision now.
+        clearFlutterPinCache();
+      } on Exception catch (error) {
+        logger.detail('Failed to fetch Flutter versions: $error');
+      }
+      version = await lookUp();
     }
     return version == null ? null : tryParseVersion(version)?.ltsLine;
   }
@@ -1155,8 +1175,9 @@ class ShorebirdFlutter {
   /// one it is the head of, else one that contains it, since a branch moves
   /// when Shorebird ships a fix to its version.
   ///
-  /// A stock version wins over an LTS build: an LTS branch is cut from a
-  /// stock one, so it contains that one's commits too.
+  /// A stock or side version wins over an LTS build, whose branch is cut from
+  /// one and so contains its commits too. An LTS build wins over any other
+  /// name (`3.44.9-hotfix`), which must not make it read as stock.
   Future<String?> _versionOf(
     String revision, {
     required String directory,
@@ -1176,24 +1197,17 @@ class ShorebirdFlutter {
 
     var found = await versions(pointsAt: revision);
     if (found.isEmpty) found = await versions(contains: revision);
-    return found
-            .where((version) => tryParseVersion(version)?.ltsLine == null)
+    bool isStock(String name) {
+      final version = tryParseVersion(name);
+      return version != null &&
+          (!version.isPreRelease || version.isSideVersion);
+    }
+
+    return found.where(isStock).firstOrNull ??
+        found
+            .where((name) => tryParseVersion(name)?.ltsLine != null)
             .firstOrNull ??
         found.firstOrNull;
-  }
-
-  /// A git directory that has [revision]: its own checkout, else the active
-  /// Flutter's, so that looking up a revision about to be installed clones
-  /// nothing when that one knows it, else [_gitDirectory]'s.
-  Future<String> _directoryKnowing(String revision) async {
-    if (!isInstalled(revision: revision) &&
-        isInstalled(revision: shorebirdEnv.flutterRevision)) {
-      final active = _workingDirectory();
-      if (await _hasCommit(directory: active, revision: revision)) {
-        return active;
-      }
-    }
-    return _gitDirectory(revision: revision);
   }
 
   /// Pattern for a valid git hash (4-40 hex characters).

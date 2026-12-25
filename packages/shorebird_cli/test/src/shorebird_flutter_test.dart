@@ -1626,6 +1626,87 @@ $revision
         );
       });
 
+      test(
+        'take a commit another branch also heads as the LTS build',
+        () async {
+          final built = commit(active);
+          branch(active, '3.44.9-hotfix', built);
+          branch(active, '3.44.9-lts.2', built);
+          expect(await lookUp(built), equals(('3.44.9-lts.2', '3.44-lts')));
+        },
+      );
+
+      test('take a side version an LTS build is cut from as itself', () async {
+        final side = commit(active);
+        final lts = commit(active);
+        branch(active, '3.44.9-sb.1', side);
+        branch(active, '3.44.10-lts.1', lts);
+        expect(await lookUp(side), equals(('3.44.9-sb.1', null)));
+      });
+
+      group('from a partial clone, as installs are', () {
+        late Directory origin;
+
+        setUp(() {
+          origin = Directory(p.join(shorebirdRoot.path, 'origin'))
+            ..createSync();
+          run(origin, ['init', '-q']);
+          for (final key in ['allowFilter', 'allowAnySHA1InWant']) {
+            run(origin, ['config', 'uploadpack.$key', 'true']);
+          }
+          commit(origin);
+        });
+
+        Directory clone(String name, List<String> args) {
+          final directory = Directory(p.join(shorebirdRoot.path, name));
+          if (directory.existsSync()) directory.deleteSync(recursive: true);
+          run(shorebirdRoot, [
+            'clone',
+            '-q',
+            '--filter=tree:0',
+            ...args,
+            'file://${origin.path}',
+            directory.path,
+          ]);
+          return directory;
+        }
+
+        /// Publishes an LTS build after the clone was made, and expects it to
+        /// be known as one.
+        Future<void> expectNewBuildKnown(Directory cloned) async {
+          final built = commit(origin);
+          run(origin, ['branch', 'flutter_release/3.44.9-lts.4', built]);
+          // What makes "is the commit here?" the wrong question: git
+          // downloads it to answer.
+          run(cloned, ['rev-parse', '$built^{commit}']);
+          expect(
+            await runWithOverrides(
+              () => shorebirdFlutter.ltsLineForRevision(built),
+            ),
+            equals('3.44-lts'),
+          );
+        }
+
+        test('know a build newer than the active Flutter', () async {
+          active = clone(flutterRevision, []);
+          File(
+            p.join(active.path, 'bin', 'flutter'),
+          ).createSync(recursive: true);
+          await expectNewBuildKnown(active);
+          expect(refsDirectory.existsSync(), isFalse);
+        });
+
+        test('know a build newer than the version index', () async {
+          active.deleteSync(recursive: true);
+          final index = clone(p.basename(refsDirectory.path), [
+            '--bare',
+            '--config',
+            'remote.origin.fetch=+refs/heads/*:refs/remotes/origin/*',
+          ]);
+          await expectNewBuildKnown(index);
+        });
+      });
+
       test('are of no line for a commit nothing knows', () async {
         commit(active);
         expect(

@@ -6,10 +6,14 @@ import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
 extension FlutterLtsVersion on Version {
   /// The Flutter LTS line this version is a build of, such as `3.44-lts` for
   /// `3.44.9-lts.2`, or null for a version that isn't an LTS build.
-  String? get ltsLine => switch (preRelease) {
-    ['lts', int _] => '$major.$minor-lts',
-    _ => null,
-  };
+  ///
+  /// Any `lts` suffix counts, such as a candidate's (`3.44.9-lts.2-rc0`), as
+  /// it does to the server: an unusual one must not read as a stock version.
+  String? get ltsLine => _ltsSuffix.hasMatch('${preRelease.firstOrNull}')
+      ? '$major.$minor-lts'
+      : null;
+
+  static final _ltsSuffix = RegExp('^lts(?![a-z])', caseSensitive: false);
 }
 
 /// Floor comparison for Flutter versions.
@@ -27,8 +31,10 @@ extension FlutterVersionFloor on Version {
       (_isBuiltOnRelease ? Version(major, minor, patch) : this) >= floor;
 
   /// Whether this is a side version or an LTS build.
-  bool get _isBuiltOnRelease =>
-      ltsLine != null || (preRelease.isNotEmpty && preRelease.first == 'sb');
+  bool get _isBuiltOnRelease => ltsLine != null || isSideVersion;
+
+  /// Whether this is a side version, such as `3.32.6-sb.1`.
+  bool get isSideVersion => preRelease.firstOrNull == 'sb';
 }
 
 /// The minimum allowed Flutter version for Android releases.
