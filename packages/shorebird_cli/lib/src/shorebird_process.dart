@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:meta/meta.dart';
 import 'package:scoped_deps/scoped_deps.dart';
+import 'package:shorebird_cli/src/auth/auth.dart';
 import 'package:shorebird_cli/src/engine_config.dart';
 import 'package:shorebird_cli/src/flutter_download_access.dart';
 import 'package:shorebird_cli/src/json_output.dart';
@@ -185,11 +186,11 @@ class ShorebirdProcess {
     String? workingDirectory,
     ProcessStartMode mode = ProcessStartMode.normal,
   }) {
-    final resolvedEnvironment = environment ?? {};
-    if (useVendedFlutter) {
-      // Note: this will overwrite existing environment values.
-      resolvedEnvironment.addAll(_environmentOverrides(executable: executable));
-    }
+    final resolvedEnvironment = _resolveEnvironment(
+      environment,
+      executable: executable,
+      useVendedFlutter: useVendedFlutter,
+    );
     final resolvedExecutable = _resolveExecutable(
       executable,
       useVendedFlutter: useVendedFlutter,
@@ -311,9 +312,9 @@ $stderr''');
 
   Map<String, String> _environmentOverrides({required String executable}) {
     if (executable == 'flutter') {
-      // If this ever changes we also need to update shared.sh and
-      // shorebird.ps1, which run Flutter to fetch artifacts the first time.
       return {
+        // If this ever changes we also need to update shared.sh and
+        // shorebird.ps1, which run Flutter to fetch artifacts the first time.
         'FLUTTER_STORAGE_BASE_URL': shorebirdEnv.downloadUrl,
         // Empty, which is unset to Flutter, in place of a token inherited
         // from an outer run: that one may be stale, or this run's storage
@@ -321,6 +322,13 @@ $stderr''');
         downloadTokenEnvVar:
             ?flutterDownloadAccess.token ??
             (platform.environment.containsKey(downloadTokenEnvVar) ? '' : null),
+        // Empty, which is unset to the CLI: Flutter has no use for the key, and
+        // would hand it on to Xcode, Gradle and the app's build scripts. A
+        // Flutter that needs a download token keeps it: a script that runs
+        // bin/flutter signs in again for a token of its own.
+        if (flutterDownloadAccess.token == null &&
+            platform.environment.containsKey(shorebirdTokenEnvVar))
+          shorebirdTokenEnvVar: '',
       };
     }
 
