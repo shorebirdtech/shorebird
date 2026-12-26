@@ -45,6 +45,8 @@ class ReleaseArtifactSource extends Equatable {
     this.zipName,
     this.entry,
     this.podfileLockHash,
+    this.packageResolvedHash,
+    this.nativePluginsHash,
   });
 
   /// The absolute path of the file or directory.
@@ -76,6 +78,14 @@ class ReleaseArtifactSource extends Equatable {
   /// The hash of the Podfile.lock the release was built with, if any.
   final String? podfileLockHash;
 
+  /// The hash of the pins in the Swift Package Manager Package.resolved, if
+  /// present and relevant.
+  final String? packageResolvedHash;
+
+  /// The hash of the Flutter plugins with native code and their versions, if
+  /// relevant.
+  final String? nativePluginsHash;
+
   @override
   List<Object?> get props => [
     path,
@@ -87,5 +97,7 @@ class ReleaseArtifactSource extends Equatable {
     zipName,
     entry,
     podfileLockHash,
+    packageResolvedHash,
+    nativePluginsHash,
   ];
 }

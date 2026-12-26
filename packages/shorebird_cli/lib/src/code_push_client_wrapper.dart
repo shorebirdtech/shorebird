@@ -69,6 +69,8 @@ class PatchArtifactBundle extends Equatable {
     required this.size,
     this.hashSignature,
     this.podfileLockHash,
+    this.packageResolvedHash,
+    this.nativePluginsHash,
   });
 
   /// The corresponding architecture.
@@ -89,6 +91,14 @@ class PatchArtifactBundle extends Equatable {
   /// The hash of the Podfile.lock file, if present and relevant.
   final String? podfileLockHash;
 
+  /// The hash of the pins in the Swift Package Manager Package.resolved, if
+  /// present and relevant.
+  final String? packageResolvedHash;
+
+  /// The hash of the Flutter plugins with native code and their versions, if
+  /// relevant.
+  final String? nativePluginsHash;
+
   @override
   List<Object?> get props => [
     arch,
@@ -97,6 +107,8 @@ class PatchArtifactBundle extends Equatable {
     size,
     hashSignature,
     podfileLockHash,
+    packageResolvedHash,
+    nativePluginsHash,
   ];
 }
 
@@ -1598,6 +1610,8 @@ to the architectures your project actually builds.''',
         hash: sha256.convert(await file.readAsBytes()).toString(),
         canSideload: source.canSideload,
         podfileLockHash: source.podfileLockHash,
+        packageResolvedHash: source.packageResolvedHash,
+        nativePluginsHash: source.nativePluginsHash,
         signing: signing,
       );
     } on CodePushConflictException catch (error) {
@@ -1777,6 +1791,8 @@ $name artifact already exists, continuing...''');
           hash: artifact.hash,
           hashSignature: artifact.hashSignature,
           podfileLockHash: artifact.podfileLockHash,
+          packageResolvedHash: artifact.packageResolvedHash,
+          nativePluginsHash: artifact.nativePluginsHash,
         );
       } catch (error) {
         _handleErrorAndExit(error, progress: createArtifactProgress);

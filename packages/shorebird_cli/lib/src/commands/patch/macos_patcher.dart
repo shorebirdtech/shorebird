@@ -45,7 +45,7 @@ import 'package:shorebird_cli/src/validators/validators.dart';
 class MacosPatcher extends Patcher
     with
         ApplePatcherMixin,
-        ApplePodfileLockPatcherMixin,
+        AppleLockFilesPatcherMixin,
         AppleLinkerPatcherMixin {
   /// {@macro macos_patcher}
   MacosPatcher({
@@ -116,6 +116,16 @@ class MacosPatcher extends Patcher
 
   @override
   String get podfileLockRelativePath => 'macos/Podfile.lock';
+
+  @override
+  String get localPackageResolvedHash => shorebirdEnv.macosPackageResolvedHash;
+
+  @override
+  String get packageResolvedRelativePath =>
+      ShorebirdEnv.packageResolvedRelativePath('macos');
+
+  @override
+  String get localNativePluginsHash => shorebirdEnv.macosNativePluginsHash;
 
   /// The names `flutter build macos` gives each architecture's split debug
   /// info. The patch's own `flutter build macos` step already writes these
@@ -280,6 +290,8 @@ class MacosPatcher extends Patcher
           patchArtifactPath: patchArtifactPaths[arch]!,
           progress: createDiffProgress,
           podfileLockHash: shorebirdEnv.macosPodfileLockHash,
+          packageResolvedHash: shorebirdEnv.macosPackageResolvedHash,
+          nativePluginsHash: shorebirdEnv.macosNativePluginsHash,
         );
       }
       createDiffProgress.complete();
