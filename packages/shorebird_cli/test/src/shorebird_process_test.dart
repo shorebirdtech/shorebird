@@ -307,6 +307,32 @@ void main() {
         });
       });
 
+      test('keeps the API key from flutter and nothing else', () async {
+        platform = platform.copyWith(
+          environment: {'SHOREBIRD_TOKEN': 'the-key'},
+        );
+        Future<Map<String, String>> environment(String executable) async {
+          await runWithOverrides(
+            () => shorebirdProcess.run(executable, ['--version']),
+          );
+          return verify(
+                () => processWrapper.run(
+                  any(),
+                  ['--version'],
+                  environment: captureAny(named: 'environment'),
+                  workingDirectory: any(named: 'workingDirectory'),
+                ),
+              ).captured.single
+              as Map<String, String>;
+        }
+
+        expect(
+          await environment('flutter'),
+          containsPair('SHOREBIRD_TOKEN', ''),
+        );
+        expect(await environment('git'), isEmpty);
+      });
+
       test('does not replace flutter with our local flutter if'
           ' useVendedFlutter is false', () async {
         await runWithOverrides(

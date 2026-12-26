@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:meta/meta.dart';
 import 'package:scoped_deps/scoped_deps.dart';
+import 'package:shorebird_cli/src/auth/auth.dart';
 import 'package:shorebird_cli/src/engine_config.dart';
 import 'package:shorebird_cli/src/flutter_download_access.dart';
 import 'package:shorebird_cli/src/json_output.dart';
@@ -321,6 +322,10 @@ $stderr''');
         downloadTokenEnvVar:
             ?flutterDownloadAccess.token ??
             (platform.environment.containsKey(downloadTokenEnvVar) ? '' : null),
+        // Empty, which is unset to the CLI: Flutter has no use for the key, and
+        // would hand it on to Xcode, Gradle and the app's build scripts.
+        if (platform.environment.containsKey(shorebirdTokenEnvVar))
+          shorebirdTokenEnvVar: '',
       };
     }
 
