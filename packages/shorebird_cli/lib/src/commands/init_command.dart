@@ -17,6 +17,7 @@ import 'package:shorebird_cli/src/shorebird_command.dart';
 import 'package:shorebird_cli/src/shorebird_documentation.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
+import 'package:yaml/yaml.dart';
 import 'package:yaml_edit/yaml_edit.dart';
 
 /// {@template init_command}
@@ -277,6 +278,7 @@ This app may not exist or you may not have permission to view it.''')
         projectRoot: projectRoot,
         appId: shorebirdYaml.appId,
         flavors: flavorsToAppIds,
+        keepExistingKeys: true,
       );
       updateShorebirdYamlProgress.complete('Flavors added to shorebird.yaml');
       return ExitCode.success.code;
@@ -572,6 +574,7 @@ For more information about Shorebird, visit ${link(uri: Uri.parse('https://shore
     required String appId,
     required Directory projectRoot,
     Map<String, String>? flavors,
+    bool keepExistingKeys = false,
   }) {
     const content =
         '''
@@ -591,16 +594,57 @@ app_id:
 # auto_update: false
 ''';
 
-    final editor = YamlEditor(content)..update(['app_id'], appId);
+    final file = shorebirdEnv.getShorebirdYamlFile(cwd: projectRoot);
 
-    if (flavors != null) editor.update(['flavors'], flavors);
+    // When adding flavors to a project that already has a checked-in
+    // shorebird.yaml, edit that file in place. Rebuilding it from the template
+    // would drop every key the template doesn't mention (base_url, a real
+    // auto_update, ...) along with the user's comments.
+    final existing = keepExistingKeys && file.existsSync()
+        ? file.readAsStringSync()
+        : null;
+    String? updated;
+    if (existing != null) {
+      try {
+        final editor = YamlEditor(existing);
+        if (flavors != null) {
+          _updateFlavors(editor, flavors);
+        }
+        updated = editor.toString();
+      } on Object catch (error) {
+        logger.warn(
+          'Could not edit shorebird.yaml in place ($error); rewriting from '
+          'template. Check git diff to restore any custom keys or comments.',
+        );
+      }
+    }
 
-    shorebirdEnv
-        .getShorebirdYamlFile(cwd: projectRoot)
-        .writeAsStringSync(editor.toString());
+    if (updated == null) {
+      final editor = YamlEditor(content)..update(['app_id'], appId);
+      if (flavors != null) editor.update(['flavors'], flavors);
+      updated = editor.toString();
+    }
+
+    file.writeAsStringSync(updated);
 
     return ShorebirdYaml(appId: appId);
   }
+}
+
+void _updateFlavors(YamlEditor editor, Map<String, String> flavors) {
+  final existingFlavors = editor.parseAt(
+    ['flavors'],
+    orElse: () => wrapAsYamlNode(null),
+  );
+  if (existingFlavors is YamlMap) {
+    for (final MapEntry(:key, :value) in flavors.entries) {
+      if (!existingFlavors.containsKey(key) || existingFlavors[key] != value) {
+        editor.update(['flavors', key], value);
+      }
+    }
+    return;
+  }
+  editor.update(['flavors'], flavors);
 }
 
 /// Whether [role] in an organization lets its holder create apps there,
