@@ -307,32 +307,6 @@ void main() {
         });
       });
 
-      test('keeps the API key from flutter and nothing else', () async {
-        platform = platform.copyWith(
-          environment: {'SHOREBIRD_TOKEN': 'the-key'},
-        );
-        Future<Map<String, String>> environment(String executable) async {
-          await runWithOverrides(
-            () => shorebirdProcess.run(executable, ['--version']),
-          );
-          return verify(
-                () => processWrapper.run(
-                  any(),
-                  ['--version'],
-                  environment: captureAny(named: 'environment'),
-                  workingDirectory: any(named: 'workingDirectory'),
-                ),
-              ).captured.single
-              as Map<String, String>;
-        }
-
-        expect(
-          await environment('flutter'),
-          containsPair('SHOREBIRD_TOKEN', ''),
-        );
-        expect(await environment('git'), isEmpty);
-      });
-
       test('does not replace flutter with our local flutter if'
           ' useVendedFlutter is false', () async {
         await runWithOverrides(
@@ -673,6 +647,45 @@ void main() {
             mode: ProcessStartMode.inheritStdio,
           ),
         ).called(1);
+      });
+
+      group('with an API key in the environment', () {
+        setUp(() {
+          platform = platform.copyWith(
+            environment: {'SHOREBIRD_TOKEN': 'the-key'},
+          );
+        });
+
+        Future<Map<String, String>> environment(String executable) async {
+          await runWithOverrides(
+            () => shorebirdProcess.stream(executable, ['build']),
+          );
+          return verify(
+                () => processWrapper.start(
+                  any(),
+                  ['build'],
+                  environment: captureAny(named: 'environment'),
+                  mode: ProcessStartMode.inheritStdio,
+                ),
+              ).captured.single
+              as Map<String, String>;
+        }
+
+        test('keeps it from flutter and nothing else', () async {
+          expect(
+            await environment('flutter'),
+            containsPair('SHOREBIRD_TOKEN', ''),
+          );
+          expect(await environment('git'), isEmpty);
+        });
+
+        test('leaves it to a flutter that needs a download token', () async {
+          when(() => flutterDownloadAccess.token).thenReturn('the-token');
+          expect(
+            await environment('flutter'),
+            isNot(contains('SHOREBIRD_TOKEN')),
+          );
+        });
       });
 
       test('invokes onStart with the spawned process', () async {
