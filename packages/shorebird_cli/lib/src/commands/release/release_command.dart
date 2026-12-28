@@ -26,6 +26,7 @@ import 'package:shorebird_cli/src/patch_verification.dart';
 import 'package:shorebird_cli/src/path_flutter.dart';
 import 'package:shorebird_cli/src/platform.dart';
 import 'package:shorebird_cli/src/platform/platform.dart';
+import 'package:shorebird_cli/src/release_artifact_source.dart';
 import 'package:shorebird_cli/src/release_build_check.dart';
 import 'package:shorebird_cli/src/release_manifest.dart';
 import 'package:shorebird_cli/src/release_type.dart';
@@ -516,8 +517,9 @@ Flutter, it must equal the version of the app that embeds the module.''',
 
   /// What [checkBuiltRelease] found for the platform being released, for
   /// its build history record: `{"result": "passed"}`, or `{"result":
-  /// "warned", "check": "engine"}` naming the check (see
-  /// [ReleaseBuildCheckKind]). Null until it has run.
+  /// "failed", "check": "engine"}` naming the check (see
+  /// [ReleaseBuildCheckKind]), or `"warned"` for one that didn't stop the
+  /// release. Null until it has run.
   Json? _buildCheck;
 
   /// [metadata], the release's, with what the build check found, for the
@@ -542,7 +544,6 @@ Flutter, it must equal the version of the app that embeds the module.''',
       () async {
         try {
           final manifest = await buildRelease(releaser);
-          await checkBuiltRelease(manifest);
           return await runScoped(
             () => publishRelease(
               manifest,
@@ -591,7 +592,7 @@ Flutter, it must equal the version of the app that embeds the module.''',
       },
       // Described with the release's Flutter, as the published release is.
       metadata: () => runScoped(
-        () async => (await _releaseMetadata(releaser)).toJson(),
+        () async => _runMetadata((await _releaseMetadata(releaser)).toJson()),
         values: {
           if (_releaseShorebirdEnv case final env?)
             shorebirdEnvRef.overrideWith(() => env),
@@ -1052,6 +1053,9 @@ Flutter, it must equal the version of the app that embeds the module.''',
       releaser: releaser,
     );
 
+    final artifacts = await releaser.releaseArtifactSources();
+    await checkBuiltRelease(releaser, artifacts);
+
     if (results['dry-run'] == true) {
       _exitDryRun(
         releaser: releaser,
@@ -1062,6 +1066,7 @@ Flutter, it must equal the version of the app that embeds the module.''',
 
     return _describeRelease(
       releaser: releaser,
+      artifacts: artifacts,
       releaseVersion: releaseVersion,
       flutterRevision: flutterRevision,
     );
@@ -1178,10 +1183,10 @@ Flutter, it must equal the version of the app that embeds the module.''',
   /// Shorebird wrote (the supplement, symbol indexes), and the metadata.
   Future<ReleaseManifest> _describeRelease({
     required Releaser releaser,
+    required List<ReleaseArtifactSource> artifacts,
     required String releaseVersion,
     required String flutterRevision,
   }) async {
-    final artifacts = await releaser.releaseArtifactSources();
     // Assembling the supplement extracts the symbol indexes, if the app has
     // crash reporting on.
     final supplement = releaser.supplementArtifactSource();
@@ -1296,40 +1301,91 @@ Flutter, it must equal the version of the app that embeds the module.''',
     );
   }
 
-  /// Checks the build of [manifest], a release `shorebird release` just
-  /// built and is about to publish, as [ReleaseBuildCheck.checkBuilt] does,
-  /// and records what it found for the build history record.
+  /// Checks the build [releaser] just made, whose artifacts are [artifacts],
+  /// as [ReleaseBuildCheck.checkBuilt] does, and records what it found for
+  /// the build history record.
   ///
-  /// Only warns: the checks are new, and a reader that is wrong about a good
-  /// build must not stop its release. What each run found is recorded so
-  /// the readers can be shown right before they can stop one.
+  /// Throws a [CommandError] if the build has no Shorebird engine or is for
+  /// another Shorebird app: it could never take a patch of this release. Only
+  /// warns if the build could not be read, which says nothing about whether
+  /// it is good.
   @visibleForTesting
-  Future<void> checkBuiltRelease(ReleaseManifest manifest) async {
+  Future<void> checkBuiltRelease(
+    Releaser releaser,
+    List<ReleaseArtifactSource> artifacts,
+  ) async {
     try {
       await releaseBuildCheck.checkBuilt(
-        releaseType: manifest.releaseType,
-        path: ReleaseBuildCheck.mainArtifact(manifest.artifacts).path,
-        appId: manifest.appId,
+        releaseType: releaser.releaseType,
+        path: ReleaseBuildCheck.mainArtifact(artifacts).path,
+        appId: appId,
       );
       _buildCheck = {'result': 'passed'};
     } on ReleaseBuildCheckException catch (error) {
-      _warnAboutBuild(kind: error.kind, problem: error.problem);
+      final hint = switch (error.kind) {
+        ReleaseBuildCheckKind.engine =>
+          'Another Flutter built it. Run `flutter clean`, make sure nothing '
+              'else (such as an IDE) builds this project meanwhile, and '
+              'release again.',
+        ReleaseBuildCheckKind.appId => _otherAppHint(
+          error.builtAppId,
+          releaser.releaseType,
+        ),
+        _ => null,
+      };
+      if (hint == null) return _warnUnreadableBuild(error.problem);
+      _buildCheck = {'result': 'failed', 'check': error.kind.jsonName};
+      throw CommandError(
+        message: error.problem,
+        hint: hint,
+        exitCode: ExitCode.data,
+      );
     } on Object catch (error) {
       // A reader that fails some other way must not stop the release either.
-      _warnAboutBuild(
-        kind: ReleaseBuildCheckKind.unreadable,
-        problem: 'Could not read the build ($error).',
-      );
+      _warnUnreadableBuild('Could not read the build ($error).');
     }
   }
 
-  void _warnAboutBuild({
-    required ReleaseBuildCheckKind kind,
-    required String problem,
-  }) {
-    _buildCheck = {'result': 'warned', 'check': kind.jsonName};
+  /// What to do about a build of [releaseType] that is for the app
+  /// [builtAppId], not the one being released.
+  String _otherAppHint(String? builtAppId, ReleaseType releaseType) {
+    final flavors = shorebirdEnv.getShorebirdYaml()?.flavors ?? const {};
+    final builtFlavor = flavors.entries
+        .where((entry) => entry.value == builtAppId)
+        .firstOrNull
+        ?.key;
+    if (builtFlavor == null) {
+      return 'Check the app_id in shorebird.yaml, run `flutter clean`, and '
+          'release again.';
+    }
+    // What Flutter takes a flavor from when it isn't given --flavor.
+    final sources = [
+      '`default-flavor` in pubspec.yaml',
+      if (const {ReleaseType.ios, ReleaseType.macos}.contains(releaseType))
+        'a FLAVOR build setting in Xcode',
+      if (const {
+        ReleaseType.ios,
+        ReleaseType.macos,
+        ReleaseType.linux,
+        ReleaseType.windows,
+      }.contains(releaseType))
+        'a FLAVOR environment variable',
+    ].join(', or ');
+    final flavorHint = releaseType.releasePlatform.supportsFlavors
+        ? 'To release that flavor, add `--flavor $builtFlavor`. Otherwise, '
+              'remove what sets the flavor'
+        : 'Remove what sets the flavor';
+    return 'shorebird.yaml has that app ID for the flavor $builtFlavor. '
+        '$flavorHint: $sources.';
+  }
+
+  void _warnUnreadableBuild(String problem) {
+    _buildCheck = {
+      'result': 'warned',
+      'check': ReleaseBuildCheckKind.unreadable.jsonName,
+    };
     logger.warn(
-      "Shorebird's check of this build found a problem: $problem\n"
+      'Shorebird could not check this build: $problem\n'
       "This is only a warning: it doesn't stop the release.",
     );
   }
@@ -1888,7 +1944,7 @@ ${summary.join('\n')}
     artifactBuilder.writeBuildTraceSummary();
 
     final metadata = (await _releaseMetadata(releaser)).toJson();
-    _buildRun?.metadata = metadata;
+    _buildRun?.metadata = _runMetadata(metadata);
     return metadata;
   }
 

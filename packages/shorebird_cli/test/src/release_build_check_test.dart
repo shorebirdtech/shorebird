@@ -481,8 +481,7 @@ void main() {
         );
       });
 
-      test('says an xcframework with no engine beside it was built without '
-          'Shorebird', () async {
+      test('finds no engine in an xcframework with none beside it', () async {
         writeFile(
           'release/App.xcframework/ios-arm64/App.framework/App',
           machO('a'),
@@ -491,7 +490,8 @@ void main() {
           ReleaseType.iosFramework,
           p.join(projectRoot.path, 'release', 'App.xcframework'),
         );
-        expect(result.hasShorebirdEngine, isFalse);
+        expect(result.hasShorebirdEngine, isNull);
+        expect(result.carriesEngine, isTrue);
       });
 
       group('an xcframework engine', () {
@@ -542,7 +542,7 @@ void main() {
         test('needs a device slice', () async {
           expect(
             await hasShorebirdEngine(simulator: shorebirdEngine),
-            isFalse,
+            isNull,
           );
         });
       });
@@ -629,7 +629,7 @@ void main() {
           p.join(projectRoot.path, 'bundle'),
         );
         expect(result.version, isNull);
-        expect(result.hasShorebirdEngine, isFalse);
+        expect(result.hasShorebirdEngine, isNull);
       });
 
       test('reads a Windows release, whose version it does not read', () async {
@@ -663,13 +663,17 @@ void main() {
         appId: 'app-id',
       );
 
-      Matcher refusedWith(ReleaseBuildCheckKind kind, Object problem) =>
-          throwsA(
-            isA<ReleaseBuildCheckException>()
-                .having((e) => e.kind, 'kind', kind)
-                .having((e) => e.problem, 'problem', problem)
-                .having((e) => e.hint, 'hint', isNull),
-          );
+      Matcher refusedWith(
+        ReleaseBuildCheckKind kind,
+        Object problem, {
+        String? builtAppId,
+      }) => throwsA(
+        isA<ReleaseBuildCheckException>()
+            .having((e) => e.kind, 'kind', kind)
+            .having((e) => e.problem, 'problem', problem)
+            .having((e) => e.builtAppId, 'builtAppId', builtAppId)
+            .having((e) => e.hint, 'hint', isNull),
+      );
 
       test('passes the build just made', () async {
         await expectLater(checkBuilt(), completes);
@@ -691,6 +695,51 @@ void main() {
         );
       });
 
+      test('finds a build with no engine', () async {
+        writeZip(
+          'build/app.aab',
+          aabEntries()..remove('base/lib/arm64-v8a/libflutter.so'),
+        );
+        await expectLater(
+          checkBuilt(),
+          refusedWith(
+            ReleaseBuildCheckKind.unreadable,
+            contains('Could not find the Flutter engine'),
+          ),
+        );
+      });
+
+      test("finds another app's build, even with no engine", () async {
+        writeZip(
+          'build/app.aab',
+          aabEntries(appId: 'other-app')
+            ..remove('base/lib/arm64-v8a/libflutter.so'),
+        );
+        await expectLater(
+          checkBuilt(),
+          refusedWith(
+            ReleaseBuildCheckKind.appId,
+            contains('is a build of Shorebird app other-app'),
+            builtAppId: 'other-app',
+          ),
+        );
+      });
+
+      test('passes an Android archive, which has no engine', () async {
+        final aar = writeZip('build/flutter_release.aar', {
+          'jni/arm64-v8a/libapp.so': utf8.encode('dart code'),
+          'assets/flutter_assets/shorebird.yaml': utf8.encode('app_id: app-id'),
+        });
+        await expectLater(
+          releaseBuildCheck.checkBuilt(
+            releaseType: ReleaseType.aar,
+            path: aar.path,
+            appId: 'app-id',
+          ),
+          completes,
+        );
+      });
+
       test("finds another app's build", () async {
         writeZip('build/app.aab', aabEntries(appId: 'other-app'));
         await expectLater(
@@ -698,6 +747,7 @@ void main() {
           refusedWith(
             ReleaseBuildCheckKind.appId,
             contains('is a build of Shorebird app other-app'),
+            builtAppId: 'other-app',
           ),
         );
       });
