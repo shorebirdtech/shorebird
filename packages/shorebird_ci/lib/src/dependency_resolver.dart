@@ -84,6 +84,10 @@ class DependencyResolver {
   /// Returns extra input paths or globs (repo-relative) declared under
   /// `shorebird_ci: inputs:` or `verify_cache: inputs:` in `pubspec.yaml`
   /// for [packageDir] and its transitive local dependencies.
+  ///
+  /// An input that is a directory on disk is returned as `<dir>/**`, since a
+  /// filter pattern naming only the directory matches no file in it. A
+  /// submodule stays its mount point, which is what `git diff` reports.
   Set<String> extraInputs(String packageDir) {
     final inputs = <String>{};
     for (final dir in _resolveRaw(packageDir)) {
@@ -97,8 +101,17 @@ class DependencyResolver {
         for (final entry in rawInputs) {
           final raw = entry.toString().trim().replaceAll(r'\', '/');
           if (raw.isEmpty) continue;
-          final resolved = _resolveInputPath(dir, raw);
-          inputs.add(collapseSubmodulePath(resolved));
+          final resolved = collapseSubmodulePath(_resolveInputPath(dir, raw));
+          final isDirectory =
+              !isSubmodule(resolved) &&
+              Directory(p.join(repoRoot, resolved)).existsSync();
+          inputs.add(
+            !isDirectory
+                ? resolved
+                : resolved == '.'
+                ? '**'
+                : '$resolved/**',
+          );
         }
       }
     }

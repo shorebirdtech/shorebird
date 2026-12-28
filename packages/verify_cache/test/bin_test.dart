@@ -306,6 +306,33 @@ void main() {
     );
   });
 
+  test('--input dir/** reruns when a file in the directory changes', () async {
+    final repo = gitRepo();
+    final file = File(p.join(repo.path, 'infra', 'main.tf'))
+      ..createSync(recursive: true)
+      ..writeAsStringSync('a');
+    final args = [
+      ...['--cache-dir', tempDir().path, '--input', 'infra/**'],
+      ...['--', 'git', '--version'],
+    ];
+
+    expect((await verifyCache(repo, args)).stdout, contains('recorded'));
+    expect(
+      (await verifyCache(repo, args)).stdout,
+      contains('already verified'),
+    );
+    file.writeAsStringSync('b');
+    expect((await verifyCache(repo, args)).stdout, contains('recorded'));
+  });
+
+  test('--input with any other glob is a usage error', () async {
+    final result = await verifyCache(gitRepo(), [
+      ...['--input', '*.txt', '--', 'git', '--version'],
+    ]);
+    expect(result.exitCode, 2);
+    expect(result.stderr, contains('is a glob'));
+  });
+
   test('--help prints the usage', () async {
     final result = await verifyCache(gitRepo(), ['--help']);
     expect(result.exitCode, 0);

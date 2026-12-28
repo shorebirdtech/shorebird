@@ -75,7 +75,13 @@ Future<void> main(List<String> arguments) async {
     exit(2);
   }
 
-  final inputs = [...results.multiOption('input')];
+  final List<String> inputs;
+  try {
+    inputs = results.multiOption('input').map(inputPath).toList();
+  } on FormatException catch (e) {
+    stderr.writeln('error: ${e.message}');
+    exit(2);
+  }
   final packages = results.multiOption('dart-package');
   final lookup = results.flag('lookup');
   if (packages.length > 1 && !lookup) {

@@ -7,6 +7,23 @@ import 'package:verify_cache/verify_cache.dart';
 import 'helpers.dart';
 
 void main() {
+  group('inputPath', () {
+    test('keeps a plain path', () {
+      expect(inputPath('../infra/main.tf'), '../infra/main.tf');
+    });
+
+    test('drops a trailing /**', () {
+      expect(inputPath('../infra/**'), '../infra');
+      expect(inputPath('**'), '.');
+    });
+
+    test('refuses any other glob', () {
+      for (final glob in ['infra/*', '*.tf', 'infra/**/main.tf', 'a/*/**']) {
+        expect(() => inputPath(glob), throwsFormatException, reason: glob);
+      }
+    });
+  });
+
   group('dartPackageInputs', () {
     late Directory root;
     setUp(() => root = tempDir());
@@ -99,6 +116,32 @@ verify_cache:
       expect(
         dartPackageInputs(root.path, 'packages/app'),
         containsAll(['web/golden.json', 'packages/shared']),
+      );
+    });
+
+    test('an input listed as dir/** is that directory', () {
+      pubspec('packages/app', '''
+name: app
+verify_cache:
+  inputs:
+    - ../../infra/prod/**
+''');
+      expect(
+        dartPackageInputs(root.path, 'packages/app'),
+        allOf(contains('infra/prod'), isNot(contains('infra/prod/**'))),
+      );
+    });
+
+    test('an input that is any other glob is a FormatException', () {
+      pubspec('packages/app', '''
+name: app
+verify_cache:
+  inputs:
+    - ../../infra/*.tf
+''');
+      expect(
+        () => dartPackageInputs(root.path, 'packages/app'),
+        throwsFormatException,
       );
     });
 
