@@ -55,7 +55,12 @@ enum ReleaseBuildCheckKind {
 /// {@endtemplate}
 class ReleaseBuildCheckException implements Exception {
   /// {@macro release_build_check_exception}
-  const ReleaseBuildCheckException(this.kind, this.problem, {this.hint});
+  const ReleaseBuildCheckException(
+    this.kind,
+    this.problem, {
+    this.hint,
+    this.builtAppId,
+  });
 
   /// Which check found the problem.
   final ReleaseBuildCheckKind kind;
@@ -66,6 +71,10 @@ class ReleaseBuildCheckException implements Exception {
   /// What to do about it, for `shorebird release --upload-from`. Null for a
   /// build just made, where there is nothing to put back.
   final String? hint;
+
+  /// The Shorebird app the build is for, for [ReleaseBuildCheckKind.appId].
+  /// Null if the build names none.
+  final String? builtAppId;
 
   @override
   String toString() => problem;
@@ -402,6 +411,7 @@ class ReleaseBuildCheck {
                     'the release is for app $appId.'
               : '$name is a build of Shorebird app $builtAppId, but the '
                     'release is for app $appId.',
+          builtAppId: builtAppId,
         );
       }
     }

@@ -516,8 +516,9 @@ Flutter, it must equal the version of the app that embeds the module.''',
 
   /// What [checkBuiltRelease] found for the platform being released, for
   /// its build history record: `{"result": "passed"}`, or `{"result":
-  /// "warned", "check": "engine"}` naming the check (see
-  /// [ReleaseBuildCheckKind]). Null until it has run.
+  /// "failed", "check": "engine"}` naming the check (see
+  /// [ReleaseBuildCheckKind]), or `"warned"` for one that didn't stop the
+  /// release. Null until it has run.
   Json? _buildCheck;
 
   /// [metadata], the release's, with what the build check found, for the
@@ -1300,9 +1301,10 @@ Flutter, it must equal the version of the app that embeds the module.''',
   /// built and is about to publish, as [ReleaseBuildCheck.checkBuilt] does,
   /// and records what it found for the build history record.
   ///
-  /// Only warns: the checks are new, and a reader that is wrong about a good
-  /// build must not stop its release. What each run found is recorded so
-  /// the readers can be shown right before they can stop one.
+  /// Throws a [CommandError] if the build has no Shorebird engine or is for
+  /// another Shorebird app: it could never take a patch of this release. Only
+  /// warns if the build could not be read, which says nothing about whether
+  /// it is good.
   @visibleForTesting
   Future<void> checkBuiltRelease(ReleaseManifest manifest) async {
     try {
@@ -1313,23 +1315,52 @@ Flutter, it must equal the version of the app that embeds the module.''',
       );
       _buildCheck = {'result': 'passed'};
     } on ReleaseBuildCheckException catch (error) {
-      _warnAboutBuild(kind: error.kind, problem: error.problem);
+      final hint = switch (error.kind) {
+        ReleaseBuildCheckKind.engine =>
+          'Another Flutter built it. Run `flutter clean`, make sure nothing '
+              'else (such as an IDE) builds this project meanwhile, and '
+              'release again.',
+        ReleaseBuildCheckKind.appId => _otherAppHint(error.builtAppId),
+        _ => null,
+      };
+      if (hint == null) return _warnUnreadableBuild(error.problem);
+      _buildCheck = {'result': 'failed', 'check': error.kind.jsonName};
+      throw CommandError(
+        message: error.problem,
+        hint: hint,
+        exitCode: ExitCode.data,
+      );
     } on Object catch (error) {
       // A reader that fails some other way must not stop the release either.
-      _warnAboutBuild(
-        kind: ReleaseBuildCheckKind.unreadable,
-        problem: 'Could not read the build ($error).',
-      );
+      _warnUnreadableBuild('Could not read the build ($error).');
     }
   }
 
-  void _warnAboutBuild({
-    required ReleaseBuildCheckKind kind,
-    required String problem,
-  }) {
-    _buildCheck = {'result': 'warned', 'check': kind.jsonName};
+  /// What to do about a build that is for the app [builtAppId], not the one
+  /// being released.
+  String _otherAppHint(String? builtAppId) {
+    final flavors = shorebirdEnv.getShorebirdYaml()?.flavors ?? const {};
+    final builtFlavor = flavors.entries
+        .where((entry) => entry.value == builtAppId)
+        .firstOrNull
+        ?.key;
+    if (builtFlavor == null) {
+      return 'Check the app_id in shorebird.yaml, run `flutter clean`, and '
+          'release again.';
+    }
+    return 'It was built as the flavor $builtFlavor. To release that flavor, '
+        'add `--flavor $builtFlavor`. Otherwise, remove what sets the flavor: '
+        '`default-flavor` in pubspec.yaml, or a FLAVOR build setting in '
+        'Xcode.';
+  }
+
+  void _warnUnreadableBuild(String problem) {
+    _buildCheck = {
+      'result': 'warned',
+      'check': ReleaseBuildCheckKind.unreadable.jsonName,
+    };
     logger.warn(
-      "Shorebird's check of this build found a problem: $problem\n"
+      'Shorebird could not check this build: $problem\n'
       "This is only a warning: it doesn't stop the release.",
     );
   }

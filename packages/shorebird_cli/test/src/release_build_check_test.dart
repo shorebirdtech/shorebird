@@ -663,13 +663,17 @@ void main() {
         appId: 'app-id',
       );
 
-      Matcher refusedWith(ReleaseBuildCheckKind kind, Object problem) =>
-          throwsA(
-            isA<ReleaseBuildCheckException>()
-                .having((e) => e.kind, 'kind', kind)
-                .having((e) => e.problem, 'problem', problem)
-                .having((e) => e.hint, 'hint', isNull),
-          );
+      Matcher refusedWith(
+        ReleaseBuildCheckKind kind,
+        Object problem, {
+        String? builtAppId,
+      }) => throwsA(
+        isA<ReleaseBuildCheckException>()
+            .having((e) => e.kind, 'kind', kind)
+            .having((e) => e.problem, 'problem', problem)
+            .having((e) => e.builtAppId, 'builtAppId', builtAppId)
+            .having((e) => e.hint, 'hint', isNull),
+      );
 
       test('passes the build just made', () async {
         await expectLater(checkBuilt(), completes);
@@ -698,6 +702,7 @@ void main() {
           refusedWith(
             ReleaseBuildCheckKind.appId,
             contains('is a build of Shorebird app other-app'),
+            builtAppId: 'other-app',
           ),
         );
       });

@@ -1090,62 +1090,127 @@ void main() {
         ).called(1);
       });
 
-      test('records which check warned, and releases anyway', () async {
-        when(
+      group('when the build check finds a problem', () {
+        void checkThrows(Object error) => when(
           () => releaseBuildCheck.checkBuilt(
             releaseType: any(named: 'releaseType'),
             path: any(named: 'path'),
             appId: any(named: 'appId'),
           ),
-        ).thenThrow(
-          const ReleaseBuildCheckException(
-            ReleaseBuildCheckKind.engine,
-            'app.aab was built without Shorebird.',
-            hint: 'Not shown.',
-          ),
-        );
+        ).thenThrow(error);
 
-        expect(
-          await runWithOverrides(command.run),
-          equals(ExitCode.success.code),
-        );
-
-        expect(
-          sentRun().metadata?['build_check'],
-          equals({'result': 'warned', 'check': 'engine'}),
-        );
-        verify(
-          () => logger.warn(
-            "Shorebird's check of this build found a problem: app.aab was "
-            'built without Shorebird.\n'
-            "This is only a warning: it doesn't stop the release.",
-          ),
-        ).called(1);
-        verifyNever(() => logger.warn(any(that: contains('Not shown'))));
-      });
-
-      test(
-        'warns, and releases, when the check fails some other way',
-        () async {
-          when(
-            () => releaseBuildCheck.checkBuilt(
-              releaseType: any(named: 'releaseType'),
-              path: any(named: 'path'),
-              appId: any(named: 'appId'),
+        Future<void> expectRefused({
+          required String message,
+          required Object hint,
+          required String check,
+        }) async {
+          await expectLater(
+            runWithOverrides(command.run),
+            throwsA(
+              isA<CommandError>()
+                  .having((e) => e.message, 'message', message)
+                  .having((e) => e.hint, 'hint', hint)
+                  .having((e) => e.exitCode, 'exitCode', ExitCode.data.code),
             ),
-          ).thenThrow(StateError('bad'));
-
-          expect(
-            await runWithOverrides(command.run),
-            equals(ExitCode.success.code),
           );
-
+          final run = sentRun();
+          expect(run.outcome, equals(BuildRunOutcome.failed));
+          expect(run.releaseId, isNull);
           expect(
-            sentRun().metadata?['build_check'],
-            equals({'result': 'warned', 'check': 'unreadable'}),
+            run.metadata?['build_check'],
+            equals({'result': 'failed', 'check': check}),
           );
-        },
-      );
+          verifyNever(
+            () => codePushClientWrapper.createRelease(
+              appId: any(named: 'appId'),
+              version: any(named: 'version'),
+              flutterRevision: any(named: 'flutterRevision'),
+              flutterVersion: any(named: 'flutterVersion'),
+              platform: any(named: 'platform'),
+            ),
+          );
+        }
+
+        test('publishes nothing built without Shorebird', () async {
+          checkThrows(
+            const ReleaseBuildCheckException(
+              ReleaseBuildCheckKind.engine,
+              'app.aab was built without Shorebird.',
+            ),
+          );
+          await expectRefused(
+            message: 'app.aab was built without Shorebird.',
+            hint: contains('Run `flutter clean`'),
+            check: 'engine',
+          );
+        });
+
+        test("publishes no other app's build", () async {
+          checkThrows(
+            const ReleaseBuildCheckException(
+              ReleaseBuildCheckKind.appId,
+              'app.aab is a build of another app.',
+              builtAppId: 'other-app',
+            ),
+          );
+          await expectRefused(
+            message: 'app.aab is a build of another app.',
+            hint: contains('Check the app_id in shorebird.yaml'),
+            check: 'app_id',
+          );
+        });
+
+        test("names the flavor of another flavor's build", () async {
+          when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(
+            const ShorebirdYaml(
+              appId: appId,
+              flavors: {'dev': appId, 'prod': 'prod-app'},
+            ),
+          );
+          checkThrows(
+            const ReleaseBuildCheckException(
+              ReleaseBuildCheckKind.appId,
+              'app.aab is a build of another app.',
+              builtAppId: 'prod-app',
+            ),
+          );
+          await expectRefused(
+            message: 'app.aab is a build of another app.',
+            hint: contains('add `--flavor prod`'),
+            check: 'app_id',
+          );
+        });
+
+        for (final (name, error) in [
+          (
+            'cannot be read',
+            const ReleaseBuildCheckException(
+              ReleaseBuildCheckKind.unreadable,
+              'Could not read app.aab.',
+            ),
+          ),
+          ('makes the check fail some other way', StateError('bad')),
+        ]) {
+          test('only warns about a build that $name', () async {
+            checkThrows(error);
+
+            expect(
+              await runWithOverrides(command.run),
+              equals(ExitCode.success.code),
+            );
+
+            expect(
+              sentRun().metadata?['build_check'],
+              equals({'result': 'warned', 'check': 'unreadable'}),
+            );
+            verify(
+              () => logger.warn(
+                any(that: contains("it doesn't stop the release")),
+              ),
+            ).called(1);
+          });
+        }
+      });
 
       test('publishes a build whose record could not be sent', () async {
         when(
