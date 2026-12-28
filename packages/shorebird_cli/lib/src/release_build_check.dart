@@ -476,9 +476,12 @@ class ReleaseBuildCheck {
       if (manifest == null) {
         throw const FormatException('it has no AndroidManifest.xml');
       }
+      if (engines.isEmpty) {
+        throw const FormatException('it has no libflutter.so');
+      }
       return ReleaseBuildProbe(
         dartCode: dartCode,
-        hasShorebirdEngine: engines.isNotEmpty && engines.every((e) => e),
+        hasShorebirdEngine: engines.every((e) => e),
         shorebirdYaml: shorebirdYaml,
         version: readVersion
             ? AndroidManifestVersion.releaseVersion(manifest)
@@ -681,18 +684,25 @@ class ReleaseBuildCheck {
     ),
   );
 
-  /// Whether the engine xcframework at [path] has a device slice, and every
-  /// device slice holds the Shorebird updater. Shorebird's simulator engines
-  /// have had no updater since Flutter 3.47.9.
+  /// Whether every device slice of the engine xcframework at [path] holds the
+  /// Shorebird updater. Shorebird's simulator engines have had no updater
+  /// since Flutter 3.47.9.
+  ///
+  /// Throws a [FormatException] if it has no device slice.
   static bool _xcframeworkEngineHasUpdater(String path) {
     final directory = Directory(path);
-    if (!directory.existsSync()) return false;
+    if (!directory.existsSync()) {
+      throw FormatException('there is no ${p.basename(path)} beside it');
+    }
     final engines = [
       for (final slice in directory.listSync().whereType<Directory>())
         if (!p.basename(slice.path).endsWith('-simulator'))
           p.join(slice.path, 'Flutter.framework', 'Flutter'),
     ].where((engine) => File(engine).existsSync()).toList();
-    return engines.isNotEmpty && engines.every(_engineHasUpdater);
+    if (engines.isEmpty) {
+      throw FormatException('${p.basename(path)} has no device engine');
+    }
+    return engines.every(_engineHasUpdater);
   }
 
   static String? _readIfExists(String path) {
@@ -700,9 +710,16 @@ class ReleaseBuildCheck {
     return file.existsSync() ? file.readAsStringSync() : null;
   }
 
+  /// Whether the engine binary at [path] holds the Shorebird updater.
+  ///
+  /// Throws a [FormatException] if there is none: that says only that it
+  /// isn't where Flutter puts it, not that it is a stock one.
   static bool _engineHasUpdater(String path) {
     final file = File(path);
-    return file.existsSync() && hasShorebirdUpdater(file.readAsBytesSync());
+    if (!file.existsSync()) {
+      throw FormatException('it has no ${p.basename(path)}');
+    }
+    return hasShorebirdUpdater(file.readAsBytesSync());
   }
 
   static String _sha256(String path) =>

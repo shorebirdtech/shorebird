@@ -1181,6 +1181,52 @@ void main() {
           );
         });
 
+        for (final platform in [
+          ReleaseType.ios,
+          ReleaseType.linux,
+        ]) {
+          test('says what can set a flavor for ${platform.cliName}', () async {
+            when(() => releaser.releaseType).thenReturn(platform);
+            when(() => shorebirdEnv.getShorebirdYaml()).thenReturn(
+              const ShorebirdYaml(appId: appId, flavors: {'prod': 'prod-app'}),
+            );
+            checkThrows(
+              const ReleaseBuildCheckException(
+                ReleaseBuildCheckKind.appId,
+                'It is a build of another app.',
+                builtAppId: 'prod-app',
+              ),
+            );
+            final ios = platform == ReleaseType.ios;
+            await expectRefused(
+              message: 'It is a build of another app.',
+              hint: allOf(
+                contains('a FLAVOR environment variable'),
+                ios ? contains('in Xcode') : isNot(contains('in Xcode')),
+                ios ? contains('--flavor') : isNot(contains('--flavor')),
+              ),
+              check: 'app_id',
+            );
+          });
+        }
+
+        for (final (option, value) in [('dry-run', true), ('upload', false)]) {
+          test('refuses it with $option $value', () async {
+            when(() => argResults[option]).thenReturn(value);
+            checkThrows(
+              const ReleaseBuildCheckException(
+                ReleaseBuildCheckKind.engine,
+                'app.aab was built without Shorebird.',
+              ),
+            );
+            await expectRefused(
+              message: 'app.aab was built without Shorebird.',
+              hint: contains('Run `flutter clean`'),
+              check: 'engine',
+            );
+          });
+        }
+
         for (final (name, error) in [
           (
             'cannot be read',
@@ -1235,7 +1281,13 @@ void main() {
         final run = sentRun();
         expect(run.outcome, equals(BuildRunOutcome.succeeded));
         expect(run.releaseId, isNull);
-        expect(run.metadata, equals(UpdateReleaseMetadata.forTest().toJson()));
+        expect(
+          run.metadata,
+          equals({
+            ...UpdateReleaseMetadata.forTest().toJson(),
+            'build_check': {'result': 'passed'},
+          }),
+        );
       });
 
       test('records a dry run that found no issues', () async {
@@ -1645,14 +1697,6 @@ void main() {
         // Printed once it is published.
         verifyNever(() => logger.info(postReleaseInstructions));
         verify(artifactBuilder.writeBuildTraceSummary).called(1);
-        // The build check of a plain release is not run.
-        verifyNever(
-          () => releaseBuildCheck.checkBuilt(
-            releaseType: any(named: 'releaseType'),
-            path: any(named: 'path'),
-            appId: any(named: 'appId'),
-          ),
-        );
       });
 
       group('with --export-dir', () {

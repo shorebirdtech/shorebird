@@ -481,17 +481,44 @@ void main() {
         );
       });
 
-      test('says an xcframework with no engine beside it was built without '
-          'Shorebird', () async {
-        writeFile(
-          'release/App.xcframework/ios-arm64/App.framework/App',
-          machO('a'),
+      group('cannot read a build with no engine:', () {
+        final unreadable = throwsA(
+          isA<ReleaseBuildCheckException>().having(
+            (e) => e.kind,
+            'kind',
+            ReleaseBuildCheckKind.unreadable,
+          ),
         );
-        final result = await probe(
-          ReleaseType.iosFramework,
-          p.join(projectRoot.path, 'release', 'App.xcframework'),
-        );
-        expect(result.hasShorebirdEngine, isFalse);
+
+        test('an xcframework', () async {
+          writeFile(
+            'release/App.xcframework/ios-arm64/App.framework/App',
+            machO('a'),
+          );
+          await expectLater(
+            probe(
+              ReleaseType.iosFramework,
+              p.join(projectRoot.path, 'release', 'App.xcframework'),
+            ),
+            unreadable,
+          );
+        });
+
+        test('an app bundle', () async {
+          final aab = writeZip(
+            'app.aab',
+            aabEntries()..remove('base/lib/arm64-v8a/libflutter.so'),
+          );
+          await expectLater(probe(ReleaseType.android, aab.path), unreadable);
+        });
+
+        test('a Linux bundle', () async {
+          writeFile('bundle/lib/libapp.so', utf8.encode('dart code'));
+          await expectLater(
+            probe(ReleaseType.linux, p.join(projectRoot.path, 'bundle')),
+            unreadable,
+          );
+        });
       });
 
       group('an xcframework engine', () {
@@ -540,9 +567,9 @@ void main() {
         });
 
         test('needs a device slice', () async {
-          expect(
-            await hasShorebirdEngine(simulator: shorebirdEngine),
-            isFalse,
+          await expectLater(
+            hasShorebirdEngine(simulator: shorebirdEngine),
+            throwsA(isA<ReleaseBuildCheckException>()),
           );
         });
       });
@@ -611,6 +638,7 @@ void main() {
 
       test('reads a Linux bundle whose version has no build number', () async {
         writeFile('bundle/lib/libapp.so', utf8.encode('dart code'));
+        writeFile('bundle/lib/libflutter_linux_gtk.so', flutterEngine);
         writeFile(
           'bundle/data/flutter_assets/version.json',
           utf8.encode(jsonEncode({'version': '1.2.3'})),
@@ -624,6 +652,7 @@ void main() {
 
       test('reads a Linux bundle with no version file', () async {
         writeFile('bundle/lib/libapp.so', utf8.encode('dart code'));
+        writeFile('bundle/lib/libflutter_linux_gtk.so', flutterEngine);
         final result = await probe(
           ReleaseType.linux,
           p.join(projectRoot.path, 'bundle'),
