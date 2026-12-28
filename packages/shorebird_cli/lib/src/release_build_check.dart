@@ -86,7 +86,9 @@ class ReleaseBuildProbe {
     this.versionSource,
   });
 
-  /// Whether every Flutter engine in the build holds the Shorebird updater.
+  /// Whether every Flutter engine in the build that runs on a device holds
+  /// the Shorebird updater (an xcframework also has one for the simulator,
+  /// which is never patched).
   final bool? hasShorebirdEngine;
 
   /// The generated (bundled) shorebird.yaml, if the build has one.
@@ -669,14 +671,16 @@ class ReleaseBuildCheck {
     ),
   );
 
-  /// Whether the engine xcframework at [path] has a slice, and every slice
-  /// holds the Shorebird updater.
+  /// Whether the engine xcframework at [path] has a device slice, and every
+  /// device slice holds the Shorebird updater. Shorebird's simulator engines
+  /// have had no updater since Flutter 3.47.9.
   static bool _xcframeworkEngineHasUpdater(String path) {
     final directory = Directory(path);
     if (!directory.existsSync()) return false;
     final engines = [
       for (final slice in directory.listSync().whereType<Directory>())
-        p.join(slice.path, 'Flutter.framework', 'Flutter'),
+        if (!p.basename(slice.path).endsWith('-simulator'))
+          p.join(slice.path, 'Flutter.framework', 'Flutter'),
     ].where((engine) => File(engine).existsSync()).toList();
     return engines.isNotEmpty && engines.every(_engineHasUpdater);
   }
