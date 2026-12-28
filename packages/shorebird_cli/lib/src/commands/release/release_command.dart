@@ -1329,7 +1329,7 @@ Flutter, it must equal the version of the app that embeds the module.''',
               'release again.',
         ReleaseBuildCheckKind.appId => _otherAppHint(
           error.builtAppId,
-          releaser.releaseType.releasePlatform,
+          releaser.releaseType,
         ),
         _ => null,
       };
@@ -1346,9 +1346,9 @@ Flutter, it must equal the version of the app that embeds the module.''',
     }
   }
 
-  /// What to do about a build for [platform] that is for the app
+  /// What to do about a build of [releaseType] that is for the app
   /// [builtAppId], not the one being released.
-  String _otherAppHint(String? builtAppId, ReleasePlatform platform) {
+  String _otherAppHint(String? builtAppId, ReleaseType releaseType) {
     final flavors = shorebirdEnv.getShorebirdYaml()?.flavors ?? const {};
     final builtFlavor = flavors.entries
         .where((entry) => entry.value == builtAppId)
@@ -1361,11 +1361,17 @@ Flutter, it must equal the version of the app that embeds the module.''',
     // What Flutter takes a flavor from when it isn't given --flavor.
     final sources = [
       '`default-flavor` in pubspec.yaml',
-      if (platform == ReleasePlatform.ios || platform == ReleasePlatform.macos)
+      if (const {ReleaseType.ios, ReleaseType.macos}.contains(releaseType))
         'a FLAVOR build setting in Xcode',
-      if (platform != ReleasePlatform.android) 'a FLAVOR environment variable',
+      if (const {
+        ReleaseType.ios,
+        ReleaseType.macos,
+        ReleaseType.linux,
+        ReleaseType.windows,
+      }.contains(releaseType))
+        'a FLAVOR environment variable',
     ].join(', or ');
-    final flavorHint = platform.supportsFlavors
+    final flavorHint = releaseType.releasePlatform.supportsFlavors
         ? 'To release that flavor, add `--flavor $builtFlavor`. Otherwise, '
               'remove what sets the flavor'
         : 'Remove what sets the flavor';

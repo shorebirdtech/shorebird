@@ -481,44 +481,17 @@ void main() {
         );
       });
 
-      group('cannot read a build with no engine:', () {
-        final unreadable = throwsA(
-          isA<ReleaseBuildCheckException>().having(
-            (e) => e.kind,
-            'kind',
-            ReleaseBuildCheckKind.unreadable,
-          ),
+      test('finds no engine in an xcframework with none beside it', () async {
+        writeFile(
+          'release/App.xcframework/ios-arm64/App.framework/App',
+          machO('a'),
         );
-
-        test('an xcframework', () async {
-          writeFile(
-            'release/App.xcframework/ios-arm64/App.framework/App',
-            machO('a'),
-          );
-          await expectLater(
-            probe(
-              ReleaseType.iosFramework,
-              p.join(projectRoot.path, 'release', 'App.xcframework'),
-            ),
-            unreadable,
-          );
-        });
-
-        test('an app bundle', () async {
-          final aab = writeZip(
-            'app.aab',
-            aabEntries()..remove('base/lib/arm64-v8a/libflutter.so'),
-          );
-          await expectLater(probe(ReleaseType.android, aab.path), unreadable);
-        });
-
-        test('a Linux bundle', () async {
-          writeFile('bundle/lib/libapp.so', utf8.encode('dart code'));
-          await expectLater(
-            probe(ReleaseType.linux, p.join(projectRoot.path, 'bundle')),
-            unreadable,
-          );
-        });
+        final result = await probe(
+          ReleaseType.iosFramework,
+          p.join(projectRoot.path, 'release', 'App.xcframework'),
+        );
+        expect(result.hasShorebirdEngine, isNull);
+        expect(result.carriesEngine, isTrue);
       });
 
       group('an xcframework engine', () {
@@ -567,9 +540,9 @@ void main() {
         });
 
         test('needs a device slice', () async {
-          await expectLater(
-            hasShorebirdEngine(simulator: shorebirdEngine),
-            throwsA(isA<ReleaseBuildCheckException>()),
+          expect(
+            await hasShorebirdEngine(simulator: shorebirdEngine),
+            isNull,
           );
         });
       });
@@ -638,7 +611,6 @@ void main() {
 
       test('reads a Linux bundle whose version has no build number', () async {
         writeFile('bundle/lib/libapp.so', utf8.encode('dart code'));
-        writeFile('bundle/lib/libflutter_linux_gtk.so', flutterEngine);
         writeFile(
           'bundle/data/flutter_assets/version.json',
           utf8.encode(jsonEncode({'version': '1.2.3'})),
@@ -652,13 +624,12 @@ void main() {
 
       test('reads a Linux bundle with no version file', () async {
         writeFile('bundle/lib/libapp.so', utf8.encode('dart code'));
-        writeFile('bundle/lib/libflutter_linux_gtk.so', flutterEngine);
         final result = await probe(
           ReleaseType.linux,
           p.join(projectRoot.path, 'bundle'),
         );
         expect(result.version, isNull);
-        expect(result.hasShorebirdEngine, isFalse);
+        expect(result.hasShorebirdEngine, isNull);
       });
 
       test('reads a Windows release, whose version it does not read', () async {
@@ -721,6 +692,51 @@ void main() {
             ReleaseBuildCheckKind.engine,
             contains('was built without Shorebird'),
           ),
+        );
+      });
+
+      test('finds a build with no engine', () async {
+        writeZip(
+          'build/app.aab',
+          aabEntries()..remove('base/lib/arm64-v8a/libflutter.so'),
+        );
+        await expectLater(
+          checkBuilt(),
+          refusedWith(
+            ReleaseBuildCheckKind.unreadable,
+            contains('Could not find the Flutter engine'),
+          ),
+        );
+      });
+
+      test("finds another app's build, even with no engine", () async {
+        writeZip(
+          'build/app.aab',
+          aabEntries(appId: 'other-app')
+            ..remove('base/lib/arm64-v8a/libflutter.so'),
+        );
+        await expectLater(
+          checkBuilt(),
+          refusedWith(
+            ReleaseBuildCheckKind.appId,
+            contains('is a build of Shorebird app other-app'),
+            builtAppId: 'other-app',
+          ),
+        );
+      });
+
+      test('passes an Android archive, which has no engine', () async {
+        final aar = writeZip('build/flutter_release.aar', {
+          'jni/arm64-v8a/libapp.so': utf8.encode('dart code'),
+          'assets/flutter_assets/shorebird.yaml': utf8.encode('app_id: app-id'),
+        });
+        await expectLater(
+          releaseBuildCheck.checkBuilt(
+            releaseType: ReleaseType.aar,
+            path: aar.path,
+            appId: 'app-id',
+          ),
+          completes,
         );
       });
 
