@@ -88,6 +88,9 @@ class DependencyResolver {
   /// An input that is a directory on disk is returned as `<dir>/**`, since a
   /// filter pattern naming only the directory matches no file in it. A
   /// submodule stays its mount point, which is what `git diff` reports.
+  ///
+  /// verify_cache reads its own section too, and refuses any glob there but
+  /// `<dir>/**`.
   Set<String> extraInputs(String packageDir) {
     final inputs = <String>{};
     for (final dir in _resolveRaw(packageDir)) {

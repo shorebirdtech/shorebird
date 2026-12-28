@@ -18,18 +18,21 @@ const workspaceInputs = [
 /// file in it, and `dir/**` is how the CI path filters over the same list
 /// write one.
 ///
-/// Throws a [FormatException] for any other `*`. Git reads the path
+/// Throws a [FormatException] for any other glob. Git reads the path
 /// literally, so a glob would hash as absent whatever its files held, and a
-/// pass would outlive a change to them.
+/// pass would outlive a change to them. A file whose real name has a glob
+/// character, such as `[id].tsx`, is refused too, since a CI path filter
+/// would not match it: list its directory.
 String inputPath(String input) {
   final path = input == '**'
       ? '.'
       : input.endsWith('/**')
       ? input.substring(0, input.length - 3)
       : input;
-  if (path.contains('*')) {
+  if (path.isEmpty || path.contains(RegExp('[*?[{]|^!'))) {
     throw FormatException(
-      'input $input is a glob; list a file, or a directory as dir or dir/**',
+      'input $input is not a file or directory; list a file, or a directory '
+      'as dir or dir/**',
     );
   }
   return path;
@@ -92,7 +95,11 @@ List<String> dartPackageInputs(String root, String package) {
   final extra = config is YamlMap ? config['inputs'] : null;
   if (extra is YamlList) {
     for (final path in extra) {
-      inputs.add(inRoot(start, inputPath('$path')));
+      try {
+        inputs.add(inRoot(start, inputPath('$path')));
+      } on FormatException catch (e) {
+        throw FormatException('$start/pubspec.yaml: ${e.message}');
+      }
     }
   }
   return inputs.toList()..sort();

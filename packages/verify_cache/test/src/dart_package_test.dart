@@ -18,7 +18,17 @@ void main() {
     });
 
     test('refuses any other glob', () {
-      for (final glob in ['infra/*', '*.tf', 'infra/**/main.tf', 'a/*/**']) {
+      for (final glob in [
+        'infra/*',
+        '*.tf',
+        'infra/**/main.tf',
+        'a/*/**',
+        'infra/pro?/**',
+        'infra/[p]rod/**',
+        'infra/{prod,dev}/**',
+        '!infra',
+        '/**',
+      ]) {
         expect(() => inputPath(glob), throwsFormatException, reason: glob);
       }
     });
@@ -141,7 +151,13 @@ verify_cache:
 ''');
       expect(
         () => dartPackageInputs(root.path, 'packages/app'),
-        throwsFormatException,
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            startsWith('packages/app/pubspec.yaml: input ../../infra/*.tf'),
+          ),
+        ),
       );
     });
 

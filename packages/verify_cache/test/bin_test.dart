@@ -330,7 +330,7 @@ void main() {
       ...['--input', '*.txt', '--', 'git', '--version'],
     ]);
     expect(result.exitCode, 2);
-    expect(result.stderr, contains('is a glob'));
+    expect(result.stderr, contains('is not a file or directory'));
   });
 
   test('--help prints the usage', () async {
