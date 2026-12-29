@@ -266,6 +266,10 @@ shorebird_ci:
   inputs: ["openapi.yaml"]
 ```
 
+`inputs` lists files and directories outside the package that its tests
+read. A directory can be written `dir` or `dir/**`; both cover every
+file in it.
+
 `integration_tests` turns `flutter test integration_test` on or off
 for a Flutter package with files under `integration_test/`. Left out,
 it is on when the package also has a `linux/` directory, since the

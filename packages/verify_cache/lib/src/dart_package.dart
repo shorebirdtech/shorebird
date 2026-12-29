@@ -12,6 +12,32 @@ const workspaceInputs = [
   'analysis_options.yaml',
 ];
 
+/// The path git hashes for [input], a path as someone lists it.
+///
+/// A trailing `/**` is dropped: git's hash of a directory already covers every
+/// file in it, and `dir/**` is how the CI path filters over the same list
+/// write one.
+///
+/// Throws a [FormatException] for any other glob. Git reads the path
+/// literally, so a glob would hash as absent whatever its files held, and a
+/// pass would outlive a change to them. A file whose real name has a glob
+/// character, such as `[id].tsx`, is refused too, since a CI path filter
+/// would not match it: list its directory.
+String inputPath(String input) {
+  final path = input == '**'
+      ? '.'
+      : input.endsWith('/**')
+      ? input.substring(0, input.length - 3)
+      : input;
+  if (path.isEmpty || path.contains(RegExp('[*?[{]|^!'))) {
+    throw FormatException(
+      'input $input is not a file or directory; list a file, or a directory '
+      'as dir or dir/**',
+    );
+  }
+  return path;
+}
+
 /// The paths, relative to [root], that format, analyze and test of the Dart
 /// package at [package] read, sorted.
 ///
@@ -23,14 +49,14 @@ const workspaceInputs = [
 ///   them; theirs do not.
 /// - [workspaceInputs]. Hosted and git dependencies are in `pubspec.lock`.
 /// - What its pubspec lists under `verify_cache: inputs:`, relative to
-///   [package]. That is for a test that reads a file outside its package,
-///   such as a golden kept beside the TypeScript that also reads it. Nothing
-///   finds those reads for you: a test reading an unlisted path passes from
-///   the cache after that path changes, until CI, which caches nothing,
-///   fails it.
+///   [package], each read by [inputPath]. That is for a test that reads a
+///   file outside its package, such as a golden kept beside the TypeScript
+///   that also reads it. Nothing finds those reads for you: a test reading an
+///   unlisted path passes from the cache after that path changes, until CI,
+///   which caches nothing, fails it.
 ///
-/// Throws a [FormatException] when a pubspec does not parse, or a path it
-/// names is outside [root].
+/// Throws a [FormatException] when a pubspec does not parse, a path it
+/// names is outside [root], or an input is a glob [inputPath] refuses.
 List<String> dartPackageInputs(String root, String package) {
   String inRoot(String from, String path) {
     final resolved = p.normalize(p.join(from, path));
@@ -69,7 +95,11 @@ List<String> dartPackageInputs(String root, String package) {
   final extra = config is YamlMap ? config['inputs'] : null;
   if (extra is YamlList) {
     for (final path in extra) {
-      inputs.add(inRoot(start, '$path'));
+      try {
+        inputs.add(inRoot(start, inputPath('$path')));
+      } on FormatException catch (e) {
+        throw FormatException('$start/pubspec.yaml: ${e.message}');
+      }
     }
   }
   return inputs.toList()..sort();

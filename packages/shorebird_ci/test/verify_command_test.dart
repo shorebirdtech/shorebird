@@ -879,6 +879,47 @@ jobs:
         expect(await runVerify(tempDir), 0);
       },
     );
+
+    test(
+      'an input that is a directory needs a filter over its files',
+      () async {
+        Directory(
+          p.join(tempDir.path, 'infra', 'prod'),
+        ).createSync(recursive: true);
+        createPackage(tempDir, 'packages/foo', 'foo');
+        File(
+          p.join(tempDir.path, 'packages', 'foo', 'pubspec.yaml'),
+        ).writeAsStringSync('''
+verify_cache:
+  inputs:
+    - ../../infra/prod
+''', mode: FileMode.append);
+        initGitRepo(tempDir);
+
+        Future<int?> verifyWithFilter(String pattern) {
+          _writeWorkflow(tempDir, 'ci.yaml', '''
+name: CI
+on: [push]
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: dorny/paths-filter@v4
+        with:
+          filters: |
+            foo:
+              - packages/foo/**
+              - $pattern
+''');
+          return runVerify(tempDir);
+        }
+
+        expect(await verifyWithFilter('infra/prod/**'), 0);
+        expect(await verifyWithFilter('infra/**'), 0);
+        // Matches no file in the directory.
+        expect(await verifyWithFilter('infra/prod'), 1);
+      },
+    );
   });
 
   group('static regeneration drift', () {

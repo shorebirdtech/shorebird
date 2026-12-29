@@ -1,5 +1,9 @@
 <!-- cspell:words toplevel -->
 
+# Unreleased
+
+- An `inputs:` entry in a package's `pubspec.yaml` that is a directory on disk (`../../infra/prod`) means every file in it, as `../../infra/prod/**` does. `generate` wrote the bare path as the filter, which matches no file in the directory, so a change there skipped the package's job, and `verify` reported a correct `infra/prod/**` filter as `DRIFT`. If a package lists a directory this way, run `generate` again. (#4742)
+
 # 0.3.7
 
 - Generated static workflows skip the package jobs on a push whose exact commit already passed the same workflow in that branch's merge queue. A push that didn't come through the queue is still tested, as is a push run re-run with "Re-run all jobs". The `changes` job gains `actions: read` to look the queue's run up; if the lookup fails, the push is tested. Run a full `generate` again to pick this up; `--filters-only` does not add it. (#4733)

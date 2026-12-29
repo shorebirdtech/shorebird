@@ -57,6 +57,11 @@ verify_cache:
     - ../../web/packages/shorebird-api/src/role_permissions.json
 ```
 
+A directory is listed as `../../fixtures` or `../../fixtures/**`, and covers
+every file in it. Any other glob is an error, for `--input` too: git would
+look for a file of that name, and the pass would outlive a change to the files
+it was meant to match.
+
 A read left unlisted passes from the cache after that file changes, until CI,
 which caches nothing, fails it.
 
