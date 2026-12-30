@@ -201,7 +201,7 @@ jobs:
       # download.shorebird.dev/shorebird-cli/, never overwrite them
       # (_shorebird#6373, infra/tofu/envs/prod).
       - name: 🔐 Authenticate to Google Cloud
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3.1.0
         with:
           workload_identity_provider: projects/523302233293/locations/global/workloadIdentityPools/github-actions/providers/github-shorebird
           service_account: shorebird-cli-publish@code-push-prod.iam.gserviceaccount.com
