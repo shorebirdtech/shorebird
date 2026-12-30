@@ -543,6 +543,12 @@ Future<void> sh(Directory dir, String executable, List<String> args) async {
   }
 }
 
+/// Prints [message], as an annotation on the run's page on GitHub Actions.
+void notice(String message) {
+  final onGitHub = Platform.environment['GITHUB_ACTIONS'] == 'true';
+  print('${onGitHub ? '::notice::' : ''}$message');
+}
+
 /// Whether the `shorebird` under test is release 1.6.[patch] or newer: a test
 /// of a feature an older CLI predates (e2e.yaml's cli_version, a version's
 /// first CLI) checks what that CLI does instead.
@@ -551,8 +557,11 @@ Future<bool> cliAtLeast16(int patch) async {
     '--version',
   ], runInShell: Platform.isWindows);
   final version = parseCliVersion('${result.stdout}');
-  if (version == null) {
-    throw Exception('No version in `shorebird --version`: ${result.stdout}');
+  if (result.exitCode != 0 || version == null) {
+    throw Exception(
+      'No version from `shorebird --version` (exit ${result.exitCode}):\n'
+      '${result.stdout}${result.stderr}',
+    );
   }
   final (major, minor, cliPatch) = version;
   if (major != 1) return major > 1;

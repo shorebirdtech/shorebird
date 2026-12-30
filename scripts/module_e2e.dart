@@ -21,14 +21,15 @@
 //                      version, as every Flutter before module versions did:
 //                      it doesn't bake --release-version into the module.
 //                      Without it the Flutter is expected to bake it,
-//                      unless the CLI is older than 1.6.146, which can't ask
+//                      unless the CLI is older than 1.6.142, which can't ask
 //                      it to: that CLI is tested as with --host-versions.
 //   --flavor           Release and patch with `--flavor internal`, whose app
 //                      ID in shorebird.yaml differs from the top-level
 //                      app_id (shorebird#3746). The Flutter must bake it into
 //                      the module (3.50.0 or newer); the AAR's shorebird.yaml
 //                      is checked to carry it, and the hosts get the patch
-//                      only if they check under it.
+//                      only if they check under it. Ignored on a CLI older
+//                      than 1.6.146, which can't ask for it.
 //   --require-never-run-check
 //                      Fail if an engine that is built and never run doesn't
 //                      check for updates ("Built, never run" below). e2e.yaml
@@ -219,13 +220,30 @@ Future<void> main(List<String> args) async {
     exit(64);
   }
   final flutterVersion = positional.firstOrNull;
-  // Baking the module's own version and a flavor's app ID takes the CLI as
-  // well as the Flutter: 1.6.146 is the first that does both (#4453, #4491).
-  // An older one releases each host's version, whatever the Flutter.
-  if (!hostVersions && !await cliAtLeast16(146)) {
-    print('The CLI predates module versions: testing host versions.');
-    hostVersions = true;
+  // Baking a flavor's app ID (#4491) and the module's own version (#4453)
+  // takes the CLI as well as the Flutter. A CLI from before module versions
+  // releases each host's version, whatever the Flutter.
+  if (flavored && !await cliAtLeast16(146)) {
+    notice(
+      "The CLI predates a flavor's app ID in a module (1.6.146): "
+      'testing without a flavor.',
+    );
     flavored = false;
+  }
+  if (!hostVersions && !await cliAtLeast16(142)) {
+    if (requireNeverRunCheck) {
+      print(
+        'The CLI predates module versions (1.6.142), so the never-run '
+        'check cannot run: drop --require-never-run-check '
+        '(never_run_check=false in e2e.yaml).',
+      );
+      exit(64);
+    }
+    notice(
+      'The CLI predates module versions (1.6.142): '
+      'testing host versions.',
+    );
+    hostVersions = true;
   }
   work = Directory.systemTemp.createTempSync('module_e2e_');
   await runE2e(

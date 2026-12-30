@@ -102,7 +102,9 @@ Future<void> main(List<String> args) async {
   if (target is WindowsTarget &&
       Abi.current() == Abi.windowsArm64 &&
       !await cliAtLeast16(143)) {
-    print('The CLI predates Windows arm64 releases (1.6.143): not testing it.');
+    notice(
+      'The CLI predates Windows arm64 releases (1.6.143): nothing was tested.',
+    );
     return;
   }
   final work = Directory.systemTemp.createTempSync('shorebird_signing_');
