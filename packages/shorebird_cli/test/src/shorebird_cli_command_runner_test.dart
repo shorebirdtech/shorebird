@@ -432,6 +432,83 @@ void main() {
       });
     });
 
+    group('when a mandatory option is missing', () {
+      late _MandatoryOptionsCommand command;
+
+      setUp(() {
+        command = _MandatoryOptionsCommand();
+        commandRunner.addCommand(command);
+      });
+
+      test('is a usage error with the usage line', () async {
+        final result = await runWithOverrides(
+          () => commandRunner.run(['mandatory', '--name', 'a']),
+        );
+        expect(result, equals(ExitCode.usage.code));
+        expect(command.ran, isFalse);
+        verify(() => logger.err('Option --role is mandatory.')).called(1);
+        verify(
+          () => logger.info(
+            any(that: contains('Usage: shorebird mandatory [arguments]')),
+          ),
+        ).called(1);
+      });
+
+      test('names every missing option', () async {
+        final result = await runWithOverrides(
+          () => commandRunner.run(['mandatory']),
+        );
+        expect(result, equals(ExitCode.usage.code));
+        verify(
+          () => logger.err('Options --name, --role are mandatory.'),
+        ).called(1);
+      });
+
+      test('writes a usage_error envelope with --json', () async {
+        final stdoutOutput = <String>[];
+        final realStdout = stdout;
+        final result = await IOOverrides.runZoned(
+          () => runWithOverrides(
+            () => commandRunner.run(['mandatory', '--name', 'a', '--json']),
+          ),
+          stdout: () => helpers.CapturingStdout(
+            baseStdOut: realStdout,
+            captured: stdoutOutput,
+          ),
+        );
+        expect(result, equals(ExitCode.usage.code));
+        final json = jsonDecode(stdoutOutput.single) as Map<String, dynamic>;
+        expect(
+          json['error'],
+          equals({
+            'code': 'usage_error',
+            'message': 'Option --role is mandatory.',
+            'hint': 'Run: shorebird mandatory --help',
+          }),
+        );
+      });
+
+      for (final args in [
+        ['mandatory', '--help'],
+        ['--help', 'mandatory'],
+      ]) {
+        test('shows help for ${args.join(' ')}', () async {
+          final result = await runWithOverrides(() => commandRunner.run(args));
+          expect(result, equals(ExitCode.success.code));
+          expect(command.ran, isFalse);
+          verifyNever(() => logger.err(any()));
+        });
+      }
+
+      test('runs the command when all are given', () async {
+        final result = await runWithOverrides(
+          () => commandRunner.run(['mandatory', '--name', 'a', '--role', 'b']),
+        );
+        expect(result, equals(ExitCode.success.code));
+        expect(command.ran, isTrue);
+      });
+    });
+
     test('handles UsageException', () async {
       final result = await runWithOverrides(
         // fly_to_the_moon is not a valid command.
@@ -2505,5 +2582,28 @@ class _NoticeCommand extends ShorebirdCommand {
       ..add('Patches are paused.')
       ..add('Patches are paused.');
     throw ProcessExit(exitCode.code);
+  }
+}
+
+class _MandatoryOptionsCommand extends ShorebirdCommand {
+  _MandatoryOptionsCommand() {
+    argParser
+      ..addOption('name', mandatory: true)
+      ..addOption('role', mandatory: true)
+      ..addOption('note');
+  }
+
+  bool ran = false;
+
+  @override
+  String get name => 'mandatory';
+
+  @override
+  String get description => 'Has mandatory options';
+
+  @override
+  Future<int> run() async {
+    ran = true;
+    return ExitCode.success.code;
   }
 }

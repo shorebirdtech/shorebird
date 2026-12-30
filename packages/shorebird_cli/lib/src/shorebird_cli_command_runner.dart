@@ -389,6 +389,7 @@ class ShorebirdCliCommandRunner extends CompletionCommandRunner<int> {
         }
       }
       try {
+        _checkMandatoryOptions(topLevelResults);
         await _installPinnedFlutterIfUsed(topLevelResults);
         exitCode = await inEnvelope(() => super.runCommand(topLevelResults));
         // A command that fails by returning an exit code (a failed
@@ -446,7 +447,7 @@ class ShorebirdCliCommandRunner extends CompletionCommandRunner<int> {
           final subcommand = commandNameFromResults(topLevelResults);
           final hint = subcommand == null
               ? 'Run: shorebird --help'
-              : 'Run: shorebird $subcommand --help'; // coverage:ignore-line
+              : 'Run: shorebird $subcommand --help';
           inEnvelope(
             () => JsonResult.error(
               code: JsonErrorCode.usageError,
@@ -641,6 +642,32 @@ ${currentRunLogFile.absolute.path}
   bool _runsUpkeep(ArgResults topLevelResults) {
     final command = _commandOf(topLevelResults);
     return command is! ShorebirdCommand || command.runsUpkeep;
+  }
+
+  /// Throws the command's [UsageException] if [topLevelResults] leaves out an
+  /// option declared `mandatory: true`.
+  ///
+  /// `package:args` only checks when the command reads the option, and then
+  /// throws an [ArgumentError], which reads as a crash.
+  void _checkMandatoryOptions(ArgResults topLevelResults) {
+    final command = _commandOf(topLevelResults);
+    if (command == null) return;
+    if (topLevelResults.flag('help') || _onlyShowsHelp(topLevelResults)) return;
+    var results = topLevelResults;
+    while (results.command != null) {
+      results = results.command!;
+    }
+    final missing = [
+      for (final option in command.argParser.options.values)
+        if (option.mandatory && !results.wasParsed(option.name))
+          '--${option.name}',
+    ];
+    if (missing.isEmpty) return;
+    command.usageException(
+      missing.length == 1
+          ? 'Option ${missing.single} is mandatory.'
+          : 'Options ${missing.join(', ')} are mandatory.',
+    );
   }
 
   /// Installs the pinned Flutter before a command that may use it, if it
