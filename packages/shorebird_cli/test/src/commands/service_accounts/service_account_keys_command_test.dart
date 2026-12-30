@@ -4,12 +4,15 @@ import 'dart:io';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as p;
+import 'package:scoped_deps/scoped_deps.dart';
+import 'package:shorebird_cli/src/api_error_exit.dart';
 import 'package:shorebird_cli/src/commands/confirm_delete.dart';
 import 'package:shorebird_cli/src/commands/service_accounts/service_accounts.dart';
 import 'package:shorebird_cli/src/interactive_mode.dart';
+import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/third_party/flutter_tools/lib/src/base/process.dart';
-import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
+import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 import 'package:test/test.dart';
 
 import '../../helpers.dart';
@@ -270,9 +273,9 @@ void main() {
       List<String> args, {
       bool json = false,
     }) async {
-      final logFile = File(
-        p.join(Directory.systemTemp.createTempSync().path, 'run.log'),
-      )..createSync();
+      final directory = Directory.systemTemp.createTempSync();
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final logFile = File(p.join(directory.path, 'run.log'))..createSync();
       final out = <String>[];
       final err = <String>[];
       final realStdout = stdout;
@@ -320,7 +323,10 @@ void main() {
             'Created key 13 ("github") for "release-bot" '
             '(expires 2027-12-29).',
           ),
-          contains('it is shown only once'),
+          contains(
+            'it is shown only once. If it is lost, revoke it: shorebird '
+            'service-accounts keys revoke id:383 13 --org-id 42',
+          ),
           isNot(contains('sb_api_test')),
         ),
       );
@@ -363,7 +369,7 @@ void main() {
     });
 
     test('rejects an expiration out of range before any request', () async {
-      for (final days in ['0', '366', '-1', 'soon', '']) {
+      for (final days in ['0', '366', '-1', '0x10', 'soon', '']) {
         final result = await create([...args, '--expires-in-days=$days']);
         expect(result.exitCode, ExitCode.usage.code);
         expect(result.out, isEmpty);
@@ -397,15 +403,84 @@ void main() {
       verifyNothingCreated();
     });
 
-    test('reports a failed request', () async {
-      when(
-        () => context.wrapper.createServiceAccountKey(
-          organizationId: 42,
-          serviceAccountId: 383,
-          name: 'github',
-          expiresInDays: 365,
+    test('--json writes to the sink the command runner binds', () async {
+      // Under --json the runner makes stdout stderr, and keeps the real
+      // stdout, which copies to the log file, in jsonSinkRef.
+      final directory = Directory.systemTemp.createTempSync();
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final logFile = File(p.join(directory.path, 'run.log'))..createSync();
+      final sink = <String>[];
+      final redirected = <String>[];
+      final realStdout = stdout;
+      final exitCode = await captureStdout(
+        () => runScoped(
+          () => context.runCommand(
+            ServiceAccountKeysCreateCommand(),
+            args,
+            json: true,
+          ),
+          values: {
+            jsonSinkRef.overrideWith(
+              () => LoggingStdout(
+                baseStdOut: CapturingStdout(
+                  baseStdOut: realStdout,
+                  captured: sink,
+                ),
+                logFile: logFile,
+              ),
+            ),
+          },
         ),
-      ).thenThrow(ProcessExit(ExitCode.software.code));
+        captured: redirected,
+      );
+      expect(exitCode, context.ok);
+      expect(sink.single, contains('sb_api_test'));
+      expect(redirected.join(), isNot(contains('sb_api_test')));
+      expect(logFile.readAsStringSync(), isNot(contains('sb_api_test')));
+    });
+
+    void stubFailure(ProcessExit error) => when(
+      () => context.wrapper.createServiceAccountKey(
+        organizationId: 42,
+        serviceAccountId: 383,
+        name: 'github',
+        expiresInDays: 365,
+      ),
+    ).thenThrow(error);
+
+    ApiErrorExit apiError(int statusCode) => ApiErrorExit(
+      CodePushException(message: 'No.', statusCode: statusCode),
+      ExitCode.software.code,
+    );
+
+    test('says which sign-in it needs when forbidden', () async {
+      stubFailure(apiError(HttpStatus.forbidden));
+      final result = await create(args, json: true);
+      expect(result.err, contains('with SHOREBIRD_TOKEN unset'));
+      expect(result.err, isNot(contains('may have been created')));
+    });
+
+    test('says a key may exist unless the server refused', () async {
+      const warning =
+          'A key may have been created anyway. Check before retrying: '
+          'shorebird service-accounts keys list id:383 --org-id 42';
+      for (final error in [
+        ProcessExit(ExitCode.software.code),
+        apiError(HttpStatus.created),
+        apiError(HttpStatus.badGateway),
+      ]) {
+        stubFailure(error);
+        expect((await create(args, json: true)).err, contains(warning));
+      }
+      stubFailure(apiError(HttpStatus.badRequest));
+      expect(
+        (await create(args, json: true)).err,
+        isNot(contains(warning)),
+      );
+    });
+
+    test('reports a failed request', () async {
+      stubFailure(ProcessExit(ExitCode.software.code));
       final result = await create(args, json: true);
       expect(result.exitCode, ExitCode.software.code);
       final json = jsonDecode(result.out.single) as Map<String, dynamic>;

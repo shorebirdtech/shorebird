@@ -5541,6 +5541,31 @@ void main() {
         });
       }
 
+      for (final body in ['{"api_key":"sb_api_te', '["sb_api_test"]', '{}']) {
+        test('createServiceAccountKey never quotes a response it cannot read '
+            '($body)', () async {
+          when(() => httpClient.send(any())).thenAnswer(
+            (_) async => http.StreamedResponse(
+              Stream.value(utf8.encode(body)),
+              HttpStatus.created,
+            ),
+          );
+          await expectLater(
+            codePushClient.createServiceAccountKey(
+              organizationId: organizationId,
+              serviceAccountId: serviceAccountId,
+              name: 'ci',
+              expiresInDays: 365,
+            ),
+            throwsA(
+              isA<CodePushException>()
+                  .having((e) => '$e', 'toString', isNot(contains('sb_api')))
+                  .having((e) => e.statusCode, 'statusCode', 201),
+            ),
+          );
+        });
+      }
+
       test('getServiceAccountTrustRules lists the rules', () async {
         respondWith(
           GetServiceAccountTrustRulesResponse(trustRules: [rule]).toJson(),

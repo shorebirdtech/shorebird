@@ -1694,7 +1694,19 @@ class CodePushClient {
       ),
     );
 
-    return CreateServiceAccountKeyResponse.fromJson(_decodeBody(response));
+    checkSuccess(response);
+    try {
+      return CreateServiceAccountKeyResponse.fromJson(
+        json.decode(response.body) as Map<String, dynamic>,
+      );
+    } on Object {
+      // A parse error quotes the body, which holds the key's secret, and
+      // callers log errors.
+      throw CodePushException(
+        message: "The server's response could not be read.",
+        statusCode: response.statusCode,
+      );
+    }
   }
 
   /// Revokes key [keyId] of service account [serviceAccountId] in
