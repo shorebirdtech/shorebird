@@ -45,7 +45,7 @@ jobs:
           docker run --name test_redis -d -p 6379:6379 --rm -e REDIS_ARGS="--requirepass password" mirror.gcr.io/redis/redis-stack-server@sha256:798ab84d9f266936b034ab11c4d04a2b8e4b441884c5aa7d17ac951eefdf742a # 7.4.0-v8
 
       - name: 🎯 Setup Dart
-        uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+        uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
         with:
           sdk: stable
 

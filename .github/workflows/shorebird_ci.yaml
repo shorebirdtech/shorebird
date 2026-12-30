@@ -54,7 +54,7 @@ jobs:
           # Full history so dorny/paths-filter can diff on push events.
           fetch-depth: 0
           persist-credentials: false
-      - uses: dart-lang/setup-dart@2286a0c042b44434fe26d292bbce8d34f7ec662b # v1.8.2
+      - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
       - run: dart pub global activate shorebird_ci 0.3.7
       - name: Verify CI coverage
         run: shorebird_ci verify
