@@ -39,6 +39,7 @@
 //     [<flutter-version>]
 // Without a version it uses the Flutter the CLI pins.
 
+import 'dart:ffi' show Abi;
 import 'dart:io';
 
 import 'e2e_helpers.dart';
@@ -96,6 +97,16 @@ Future<void> main(List<String> args) async {
     exit(64);
   }
   final flutter = args.length == 2 ? args[1] : null;
+  // An older CLI looks for the x64 build only, so it can't release a Windows
+  // arm64 app with any Flutter (#4461).
+  if (target is WindowsTarget &&
+      Abi.current() == Abi.windowsArm64 &&
+      !await cliAtLeast16(143)) {
+    notice(
+      'The CLI predates Windows arm64 releases (1.6.143): nothing was tested.',
+    );
+    return;
+  }
   final work = Directory.systemTemp.createTempSync('shorebird_signing_');
   await target.setUp();
   await runE2e(

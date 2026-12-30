@@ -62,7 +62,10 @@ on:
           A released CLI (e.g. 1.6.135) to test in place of this checkout's:
           every job that releases an app (patch, signing, rollback, boot,
           module) runs with it on flutter_version, against the dev API, with
-          the scripts of cli_ref (or the dispatch ref). The patch matrix and
+          the scripts of cli_ref (or the dispatch ref). A feature the CLI
+          predates isn't tested, and the job says so in a notice: Windows
+          arm64 (1.6.143), and a module's own version (1.6.142) and its
+          flavor's app ID (1.6.146). The patch matrix and
           the cli job don't run. The Flutter release gate sets both to
           test a respin with the first CLI that pinned its version, which
           reaches it through --flutter-version once the respin ships.
