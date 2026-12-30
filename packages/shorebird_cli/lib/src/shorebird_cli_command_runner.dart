@@ -598,6 +598,7 @@ ${currentRunLogFile.absolute.path}
   /// Whether [topLevelResults] only asks for help: `--help` anywhere, or a
   /// command that has subcommands and no default, which prints its usage.
   bool _onlyShowsHelp(ArgResults topLevelResults) {
+    if (topLevelResults.flag('help')) return true;
     for (
       var results = topLevelResults.command;
       results != null;
@@ -652,7 +653,7 @@ ${currentRunLogFile.absolute.path}
   void _checkMandatoryOptions(ArgResults topLevelResults) {
     final command = _commandOf(topLevelResults);
     if (command == null) return;
-    if (topLevelResults.flag('help') || _onlyShowsHelp(topLevelResults)) return;
+    if (_onlyShowsHelp(topLevelResults)) return;
     var results = topLevelResults;
     while (results.command != null) {
       results = results.command!;

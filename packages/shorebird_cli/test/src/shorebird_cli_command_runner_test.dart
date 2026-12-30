@@ -249,17 +249,40 @@ void main() {
           ).called(1);
         });
 
-        test('does not install it when only asked for help', () async {
-          commandRunner.addCommand(_TestCommand(ExitCode.success));
+        for (final args in [
+          ['test', '--help'],
+          ['--help', 'test'],
+        ]) {
+          test('does not install it for ${args.join(' ')}', () async {
+            commandRunner.addCommand(_TestCommand(ExitCode.success));
 
-          await runWithOverrides(() => commandRunner.run(['test', '--help']));
+            await runWithOverrides(() => commandRunner.run(args));
 
-          verifyNever(
-            () => shorebirdFlutter.installRevision(
-              revision: any(named: 'revision'),
-            ),
-          );
-        });
+            verifyNever(
+              () => shorebirdFlutter.installRevision(
+                revision: any(named: 'revision'),
+              ),
+            );
+          });
+        }
+
+        test(
+          'does not install it when a mandatory option is missing',
+          () async {
+            commandRunner.addCommand(_MandatoryGroupCommand());
+
+            final result = await runWithOverrides(
+              () => commandRunner.run(['group', 'mandatory']),
+            );
+
+            expect(result, equals(ExitCode.usage.code));
+            verifyNever(
+              () => shorebirdFlutter.installRevision(
+                revision: any(named: 'revision'),
+              ),
+            );
+          },
+        );
 
         test(
           'does not install it for a command group without a default',
@@ -436,27 +459,28 @@ void main() {
       late _MandatoryOptionsCommand command;
 
       setUp(() {
-        command = _MandatoryOptionsCommand();
-        commandRunner.addCommand(command);
+        final group = _MandatoryGroupCommand();
+        command = group.leaf;
+        commandRunner.addCommand(group);
       });
 
       test('is a usage error with the usage line', () async {
         final result = await runWithOverrides(
-          () => commandRunner.run(['mandatory', '--name', 'a']),
+          () => commandRunner.run(['group', 'mandatory', '--name', 'a']),
         );
         expect(result, equals(ExitCode.usage.code));
         expect(command.ran, isFalse);
         verify(() => logger.err('Option --role is mandatory.')).called(1);
         verify(
           () => logger.info(
-            any(that: contains('Usage: shorebird mandatory [arguments]')),
+            any(that: contains('Usage: shorebird group mandatory [arguments]')),
           ),
         ).called(1);
       });
 
       test('names every missing option', () async {
         final result = await runWithOverrides(
-          () => commandRunner.run(['mandatory']),
+          () => commandRunner.run(['group', 'mandatory']),
         );
         expect(result, equals(ExitCode.usage.code));
         verify(
@@ -469,7 +493,13 @@ void main() {
         final realStdout = stdout;
         final result = await IOOverrides.runZoned(
           () => runWithOverrides(
-            () => commandRunner.run(['mandatory', '--name', 'a', '--json']),
+            () => commandRunner.run([
+              'group',
+              'mandatory',
+              '--name',
+              'a',
+              '--json',
+            ]),
           ),
           stdout: () => helpers.CapturingStdout(
             baseStdOut: realStdout,
@@ -483,14 +513,14 @@ void main() {
           equals({
             'code': 'usage_error',
             'message': 'Option --role is mandatory.',
-            'hint': 'Run: shorebird mandatory --help',
+            'hint': 'Run: shorebird group mandatory --help',
           }),
         );
       });
 
       for (final args in [
-        ['mandatory', '--help'],
-        ['--help', 'mandatory'],
+        ['group', 'mandatory', '--help'],
+        ['--help', 'group', 'mandatory'],
       ]) {
         test('shows help for ${args.join(' ')}', () async {
           final result = await runWithOverrides(() => commandRunner.run(args));
@@ -502,7 +532,14 @@ void main() {
 
       test('runs the command when all are given', () async {
         final result = await runWithOverrides(
-          () => commandRunner.run(['mandatory', '--name', 'a', '--role', 'b']),
+          () => commandRunner.run([
+            'group',
+            'mandatory',
+            '--name',
+            'a',
+            '--role',
+            'b',
+          ]),
         );
         expect(result, equals(ExitCode.success.code));
         expect(command.ran, isTrue);
@@ -2606,4 +2643,18 @@ class _MandatoryOptionsCommand extends ShorebirdCommand {
     ran = true;
     return ExitCode.success.code;
   }
+}
+
+class _MandatoryGroupCommand extends ShorebirdCommand {
+  _MandatoryGroupCommand() {
+    addSubcommand(leaf);
+  }
+
+  final leaf = _MandatoryOptionsCommand();
+
+  @override
+  String get name => 'group';
+
+  @override
+  String get description => 'Holds a command with mandatory options';
 }
