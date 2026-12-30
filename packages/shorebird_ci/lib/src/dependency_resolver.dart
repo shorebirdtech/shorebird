@@ -107,6 +107,7 @@ class DependencyResolver {
           final resolved = collapseSubmodulePath(_resolveInputPath(dir, raw));
           final isDirectory =
               !isSubmodule(resolved) &&
+              !_isGlob(resolved) &&
               Directory(p.join(repoRoot, resolved)).existsSync();
           inputs.add(
             !isDirectory
@@ -127,11 +128,16 @@ class DependencyResolver {
     }
     final probe = raw.replaceFirst(RegExp(r'/\*\*?$'), '');
     final inPackage = p.join(repoRoot, packageDir, probe);
-    if (File(inPackage).existsSync() || Directory(inPackage).existsSync()) {
+    if (!_isGlob(probe) &&
+        (File(inPackage).existsSync() || Directory(inPackage).existsSync())) {
       return p.posix.normalize(p.posix.join(packageDir, raw));
     }
     return p.posix.normalize(raw);
   }
+
+  /// Whether [path] has a wildcard. Such a path names nothing on disk, and
+  /// Windows throws on a `*` or `?` in one rather than saying it is missing.
+  static bool _isGlob(String path) => path.contains(RegExp('[*?]'));
 
   /// Returns the sorted list of `dorny/paths-filter` patterns for [packageDir],
   /// including transitive dependencies (with submodule mount-point collapse),

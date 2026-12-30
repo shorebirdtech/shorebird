@@ -3,6 +3,7 @@
 # Unreleased
 
 - An `inputs:` entry in a package's `pubspec.yaml` that is a directory on disk (`../../infra/prod`) means every file in it, as `../../infra/prod/**` does. `generate` wrote the bare path as the filter, which matches no file in the directory, so a change there skipped the package's job, and `verify` reported a correct `infra/prod/**` filter as `DRIFT`. If a package lists a directory this way, run `generate` again. (#4742)
+- `generate` and `verify` no longer fail on Windows with `errno = 123` on an `inputs:` entry with a wildcard, such as `data/*.json`.
 
 # 0.3.7
 
