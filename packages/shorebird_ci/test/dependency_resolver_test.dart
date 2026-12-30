@@ -314,6 +314,25 @@ verify_cache:
         );
       });
 
+      test('an input with a wildcard is returned as written', () {
+        File(p.join(tempDir.path, 'packages', 'app', 'pubspec.yaml'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync('''
+name: app
+environment:
+  sdk: ^3.0.0
+shorebird_ci:
+  inputs:
+    - data/*.json
+    - ../../infra/v?/**
+''');
+
+        expect(
+          DependencyResolver(tempDir.path).extraInputs('packages/app'),
+          equals({'data/*.json', 'infra/v?/**'}),
+        );
+      });
+
       test('an input that is the repository root is **', () {
         File(p.join(tempDir.path, 'packages', 'app', 'pubspec.yaml'))
           ..createSync(recursive: true)
