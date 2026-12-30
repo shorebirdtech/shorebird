@@ -543,6 +543,35 @@ Future<void> sh(Directory dir, String executable, List<String> args) async {
   }
 }
 
+/// Whether the `shorebird` under test is release 1.6.[patch] or newer: a test
+/// of a feature an older CLI predates (e2e.yaml's cli_version, a version's
+/// first CLI) checks what that CLI does instead.
+Future<bool> cliAtLeast16(int patch) async {
+  final result = await Process.run('shorebird', [
+    '--version',
+  ], runInShell: Platform.isWindows);
+  final version = parseCliVersion('${result.stdout}');
+  if (version == null) {
+    throw Exception('No version in `shorebird --version`: ${result.stdout}');
+  }
+  final (major, minor, cliPatch) = version;
+  if (major != 1) return major > 1;
+  if (minor != 6) return minor > 6;
+  return cliPatch >= patch;
+}
+
+/// The version `shorebird --version` prints ("Shorebird 1.6.135 • ..."), or
+/// null.
+(int, int, int)? parseCliVersion(String output) {
+  final match = RegExp(
+    r'^Shorebird (\d+)\.(\d+)\.(\d+)',
+    multiLine: true,
+  ).firstMatch(output);
+  if (match == null) return null;
+  int part(int i) => int.parse(match.group(i)!);
+  return (part(1), part(2), part(3));
+}
+
 /// Runs [body], recording its wall time under [name] for the report.
 Future<void> timed(String name, Future<void> Function() body) async {
   final stopwatch = Stopwatch()..start();

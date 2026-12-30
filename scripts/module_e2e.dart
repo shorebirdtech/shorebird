@@ -20,7 +20,9 @@
 //   --host-versions    The Flutter keys a module's releases on each host's
 //                      version, as every Flutter before module versions did:
 //                      it doesn't bake --release-version into the module.
-//                      Without it the Flutter is expected to bake it.
+//                      Without it the Flutter is expected to bake it,
+//                      unless the CLI is older than 1.6.146, which can't ask
+//                      it to: that CLI is tested as with --host-versions.
 //   --flavor           Release and patch with `--flavor internal`, whose app
 //                      ID in shorebird.yaml differs from the top-level
 //                      app_id (shorebird#3746). The Flutter must bake it into
@@ -200,8 +202,8 @@ late Directory work;
 
 Future<void> main(List<String> args) async {
   const flags = {'--host-versions', '--flavor', '--require-never-run-check'};
-  final hostVersions = args.contains('--host-versions');
-  final flavored = args.contains('--flavor');
+  var hostVersions = args.contains('--host-versions');
+  var flavored = args.contains('--flavor');
   final requireNeverRunCheck = args.contains('--require-never-run-check');
   final positional = args.where((a) => !a.startsWith('-')).toList();
   if (positional.length > 1 ||
@@ -217,6 +219,14 @@ Future<void> main(List<String> args) async {
     exit(64);
   }
   final flutterVersion = positional.firstOrNull;
+  // Baking the module's own version and a flavor's app ID takes the CLI as
+  // well as the Flutter: 1.6.146 is the first that does both (#4453, #4491).
+  // An older one releases each host's version, whatever the Flutter.
+  if (!hostVersions && !await cliAtLeast16(146)) {
+    print('The CLI predates module versions: testing host versions.');
+    hostVersions = true;
+    flavored = false;
+  }
   work = Directory.systemTemp.createTempSync('module_e2e_');
   await runE2e(
     title:
