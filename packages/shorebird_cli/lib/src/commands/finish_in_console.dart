@@ -8,7 +8,7 @@ import 'package:shorebird_cli/src/shorebird_env.dart';
 /// Hands an operation the CLI does not perform to the Shorebird console.
 ///
 /// ADR-0026: operations that are hard to undo (deleting an app, an account or
-/// a team, creating a service-account key) and those the account API refuses
+/// a team) and those the account API refuses
 /// CLI tokens for finish in the browser, where a person confirms them, so an
 /// agent can't run them in passing. Commands for them open the console page
 /// that does it and send no request that changes anything.

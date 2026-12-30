@@ -1,8 +1,15 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:path/path.dart' as p;
 import 'package:shorebird_cli/src/commands/confirm_delete.dart';
 import 'package:shorebird_cli/src/commands/service_accounts/service_accounts.dart';
 import 'package:shorebird_cli/src/interactive_mode.dart';
+import 'package:shorebird_cli/src/logging/logging.dart';
+import 'package:shorebird_cli/src/third_party/flutter_tools/lib/src/base/process.dart';
+import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
 import 'package:test/test.dart';
 
 import '../../helpers.dart';
@@ -225,31 +232,186 @@ void main() {
   });
 
   group(ServiceAccountKeysCreateCommand, () {
-    test('without a terminal, fails with the console page', () async {
-      const consoleUrl =
-          'https://console.shorebird.dev/orgs/42/settings/service-accounts/383';
-      final (:exitCode, :json) = await captureJson(
-        () => context.runCommand(ServiceAccountKeysCreateCommand(), [
-          'release-bot',
-          '--org-id',
-          '42',
-        ], json: true),
-      );
-      expect(exitCode, ExitCode.unavailable.code);
-      expect(json['error'], {
-        'code': 'console_required',
-        'message':
-            'The Shorebird CLI does not make keys for service account '
-            '"release-bot"; you do it in the Shorebird console.',
-        'hint':
-            'Open $consoleUrl in a browser to make keys for service account '
-            '"release-bot".',
-      });
-      verifyNever(
-        () => context.wrapper.getServiceAccountKeys(
-          organizationId: any(named: 'organizationId'),
-          serviceAccountId: any(named: 'serviceAccountId'),
+    const args = ['release-bot', '--name', 'github', '--org-id', '42'];
+
+    void stubCreate({required int? expiresInDays, DateTime? expiresAt}) {
+      when(
+        () => context.wrapper.createServiceAccountKey(
+          organizationId: 42,
+          serviceAccountId: 383,
+          name: 'github',
+          expiresInDays: expiresInDays,
         ),
+      ).thenAnswer(
+        (_) async => CreateServiceAccountKeyResponse(
+          apiKey: 'sb_api_test',
+          id: 13,
+          name: 'github',
+          createdAt: DateTime.utc(2026, 12, 29),
+          lastUsedAt: null,
+          expiresAt: expiresAt,
+          scopes: const ['api'],
+        ),
+      );
+    }
+
+    void verifyNothingCreated() => verifyNever(
+      () => context.wrapper.createServiceAccountKey(
+        organizationId: any(named: 'organizationId'),
+        serviceAccountId: any(named: 'serviceAccountId'),
+        name: any(named: 'name'),
+        expiresInDays: any(named: 'expiresInDays'),
+      ),
+    );
+
+    /// Runs the command, returning what it wrote to stdout, to stderr and to
+    /// the run's log file.
+    Future<({int exitCode, List<String> out, String err, String log})> create(
+      List<String> args, {
+      bool json = false,
+    }) async {
+      final logFile = File(
+        p.join(Directory.systemTemp.createTempSync().path, 'run.log'),
+      )..createSync();
+      final out = <String>[];
+      final err = <String>[];
+      final realStdout = stdout;
+      final realStderr = stderr;
+      final exitCode = await IOOverrides.runZoned(
+        () => context.runCommand(
+          ServiceAccountKeysCreateCommand(),
+          args,
+          json: json,
+        ),
+        stdout: () => LoggingStdout(
+          baseStdOut: CapturingStdout(baseStdOut: realStdout, captured: out),
+          logFile: logFile,
+        ),
+        stderr: () => LoggingStdout(
+          baseStdOut: CapturingStdout(baseStdOut: realStderr, captured: err),
+          logFile: logFile,
+        ),
+      );
+      return (
+        exitCode: exitCode,
+        out: out,
+        err: err.join('\n'),
+        log: logFile.readAsStringSync(),
+      );
+    }
+
+    setUp(() {
+      when(() => context.logger.level).thenReturn(Level.info);
+      stubCreate(expiresInDays: 365, expiresAt: DateTime.utc(2027, 12, 29));
+    });
+
+    test('keeps the command runner off stdout', () {
+      expect(ServiceAccountKeysCreateCommand().reservesStdout, isTrue);
+    });
+
+    test('prints only the key to stdout, for 1 year by default', () async {
+      final result = await create(args);
+      expect(result.exitCode, context.ok);
+      expect(result.out, ['sb_api_test']);
+      expect(
+        result.err,
+        allOf(
+          contains(
+            'Created key 13 ("github") for "release-bot" '
+            '(expires 2027-12-29).',
+          ),
+          contains('it is shown only once'),
+          isNot(contains('sb_api_test')),
+        ),
+      );
+    });
+
+    test("leaves the key out of the run's log file", () async {
+      for (final json in [false, true]) {
+        final result = await create(args, json: json);
+        expect(result.out.single, contains('sb_api_test'));
+        expect(result.log, isNot(contains('sb_api_test')));
+      }
+    });
+
+    test('sends --expires-in-days', () async {
+      stubCreate(expiresInDays: 90, expiresAt: DateTime.utc(2027, 3, 29));
+      final result = await create([...args, '--expires-in-days', '90']);
+      expect(result.out, ['sb_api_test']);
+      expect(result.err, contains('expires 2027-03-29'));
+    });
+
+    test('makes a key that never expires only when asked', () async {
+      stubCreate(expiresInDays: null);
+      final result = await create([...args, '--expires-in-days', 'never']);
+      expect(result.out, ['sb_api_test']);
+      expect(result.err, contains('(never expires)'));
+    });
+
+    test('--json emits the key', () async {
+      final result = await create(args, json: true);
+      expect(result.exitCode, context.ok);
+      final json = jsonDecode(result.out.single) as Map<String, dynamic>;
+      expect(json['data'], {
+        'service_account_id': 383,
+        'id': 13,
+        'name': 'github',
+        'api_key': 'sb_api_test',
+        'created_at': '2026-12-29T00:00:00.000Z',
+        'expires_at': '2027-12-29T00:00:00.000Z',
+      });
+    });
+
+    test('rejects an expiration out of range before any request', () async {
+      for (final days in ['0', '366', '-1', 'soon', '']) {
+        final result = await create([...args, '--expires-in-days=$days']);
+        expect(result.exitCode, ExitCode.usage.code);
+        expect(result.out, isEmpty);
+        expect(
+          result.err,
+          contains('--expires-in-days must be from 1 to 365, or "never".'),
+        );
+      }
+      verifyNever(() => context.wrapper.getOrganizationMemberships());
+      verifyNothingCreated();
+    });
+
+    test('needs a name that is not blank', () async {
+      for (final nameArgs in [
+        <String>[],
+        ['--name', ' '],
+      ]) {
+        final result = await create(['release-bot', ...nameArgs]);
+        expect(result.exitCode, ExitCode.usage.code);
+        expect(result.out, isEmpty);
+        expect(result.err, contains('Name the key with --name'));
+      }
+      verifyNever(() => context.wrapper.getOrganizationMemberships());
+      verifyNothingCreated();
+    });
+
+    test('creates nothing for an unknown account', () async {
+      final result = await create(['other', ...args.skip(1)]);
+      expect(result.exitCode, ExitCode.usage.code);
+      expect(result.out, isEmpty);
+      verifyNothingCreated();
+    });
+
+    test('reports a failed request', () async {
+      when(
+        () => context.wrapper.createServiceAccountKey(
+          organizationId: 42,
+          serviceAccountId: 383,
+          name: 'github',
+          expiresInDays: 365,
+        ),
+      ).thenThrow(ProcessExit(ExitCode.software.code));
+      final result = await create(args, json: true);
+      expect(result.exitCode, ExitCode.software.code);
+      final json = jsonDecode(result.out.single) as Map<String, dynamic>;
+      expect(
+        (json['error'] as Map)['message'],
+        'Failed to create a key for "release-bot".',
       );
     });
   });

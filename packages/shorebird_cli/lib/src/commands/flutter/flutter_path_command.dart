@@ -279,10 +279,9 @@ shorebird.yaml, then the version this Shorebird uses when building with
           () => flutterDownloadAccess.token,
           values: {shorebirdEnvRef.overrideWith(() => targetEnv)},
         );
-        // Straight to stdout: LoggingStdout copies what it writes to the
-        // CLI's log file.
+        // The token is a secret, so keep it out of the CLI's log file.
         if (token != null) {
-          (output is LoggingStdout ? output.baseStdOut : output).writeln(token);
+          withoutLogFile(output).writeln(token);
         }
       }
     }
