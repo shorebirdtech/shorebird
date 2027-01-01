@@ -349,6 +349,10 @@ class Auth {
   /// process's to change.
   bool _noAccountChosen = false;
 
+  /// The email of the account chosen from several, even when its login cannot
+  /// be read.
+  String? _chosenEmail;
+
   /// The logins for the current auth service on this machine.
   late final AccountStore _accounts = AccountStore(
     primaryPath: _credentialsFilePathFor(_authServiceUri),
@@ -655,8 +659,10 @@ class Auth {
         _email = user.email;
         _credentialsFilePath = _accounts.pathToStore(user.email);
         _noAccountChosen = false;
+        // First, so that stopping in between leaves this account logged out
+        // rather than another one in use.
+        _accounts.setActive(user.email, path: _credentialsFilePath);
         _flushCredentials(oauthClient.credentials);
-        _accounts.setActive(user.email);
       });
     } finally {
       client.close();
@@ -671,7 +677,8 @@ class Auth {
   /// confirmed the revocation (true when there was nothing to revoke).
   Future<bool> logout() async {
     if (_noAccountChosen) return true;
-    final email = _email ?? _readLogin(File(credentialsFilePath))?.email;
+    final email =
+        _email ?? _chosenEmail ?? _readLogin(File(credentialsFilePath))?.email;
     var revoked = await _revokeSession(
       _oauthClient?.credentials.refreshToken,
     );
@@ -683,7 +690,9 @@ class Auth {
       final file = File(account.path);
       final refreshToken = _readLogin(file)?.credentials.refreshToken;
       revoked = await _revokeSession(refreshToken) && revoked;
-      if (file.existsSync()) file.deleteSync();
+      // Someone else may have logged in there while the session was revoked.
+      final now = _readLogin(file)?.email;
+      if (now != null && isSameEmail(now, email)) file.deleteSync();
     }
     _accounts.forget(email);
     return revoked;
@@ -835,7 +844,7 @@ class Auth {
     if (_apiKeySource != null) {
       _oidcSource = null;
       // `shorebird logout` still logs out the stored login.
-      _chooseAccount();
+      _chooseAccount(warn: false);
       if (gitHubActions != null) {
         // In --json mode, info goes to stderr, never into the envelope.
         logger.info(
@@ -879,21 +888,26 @@ class Auth {
     }
 
     _moveLoginForAnotherAuthService();
-    _chooseAccount();
+    // With OIDC the stored login is only a fallback.
+    _chooseAccount(warn: !(oidcSource?.isAvailable ?? false));
     if (_noAccountChosen) return;
     final login = _readCredentialsFile(warn: true);
     if (login == null) return;
     _useLogin(login);
   }
 
-  void _chooseAccount() {
-    final path = _accounts.pathFor(currentFolder: () => Directory.current);
-    if (path == null) {
+  /// Settles which account's login this process uses (see [AccountStore]).
+  void _chooseAccount({required bool warn}) {
+    final account = _accounts.accountFor(
+      currentFolder: () => Directory.current,
+      warn: warn,
+    );
+    if (account == null) {
       _noAccountChosen = true;
-      logger.detail('No logged-in account is chosen here.');
       return;
     }
-    _credentialsFilePath = path;
+    _credentialsFilePath = account.path;
+    _chosenEmail = account.email;
   }
 
   /// Moves a login for an auth service other than the default one out of

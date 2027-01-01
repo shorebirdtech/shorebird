@@ -34,7 +34,7 @@ void main() {
       File(path)
         ..createSync(recursive: true)
         ..writeAsStringSync(email);
-      store.setActive(email);
+      store.setActive(email, path: path);
       return path;
     }
 
@@ -44,7 +44,7 @@ void main() {
         (Directory(p.join(root.path, path))..createSync(recursive: true)).path;
 
     String? pathIn(String path) =>
-        store.pathFor(currentFolder: () => Directory(path));
+        store.accountFor(currentFolder: () => Directory(path))?.path;
 
     setUp(() {
       root = Directory.systemTemp.createTempSync();
@@ -85,7 +85,9 @@ void main() {
       test('does not look at the current folder', () {
         run(
           () => expect(
-            store.pathFor(currentFolder: () => throw StateError('looked')),
+            store
+                .accountFor(currentFolder: () => throw StateError('looked'))
+                ?.path,
             equals(primaryPath),
           ),
         );
@@ -143,22 +145,57 @@ void main() {
 
       test('switches the active account', () {
         run(() {
-          store.setActive(personal);
+          store.setActive(personal, path: primaryPath);
           expect(pathIn(root.path), equals(primaryPath));
         });
       });
 
-      test('uses the primary login when the index is gone', () {
-        indexFile().deleteSync();
-        run(() => expect(pathIn(root.path), equals(primaryPath)));
-      });
-
-      for (final contents in ['not json', '[]']) {
-        test('uses no account when the index is $contents', () {
-          indexFile().writeAsStringSync(contents);
-          run(() => expect(pathIn(root.path), isNull));
+      for (final (description, contents) in [
+        ('missing', null),
+        ('not JSON', 'not json'),
+        ('not an object', '[]'),
+        ('missing its folders', '{"active":"$personal"}'),
+        (
+          'damaged in one folder',
+          '{"active":"$personal","folders":{"/acme":1}}',
+        ),
+      ]) {
+        test('uses no account, and says so, when the index is '
+            '$description', () {
+          contents == null
+              ? indexFile().deleteSync()
+              : indexFile().writeAsStringSync(contents);
+          run(() {
+            expect(
+              store.accountFor(
+                currentFolder: () => Directory(root.path),
+                warn: true,
+              ),
+              isNull,
+            );
+            expect(store.activeAccount, isNull);
+          });
+          verify(
+            () => logger.warn(any(that: contains('shorebird login'))),
+          ).called(1);
+          // Logging in again settles it.
+          run(() {
+            logIn(work);
+            expect(pathIn(root.path), equals(workPath));
+          });
         });
       }
+
+      test('does not write over an index that cannot be read', () {
+        indexFile().deleteSync();
+        Directory(indexFile().path).createSync();
+        run(
+          () => expect(
+            () => store.setActive(personal, path: primaryPath),
+            throwsA(isA<FileSystemException>()),
+          ),
+        );
+      }, testOn: '!windows');
 
       test('uses the one left after the active one logs out', () {
         run(() {
@@ -212,22 +249,57 @@ void main() {
         run(() => expect(pathIn(root.path), equals(workPath)));
       });
 
-      test('uses the primary file when the active account was in it and it '
-          'cannot be read', () {
+      test('does not take an unreadable primary file for the active '
+          "account's, nor write over it", () {
         File(primaryPath).writeAsStringSync('unreadable');
         run(() {
-          store.setActive(personal);
-          expect(pathIn(root.path), equals(primaryPath));
-          // It may be someone's login, so it is not written over.
-          expect(store.pathToStore(other), isNot(equals(primaryPath)));
+          store.setActive(personal, path: primaryPath);
+          expect(pathIn(root.path), isNull);
+          expect(store.pathToStore(personal), isNot(equals(primaryPath)));
         });
       });
 
-      test('uses the primary file for a login that cannot be read when it '
-          'is the only one', () {
-        File(workPath).deleteSync();
-        File(primaryPath).writeAsStringSync('unreadable');
-        run(() => expect(pathIn(root.path), equals(primaryPath)));
+      test('goes back to needing no index when only the primary login is '
+          'left, even one with no email', () {
+        File(primaryPath).writeAsStringSync('');
+        run(() {
+          File(workPath).deleteSync();
+          store.forget(work);
+          expect(indexFile().existsSync(), isFalse);
+          expect(pathIn(root.path), equals(primaryPath));
+        });
+      });
+
+      test('makes an account left on its own active though it is stored '
+          'twice', () {
+        run(() {
+          final otherPath = logIn(other);
+          File(primaryPath).writeAsStringSync(work);
+          File(otherPath).deleteSync();
+          store.forget(other);
+          expect(store.activeAccount?.email, equals(work));
+        });
+      });
+
+      test('makes an account left on its own active when the active one was '
+          'cleared', () {
+        run(() {
+          final otherPath = logIn(other);
+          File(otherPath).deleteSync();
+          File(primaryPath).deleteSync();
+          store.forget(personal);
+          expect(store.activeAccount?.email, equals(work));
+        });
+      });
+
+      test('makes none active when a file left cannot be read', () {
+        run(() {
+          final otherPath = logIn(other);
+          File(otherPath).deleteSync();
+          File(primaryPath).writeAsStringSync('unreadable');
+          store.forget(other);
+          expect(store.activeAccount, isNull);
+        });
       });
 
       test('finds both logins of an account an older CLI logged in to', () {
@@ -243,7 +315,12 @@ void main() {
       test('warns and uses none when the accounts cannot be read', () {
         Directory(directory).deleteSync(recursive: true);
         File(directory).writeAsStringSync('');
-        run(() => expect(pathIn(root.path), isNull));
+        run(
+          () => expect(
+            store.accountFor(currentFolder: () => root, warn: true),
+            isNull,
+          ),
+        );
         verify(
           () => logger.warn(any(that: contains(directory))),
         ).called(1);
@@ -291,7 +368,7 @@ void main() {
             store
               ..setFolderChoice(clients, personal)
               ..setFolderChoice(p.dirname(app), work)
-              ..setActive(personal);
+              ..setActive(personal, path: primaryPath);
             expect(pathIn(app), equals(workPath));
             expect(pathIn(clients), equals(primaryPath));
             expect(store.activeAccount?.email, equals(personal));
@@ -338,7 +415,7 @@ void main() {
           run(() {
             store
               ..setFolderChoice(clients, personal)
-              ..setActive(work);
+              ..setActive(work, path: workPath);
             expect(pathIn(link), equals(primaryPath));
           });
         }, testOn: '!windows');
@@ -354,9 +431,12 @@ void main() {
         test('is skipped when the current folder was deleted', () {
           run(() {
             expect(
-              store.pathFor(
-                currentFolder: () => throw const FileSystemException('gone'),
-              ),
+              store
+                  .accountFor(
+                    currentFolder: () =>
+                        throw const FileSystemException('gone'),
+                  )
+                  ?.path,
               equals(workPath),
             );
           });

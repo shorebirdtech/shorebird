@@ -2450,6 +2450,82 @@ void main() {
         expect(readStoredEmail(), equals(email));
       });
 
+      test('does not use a legacy login in place of the active one', () {
+        File(workPath).deleteSync();
+        File(credentialsPath).deleteSync();
+        File(legacyCredentialsPath).writeAsStringSync(
+          jsonEncode({
+            'accessToken': {
+              'data': 'sb_at_legacy',
+              'expiry': DateTime.now().toUtc().toIso8601String(),
+            },
+          }),
+        );
+        expect(buildAuth().isAuthenticated, isFalse);
+        expect(File(legacyCredentialsPath).existsSync(), isTrue);
+      });
+
+      test(
+        'logout of an unreadable login leaves the other one active',
+        () async {
+          File(workPath).writeAsStringSync('{');
+          auth = buildAuth();
+
+          await runWithOverrides(auth.logout);
+
+          expect(File(workPath).existsSync(), isFalse);
+          expect(buildAuth().email, equals(email));
+        },
+      );
+
+      test(
+        'logout keeps a login someone else stores while it revokes',
+        () async {
+          storeCredentials(
+            credentialsWith(refreshToken: 'sb_rt_old_cli'),
+            email: workEmail,
+          );
+          when(
+            () => httpClient.post(
+              any(),
+              headers: any(named: 'headers'),
+              body: any(named: 'body'),
+            ),
+          ).thenAnswer((invocation) async {
+            final body = invocation.namedArguments[#body] as Map;
+            if (body['token'] != 'sb_rt_old_cli') {
+              return http.Response('', HttpStatus.ok);
+            }
+            storeCredentials(
+              credentialsWith(accessToken: 'sb_at_new'),
+              email: 'sam@other.dev',
+            );
+            return http.Response('', HttpStatus.serviceUnavailable);
+          });
+          auth = buildAuth();
+
+          // The second login's revocation was not confirmed.
+          expect(await runWithOverrides(auth.logout), isFalse);
+
+          expect(readStoredEmail(), equals('sam@other.dev'));
+        },
+      );
+
+      test('logout leaves the same email at another auth service', () async {
+        answerRefreshWith(http.Response('', HttpStatus.ok));
+        final devPath = p.join(accountsDir, 'dev.json');
+        storeCredentials(
+          credentialsWith(tokenEndpoint: devTokenEndpoint),
+          email: workEmail,
+          path: devPath,
+        );
+        auth = buildAuth();
+
+        await runWithOverrides(auth.logout);
+
+        expect(File(devPath).existsSync(), isTrue);
+      });
+
       test('logout removes and revokes both logins of one account', () async {
         answerRefreshWith(http.Response('', HttpStatus.ok));
         storeCredentials(
