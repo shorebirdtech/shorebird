@@ -494,27 +494,57 @@ void main() {
         expect(result.hasShorebirdEngine, isFalse);
       });
 
-      test('says an xcframework whose engine has a stock slice was built '
-          'without Shorebird', () async {
-        writeFile(
-          'release/App.xcframework/ios-arm64/App.framework/App',
-          machO('a'),
-        );
-        writeFile(
-          'release/ShorebirdFlutter.xcframework/ios-arm64/Flutter.framework/'
-          'Flutter',
-          shorebirdEngine,
-        );
-        writeFile(
-          'release/ShorebirdFlutter.xcframework/ios-arm64_x86_64-simulator/'
-          'Flutter.framework/Flutter',
-          flutterEngine,
-        );
-        final result = await probe(
-          ReleaseType.iosFramework,
-          p.join(projectRoot.path, 'release', 'App.xcframework'),
-        );
-        expect(result.hasShorebirdEngine, isFalse);
+      group('an xcframework engine', () {
+        Future<bool?> hasShorebirdEngine({
+          required List<int> simulator,
+          List<int>? device,
+        }) async {
+          writeFile(
+            'release/App.xcframework/ios-arm64/App.framework/App',
+            machO('a'),
+          );
+          const engine = 'release/ShorebirdFlutter.xcframework';
+          if (device != null) {
+            writeFile('$engine/ios-arm64/Flutter.framework/Flutter', device);
+          }
+          writeFile(
+            '$engine/ios-arm64_x86_64-simulator/Flutter.framework/Flutter',
+            simulator,
+          );
+          final result = await probe(
+            ReleaseType.iosFramework,
+            p.join(projectRoot.path, 'release', 'App.xcframework'),
+          );
+          return result.hasShorebirdEngine;
+        }
+
+        // As Shorebird's Flutter 3.47.9 and later ship it.
+        test('needs no updater in its simulator slice', () async {
+          expect(
+            await hasShorebirdEngine(
+              device: shorebirdEngine,
+              simulator: flutterEngine,
+            ),
+            isTrue,
+          );
+        });
+
+        test('needs the updater in its device slice', () async {
+          expect(
+            await hasShorebirdEngine(
+              device: flutterEngine,
+              simulator: shorebirdEngine,
+            ),
+            isFalse,
+          );
+        });
+
+        test('needs a device slice', () async {
+          expect(
+            await hasShorebirdEngine(simulator: shorebirdEngine),
+            isFalse,
+          );
+        });
       });
 
       test('refuses an xcframework with no App.framework', () async {
