@@ -64,10 +64,10 @@ class _StubArchiveDiffer extends ArchiveDiffer {
 }
 
 /// Minimal [Patcher] harness to exercise real [Patcher.allowAssetDiffs] and
-/// [ApplePodfileLockPatcherMixin.assertUnpatchableDiffs] without running
+/// [AppleLockFilesPatcherMixin.assertUnpatchableDiffs] without running
 /// external build tools.
 class _HarnessApplePatcher extends Patcher
-    with ApplePatcherMixin, ApplePodfileLockPatcherMixin {
+    with ApplePatcherMixin, AppleLockFilesPatcherMixin {
   _HarnessApplePatcher({
     required super.argResults,
     required super.argParser,
@@ -85,6 +85,16 @@ class _HarnessApplePatcher extends Patcher
 
   @override
   String get podfileLockRelativePath => 'ios/Podfile.lock';
+
+  @override
+  String get localPackageResolvedHash => ShorebirdEnv.noFileHash;
+
+  @override
+  String get packageResolvedRelativePath =>
+      ShorebirdEnv.packageResolvedRelativePath('ios');
+
+  @override
+  String get localNativePluginsHash => ShorebirdEnv.noFileHash;
 
   @override
   String get primaryReleaseArtifactArch => 'xcarchive';
@@ -866,7 +876,7 @@ void main() {
     });
   });
 
-  group('ApplePodfileLockPatcherMixin exhaustive matrix', () {
+  group('AppleLockFilesPatcherMixin exhaustive matrix', () {
     test(
       'gates warnOnlyOnNativeDiffsInCi and logs across all 24 states',
       () async {
@@ -953,7 +963,11 @@ void main() {
                 if (podfileLockChanged) {
                   expect(
                     fakeChecker.lastNativeChangeWarning,
-                    startsWith('Your ios/Podfile.lock is different'),
+                    startsWith(
+                      localHash == null
+                          ? 'This project has no ios/Podfile.lock'
+                          : 'Your ios/Podfile.lock is different',
+                    ),
                     reason: label,
                   );
                 } else {

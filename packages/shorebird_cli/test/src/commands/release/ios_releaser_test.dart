@@ -912,6 +912,12 @@ $body
         when(
           () => shorebirdEnv.iosPodfileLockHash,
         ).thenReturn('${sha256.convert(utf8.encode(podfileLockContent))}');
+        when(
+          () => shorebirdEnv.iosPackageResolvedHash,
+        ).thenReturn('package-resolved-hash');
+        when(
+          () => shorebirdEnv.iosNativePluginsHash,
+        ).thenReturn('native-plugins-hash');
       });
 
       test('returns the xcarchive and the Runner.app', () async {
@@ -932,6 +938,8 @@ $body
               platform: ReleasePlatform.ios,
               canSideload: false,
               podfileLockHash: podfileLockHash,
+              packageResolvedHash: 'package-resolved-hash',
+              nativePluginsHash: 'native-plugins-hash',
             ),
             ReleaseArtifactSource(
               path: iosAppDirectory.absolute.path,
@@ -941,6 +949,8 @@ $body
               platform: ReleasePlatform.ios,
               canSideload: codesign,
               podfileLockHash: podfileLockHash,
+              packageResolvedHash: 'package-resolved-hash',
+              nativePluginsHash: 'native-plugins-hash',
             ),
           ]),
         );

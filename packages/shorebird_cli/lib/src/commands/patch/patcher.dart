@@ -466,6 +466,8 @@ More info: ${linkPercentageUrl.toLink()}.
     required String patchArtifactPath,
     required Progress progress,
     String? podfileLockHash,
+    String? packageResolvedHash,
+    String? nativePluginsHash,
   }) async {
     final hash = sha256
         .convert(await File(patchArtifactPath).readAsBytes())
@@ -493,6 +495,8 @@ More info: ${linkPercentageUrl.toLink()}.
       size: await File(diffPath).length(),
       hashSignature: hashSignature,
       podfileLockHash: podfileLockHash,
+      packageResolvedHash: packageResolvedHash,
+      nativePluginsHash: nativePluginsHash,
     );
   }
 

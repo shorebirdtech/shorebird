@@ -140,6 +140,8 @@ class MacosReleaser extends Releaser with AppleReleaserMixin {
         platform: ReleasePlatform.macos,
         canSideload: true,
         podfileLockHash: shorebirdEnv.macosPodfileLockHash,
+        packageResolvedHash: shorebirdEnv.macosPackageResolvedHash,
+        nativePluginsHash: shorebirdEnv.macosNativePluginsHash,
       ),
     ];
   }
