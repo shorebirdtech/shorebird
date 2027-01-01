@@ -8,9 +8,12 @@ import 'package:shorebird_cli/src/auth/account_store.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:test/test.dart';
 
+import '../helpers.dart';
 import '../mocks.dart';
 
 void main() {
+  useTempWorkingDirectory();
+
   const personal = 'sam@personal.dev';
   const work = 'sam@acme.com';
   const other = 'sam@other.dev';
@@ -35,7 +38,7 @@ void main() {
       return path;
     }
 
-    File indexFile() => File(p.join(directory, 'index.json'));
+    File indexFile() => File('$directory.json');
 
     String folder(String path) =>
         (Directory(p.join(root.path, path))..createSync(recursive: true)).path;
@@ -56,8 +59,12 @@ void main() {
           final file = File(path);
           if (!file.existsSync()) return null;
           final email = file.readAsStringSync();
+          if (email == 'unreadable') return null;
           return (path: path, email: email.isEmpty ? null : email);
         },
+        writeFile: (path, contents) => File(path)
+          ..createSync(recursive: true)
+          ..writeAsStringSync(contents),
       );
     });
 
@@ -68,8 +75,10 @@ void main() {
           expect(logIn(personal), equals(primaryPath));
           expect(pathIn(root.path), equals(primaryPath));
           expect(store.activeAccount?.email, equals(personal));
+          File(primaryPath).deleteSync();
           store.forget(personal);
         });
+        expect(indexFile().existsSync(), isFalse);
         expect(Directory(directory).existsSync(), isFalse);
       });
 
@@ -87,7 +96,9 @@ void main() {
           logIn(personal);
           store.setFolderChoice(folder('acme'), personal);
           final path = store.pathToStore(work);
-          File(path).writeAsStringSync(work);
+          File(path)
+            ..createSync(recursive: true)
+            ..writeAsStringSync(work);
           expect(store.activeAccount?.email, equals(personal));
         });
       });
@@ -167,6 +178,77 @@ void main() {
         });
       });
 
+      test('makes the last one left active, whichever logs out', () {
+        run(() {
+          final otherPath = logIn(other);
+          File(otherPath).deleteSync();
+          store.forget(other);
+          File(primaryPath).deleteSync();
+          store.forget(personal);
+          expect(store.activeAccount?.email, equals(work));
+        });
+      });
+
+      test('deletes the index once none is left', () {
+        run(() {
+          File(workPath).deleteSync();
+          File(primaryPath).deleteSync();
+          store.forget(work);
+          expect(indexFile().existsSync(), isFalse);
+          expect(pathIn(root.path), equals(primaryPath));
+        });
+      });
+
+      test('uses no other account when the active one is gone', () {
+        File(workPath).deleteSync();
+        run(() {
+          expect(pathIn(root.path), isNull);
+          expect(store.activeAccount, isNull);
+        });
+      });
+
+      test("uses the active account's file when it cannot be read", () {
+        File(workPath).writeAsStringSync('unreadable');
+        run(() => expect(pathIn(root.path), equals(workPath)));
+      });
+
+      test('uses the primary file when the active account was in it and it '
+          'cannot be read', () {
+        File(primaryPath).writeAsStringSync('unreadable');
+        run(() {
+          store.setActive(personal);
+          expect(pathIn(root.path), equals(primaryPath));
+          // It may be someone's login, so it is not written over.
+          expect(store.pathToStore(other), isNot(equals(primaryPath)));
+        });
+      });
+
+      test('uses the primary file for a login that cannot be read when it '
+          'is the only one', () {
+        File(workPath).deleteSync();
+        File(primaryPath).writeAsStringSync('unreadable');
+        run(() => expect(pathIn(root.path), equals(primaryPath)));
+      });
+
+      test('finds both logins of an account an older CLI logged in to', () {
+        File(primaryPath).writeAsStringSync(work);
+        run(
+          () => expect(
+            store.findAll(work).map((account) => account.path),
+            equals([primaryPath, workPath]),
+          ),
+        );
+      });
+
+      test('warns and uses none when the accounts cannot be read', () {
+        Directory(directory).deleteSync(recursive: true);
+        File(directory).writeAsStringSync('');
+        run(() => expect(pathIn(root.path), isNull));
+        verify(
+          () => logger.warn(any(that: contains(directory))),
+        ).called(1);
+      });
+
       test('keeps the active account when another one logs out', () {
         run(() {
           logIn(other);
@@ -190,14 +272,14 @@ void main() {
         run(() => expect(store.accounts, hasLength(2)));
       });
 
-      test('writes no secrets and leaves no temporary file', () {
+      test('writes no secrets to the index', () {
         expect(
           jsonDecode(indexFile().readAsStringSync()),
           equals({'active': work, 'folders': <String, Object?>{}}),
         );
         expect(
           Directory(directory).listSync().map((e) => p.basename(e.path)),
-          unorderedEquals(['index.json', 'sam%40acme.com.json']),
+          equals(['sam%40acme.com.json']),
         );
       });
 

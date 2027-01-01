@@ -22,11 +22,14 @@ bool isSameEmail(String a, String b) => a.toLowerCase() == b.toLowerCase();
 /// login use. Each one added beside it gets a file of its own in
 /// [directory], so refreshing one never touches another.
 ///
-/// An index file in [directory], which holds no secrets, records the active
-/// account and the accounts chosen for folders. The credentials files, not
-/// the index, say which accounts are logged in: an older CLI can replace the
-/// login in [primaryPath] without knowing about the index. With no index and
-/// no added login, the login in [primaryPath] is the one to use.
+/// An index file beside [directory], which holds no secrets, records the
+/// active account and the accounts chosen for folders. The credentials files,
+/// not the index, say which accounts are logged in: an older CLI can replace
+/// the login in [primaryPath] without knowing about the index. With no index,
+/// the login in [primaryPath] is the one to use.
+///
+/// When the account to use is not logged in, or its file cannot be read, no
+/// account is used. Another one never takes its place.
 class AccountStore {
   /// Creates an [AccountStore] for the login in [primaryPath] and those added
   /// in [directory].
@@ -34,17 +37,23 @@ class AccountStore {
     required this.primaryPath,
     required this.directory,
     required ReadStoredAccount readAccount,
-  }) : _readAccount = readAccount;
+    required void Function(String path, String contents) writeFile,
+  }) : _readAccount = readAccount,
+       _writeFile = writeFile;
 
   /// The credentials file of the first login.
   final String primaryPath;
 
-  /// The directory of the index and of the added logins' credentials files.
+  /// The directory of the added logins' credentials files.
   final String directory;
 
   final ReadStoredAccount _readAccount;
 
-  File get _indexFile => File(p.join(directory, 'index.json'));
+  /// Replaces the file at a path so that no other process reads part of it.
+  final void Function(String path, String contents) _writeFile;
+
+  // Beside the directory, not in it, so no email can name its file.
+  File get _indexFile => File('$directory.json');
 
   /// The accounts logged in on this machine: the one in [primaryPath] first,
   /// then the added ones by file name.
@@ -62,67 +71,97 @@ class AccountStore {
     }
     return [
       for (final entry in entries)
-        if (entry is File &&
-            p.extension(entry.path) == '.json' &&
-            !p.equals(entry.path, _indexFile.path))
-          entry.path,
+        if (entry is File && p.extension(entry.path) == '.json') entry.path,
     ]..sort();
   }
 
   /// The credentials file to use in [currentFolder]: the account chosen for
   /// the nearest folder at or above it, else the active account.
   ///
-  /// Null when that account is not logged in, or when several are and none is
-  /// active. Another account is never used in its place.
+  /// The file may hold no usable login: then the account to use is logged
+  /// out. Null when no file is that account's.
   String? pathFor({required Directory Function() currentFolder}) {
-    // Most machines have one login and no index. Use its file without
-    // reading it, whether or not it holds a login.
-    if (!_indexFile.existsSync() && _addedPaths.isEmpty) return primaryPath;
-
-    String? chosen;
     try {
-      chosen = folderChoice(currentFolder().path);
+      // Most machines have one login and no index. Use its file without
+      // reading it, whether or not it holds a login.
+      final hasAddedLogins = _addedPaths.isNotEmpty;
+      if (!hasAddedLogins && !_indexFile.existsSync()) return primaryPath;
+      // No login to mistake for another account's, so report on, carry over
+      // or remove whatever the file is, as with one login.
+      if (!hasAddedLogins && _readAccount(primaryPath) == null) {
+        return primaryPath;
+      }
+
+      String? chosen;
+      try {
+        chosen = folderChoice(currentFolder().path);
+      } on FileSystemException catch (error) {
+        // The current folder was deleted, so no choice was made for it.
+        logger.detail('Could not read the current folder: $error');
+      }
+      if (chosen == null) {
+        if (!_indexFile.existsSync()) return primaryPath;
+        chosen = _readIndex().active;
+      }
+      if (chosen == null) return null;
+      return find(chosen)?.path ?? _unusablePathOf(chosen);
     } on FileSystemException catch (error) {
-      // The current folder was deleted, so no choice was made for it.
-      logger.detail('Could not read the current folder: $error');
+      // Which account to use is unknown, so use none.
+      logger
+        ..warn('Could not read your Shorebird accounts in $directory.')
+        ..detail('$error');
+      return null;
     }
-    if (chosen != null) return find(chosen)?.path;
-    return activeAccount?.path;
   }
 
-  /// The account used where nothing else chooses one: the one last made
-  /// active or, when that one is gone, the only one logged in. Null when
-  /// there is none, or several with none active.
-  StoredAccount? get activeAccount {
-    final accounts = this.accounts;
-    if (accounts.length <= 1) return accounts.firstOrNull;
-
-    final indexExists = _indexFile.existsSync();
-    if (!indexExists) {
-      return accounts
-          .where((account) => p.equals(account.path, primaryPath))
+  /// The file [email]'s login would be in, when there is one that cannot be
+  /// used and no login for [email] can. Null when there is none.
+  String? _unusablePathOf(String email) =>
+      [
+            _addedPathOf(email),
+            primaryPath,
+          ]
+          .where(
+            (path) => File(path).existsSync() && _readAccount(path) == null,
+          )
           .firstOrNull;
-    }
+
+  /// The account used where no folder choice applies. Null when none is
+  /// active, or the active one is not logged in.
+  StoredAccount? get activeAccount {
+    if (!_indexFile.existsSync()) return _readAccount(primaryPath);
     final active = _readIndex().active;
-    return active == null ? null : _findIn(accounts, active);
+    return active == null ? null : find(active);
   }
 
   /// The logged-in account with [email], or null.
-  StoredAccount? find(String email) => _findIn(accounts, email);
+  StoredAccount? find(String email) => findAll(email).firstOrNull;
 
-  static StoredAccount? _findIn(List<StoredAccount> accounts, String email) =>
-      accounts.where((account) {
-        final other = account.email;
-        return other != null && isSameEmail(other, email);
-      }).firstOrNull;
+  /// Every login stored for [email]. There is more than one only after an
+  /// older CLI logged in, in [primaryPath], as an account also added here.
+  List<StoredAccount> findAll(String email) => [
+    for (final account in accounts)
+      if (account.email case final other? when isSameEmail(other, email))
+        account,
+  ];
 
   /// The credentials file to store a login for [email] in: the one that
-  /// account already has, [primaryPath] when it holds no login, or else a new
-  /// one in [directory].
+  /// account already has, [primaryPath] when it is free, or else a new one in
+  /// [directory].
+  ///
+  /// With only one login, [primaryPath] is free when it holds no usable
+  /// login. With more, a file there that cannot be read may be one of them,
+  /// so it is free only when it does not exist.
   String pathToStore(String email) {
     final existing = find(email);
     if (existing != null) return existing.path;
-    if (_readAccount(primaryPath) == null) return primaryPath;
+    final primaryIsFree = _addedPaths.isEmpty && !_indexFile.existsSync()
+        ? _readAccount(primaryPath) == null
+        : !File(primaryPath).existsSync();
+    return primaryIsFree ? primaryPath : _addedPathOf(email);
+  }
+
+  String _addedPathOf(String email) {
     // `*` is the one character encodeComponent keeps that Windows does not
     // allow in a file name.
     final name = Uri.encodeComponent(
@@ -137,8 +176,7 @@ class AccountStore {
   /// is used without an index.
   void setActive(String email) {
     if (!_indexFile.existsSync() && _addedPaths.isEmpty) return;
-    final index = _readIndex();
-    _writeIndex((active: email, folders: index.folders));
+    _writeIndex((active: email, folders: _readIndex().folders));
   }
 
   /// The email of the account chosen for the nearest folder at or above
@@ -176,13 +214,27 @@ class AccountStore {
   }
 
   /// Forgets that the account with [email] was active or chosen for a folder,
-  /// once it is logged out. Does nothing when there is no index.
+  /// once the user has logged it out. When that leaves one account, it
+  /// becomes the active one, and when it leaves none, the index is deleted.
+  ///
+  /// Not for a login that expired or is about to be replaced: the choices
+  /// made for that account still hold.
   void forget(String email) {
     if (!_indexFile.existsSync()) return;
+    final left = accounts;
+    if (left.isEmpty) {
+      _indexFile.deleteSync();
+      return;
+    }
     final index = _readIndex();
     final active = index.active;
+    final wasActive = active != null && isSameEmail(active, email);
     _writeIndex((
-      active: active != null && isSameEmail(active, email) ? null : active,
+      active: left.length == 1 && (wasActive || active == null)
+          ? left.single.email
+          : wasActive
+          ? null
+          : active,
       folders: {
         for (final MapEntry(key: folder, value: choice)
             in index.folders.entries)
@@ -202,9 +254,9 @@ class AccountStore {
     }
   }
 
-  /// The index, empty when there is none or it cannot be read. Without it no
-  /// account is active unless only one is logged in, so an unreadable index
-  /// never makes the CLI act as an account the user did not pick.
+  /// The index, empty when there is none or it cannot be read. An unreadable
+  /// one leaves no account active, rather than one the user may not have
+  /// picked.
   ({String? active, Map<String, String> folders}) _readIndex() {
     const empty = (active: null, folders: <String, String>{});
     try {
@@ -228,21 +280,9 @@ class AccountStore {
     }
   }
 
-  /// Writes the index to a temporary file, then renames it into place, so
-  /// another shorebird process never reads part of it.
-  void _writeIndex(({String? active, Map<String, String> folders}) index) {
-    final contents = jsonEncode({
-      'active': ?index.active,
-      'folders': index.folders,
-    });
-    final temp = File('${_indexFile.path}.$pid.tmp')
-      ..createSync(recursive: true);
-    try {
-      temp
-        ..writeAsStringSync(contents, flush: true)
-        ..renameSync(_indexFile.path);
-    } finally {
-      if (temp.existsSync()) temp.deleteSync();
-    }
-  }
+  void _writeIndex(({String? active, Map<String, String> folders}) index) =>
+      _writeFile(
+        _indexFile.path,
+        jsonEncode({'active': ?index.active, 'folders': index.folders}),
+      );
 }
