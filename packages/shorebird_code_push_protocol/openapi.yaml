@@ -6608,7 +6608,13 @@ components:
           description: The url of the artifact.
         podfile_lock_hash:
           type: string
-          description: sha256 of the Podfile.lock used to create the artifact (iOS only).
+          description: sha256 of the CocoaPods Podfile.lock used to create the artifact (iOS and macOS only).
+        package_resolved_hash:
+          type: string
+          description: sha256 of the pins in the Swift Package Manager Package.resolved used to create the artifact, or `none` if there was no Package.resolved (iOS and macOS only).
+        native_plugins_hash:
+          type: string
+          description: sha256 of the Flutter plugins with native code for the platform and their pubspec.lock entries (versions and sources), or `none` if there were none (iOS and macOS only).
         can_sideload:
           type: boolean
           description: Whether the artifact can be sideloaded onto a device.
@@ -8066,7 +8072,13 @@ components:
           description: 'The signature of the [hash], for a release whose binary embeds the customer''s own key. Null for an unsigned patch. Refused (400) for a release whose binary embeds a managed key: the server signs those patches itself, and fails the request rather than store an unsigned one.'
         podfile_lock_hash:
           type: string
-          description: The sha256 hash of the Podfile.lock file, if a Podfile.lock file was involved in the creation of the patch (iOS only).
+          description: sha256 of the CocoaPods Podfile.lock used to create the artifact (iOS and macOS only).
+        package_resolved_hash:
+          type: string
+          description: sha256 of the pins in the Swift Package Manager Package.resolved used to create the artifact, or `none` if there was no Package.resolved (iOS and macOS only).
+        native_plugins_hash:
+          type: string
+          description: sha256 of the Flutter plugins with native code for the platform and their pubspec.lock entries (versions and sources), or `none` if there were none (iOS and macOS only).
         size:
           type: integer
           format: int64
@@ -8194,7 +8206,13 @@ components:
           description: The size of the artifact in bytes.
         podfile_lock_hash:
           type: string
-          description: The hash of the Podfile.lock file used to create this artifact (iOS only).
+          description: sha256 of the CocoaPods Podfile.lock used to create the artifact (iOS and macOS only).
+        package_resolved_hash:
+          type: string
+          description: sha256 of the pins in the Swift Package Manager Package.resolved used to create the artifact, or `none` if there was no Package.resolved (iOS and macOS only).
+        native_plugins_hash:
+          type: string
+          description: sha256 of the Flutter plugins with native code for the platform and their pubspec.lock entries (versions and sources), or `none` if there were none (iOS and macOS only).
         signing:
           $ref: '#/components/schemas/ArtifactSigningRequest'
           description: |
