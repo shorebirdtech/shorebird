@@ -9,9 +9,11 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:oauth2/oauth2.dart' as oauth2;
 import 'package:path/path.dart' as p;
 import 'package:scoped_deps/scoped_deps.dart';
+import 'package:shorebird_cli/src/auth/account_store.dart';
 import 'package:shorebird_cli/src/auth/credential_source.dart';
 import 'package:shorebird_cli/src/auth/github_actions_oidc.dart';
 import 'package:shorebird_cli/src/auth/oidc_credential_source.dart';
+import 'package:shorebird_cli/src/auth/same_email.dart';
 import 'package:shorebird_cli/src/auth/shorebird_oauth.dart' as shorebird_oauth;
 import 'package:shorebird_cli/src/http_client/http_client.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
@@ -326,17 +328,51 @@ class Auth {
     ),
   ]);
 
-  /// The path to the credentials file for the current auth service:
-  /// [oauth2.Credentials] as JSON, with an `email` field naming the user they
-  /// belong to.
+  /// The path to the credentials file of the account this process uses with
+  /// the current auth service: [oauth2.Credentials] as JSON, with an `email`
+  /// field naming the user they belong to.
+  ///
+  /// Chosen once, when this [Auth] is created, so a command finishes as the
+  /// account it started with (see [AccountStore] for how).
   ///
   /// Each auth service has a login of its own, as `gh` keeps one per host,
   /// so that switching between them with `AUTH_SERVICE_URL` neither sends
   /// one service's tokens to another nor overwrites its login. The default
   /// auth service's login is in `credentials-v2.json`, where CLIs that kept a
   /// single login stored it; any other's is in a file named for its host
-  /// (see [_credentialsFilePathFor]).
-  String get credentialsFilePath => _credentialsFilePathFor(_authServiceUri);
+  /// (see [_credentialsFilePathFor]). Logins added beside that one are in
+  /// files of their own.
+  String get credentialsFilePath => _credentialsFilePath;
+  late String _credentialsFilePath = _accounts.primaryPath;
+
+  /// Whether the account to use here has no credentials file, or there is no
+  /// telling which account that is, so [credentialsFilePath] is not this
+  /// process's to change.
+  bool _noAccountChosen = false;
+
+  /// The email of the account chosen from several, even when its login cannot
+  /// be read.
+  String? _chosenEmail;
+
+  /// The logins for the current auth service on this machine.
+  late final AccountStore _accounts = AccountStore(
+    primaryPath: _credentialsFilePathFor(_authServiceUri),
+    directory: p.join(
+      _credentialsDir,
+      'accounts',
+      _authServiceKey(_authServiceUri),
+    ),
+    readAccount: (path) {
+      final login = _readLogin(File(path));
+      if (login == null || !_isForAuthService(login.credentials)) return null;
+      return (path: path, email: login.email);
+    },
+    writeFile: _replaceFile,
+  );
+
+  /// Whether the account in use is the one in the file CLIs that kept a
+  /// single login use.
+  bool get _isPrimaryAccount => credentialsFilePath == _accounts.primaryPath;
 
   /// The path of the credentials file for the auth service at [authUri]: the
   /// default one's is `credentials-v2.json`, and any other's is
@@ -384,6 +420,13 @@ class Auth {
   String get legacyCredentialsFilePath {
     return p.join(_credentialsDir, 'credentials.json');
   }
+
+  /// Whether there is a login in [legacyCredentialsFilePath] that belongs in
+  /// [credentialsFilePath].
+  bool get _hasLegacyLogin =>
+      _isDefaultAuthService &&
+      _isPrimaryAccount &&
+      File(legacyCredentialsFilePath).existsSync();
 
   /// The HTTP client for requests to the Shorebird API: an
   /// [AuthenticatedClient] when there are credentials to send, and the plain
@@ -462,6 +505,7 @@ class Auth {
 
     final stored = _readCredentialsFile();
     if (stored != null &&
+        !_isAnotherAccount(stored) &&
         stored.credentials.accessToken != client.credentials.accessToken) {
       client = _useLogin(stored);
     }
@@ -510,6 +554,13 @@ class Auth {
     return expiration != null && !clock.now().isBefore(expiration);
   }
 
+  /// Whether [login] belongs to a user other than this process's: someone
+  /// logged out and in as another while this command ran.
+  bool _isAnotherAccount(_StoredLogin login) {
+    final (ours, theirs) = (_email, login.email);
+    return ours != null && theirs != null && !isSameEmail(ours, theirs);
+  }
+
   /// Makes [login]'s credentials the ones this process sends.
   oauth2.Client _useLogin(_StoredLogin login) {
     _email = login.email ?? _email;
@@ -528,6 +579,24 @@ class Auth {
   }
 
   void _saveRefreshedCredentials(oauth2.Credentials credentials) {
+    // Logged out while this command ran. Storing the login again would undo
+    // that. A legacy login that could not be moved has no file yet.
+    if (FileSystemEntity.typeSync(credentialsFilePath) ==
+            FileSystemEntityType.notFound &&
+        !_hasLegacyLogin) {
+      logger.detail(
+        '$credentialsFilePath is gone; not storing the login again.',
+      );
+      return;
+    }
+    final stored = _readLogin(File(credentialsFilePath));
+    if (stored != null && _isAnotherAccount(stored)) {
+      logger.detail(
+        '$credentialsFilePath now holds the login of another account; '
+        'leaving it as it is.',
+      );
+      return;
+    }
     try {
       _flushCredentials(credentials);
     } on FileSystemException catch (error) {
@@ -606,6 +675,11 @@ class Auth {
 
         _oauthClient = oauthClient;
         _email = user.email;
+        _credentialsFilePath = _accounts.pathToStore(user.email);
+        _noAccountChosen = false;
+        // First, so that stopping in between leaves this account logged out
+        // rather than another one in use.
+        _accounts.setActive(user.email, path: _credentialsFilePath);
         _flushCredentials(oauthClient.credentials);
       });
     } finally {
@@ -619,18 +693,44 @@ class Auth {
   /// server-side session, then clears local credentials. Local credentials
   /// are cleared even if revocation fails. Returns whether the auth service
   /// confirmed the revocation (true when there was nothing to revoke).
+  ///
+  /// Another account may be the active one afterwards: see [activeAccount].
   Future<bool> logout() async {
-    final revoked = await _revokeSession();
+    if (_noAccountChosen) return true;
+    // Not loaded when an API key is used instead.
+    final stored = _oauthClient == null ? _readCredentialsFile() : null;
+    final email = _email ?? _chosenEmail ?? stored?.email;
+    // So that clearCredentials keeps the login of someone else who logs in
+    // while the session is revoked.
+    _email = email;
+    var revoked = await _revokeSession(
+      (_oauthClient?.credentials ?? stored?.credentials)?.refreshToken,
+    );
     clearCredentials();
+    if (email == null) return revoked;
+
+    // The same account again, which an older CLI logged in to.
+    for (final account in _accounts.findAll(email)) {
+      final file = File(account.path);
+      final refreshToken = _readLogin(file)?.credentials.refreshToken;
+      revoked = await _revokeSession(refreshToken) && revoked;
+      // Someone else may have logged in there while the session was revoked.
+      final now = _readLogin(file)?.email;
+      if (now != null && isSameEmail(now, email)) file.deleteSync();
+    }
+    _accounts.forget(email);
     return revoked;
   }
 
-  /// Revokes the current refresh token through the auth service's RFC 7009
+  /// The login on this machine that commands use where no other is chosen, as
+  /// its files say now: after [logout], the account left, if any.
+  StoredAccount? get activeAccount => _accounts.activeAccount;
+
+  /// Revokes [refreshToken] through the auth service's RFC 7009
   /// revocation endpoint. Returns whether the server confirmed it, or true
   /// when there is no refresh token to revoke. A failure is logged at detail
   /// level and otherwise swallowed, so that local logout always succeeds.
-  Future<bool> _revokeSession() async {
-    final refreshToken = _oauthClient?.credentials.refreshToken;
+  Future<bool> _revokeSession(String? refreshToken) async {
     if (refreshToken == null) return true;
 
     try {
@@ -771,6 +871,8 @@ class Auth {
     // used.
     if (_apiKeySource != null) {
       _oidcSource = null;
+      // `shorebird logout` still logs out the stored login.
+      _chooseAccount(warn: false);
       if (gitHubActions != null) {
         // In --json mode, info goes to stderr, never into the envelope.
         logger.info(
@@ -814,9 +916,26 @@ class Auth {
     }
 
     _moveLoginForAnotherAuthService();
+    // With OIDC the stored login is only a fallback.
+    _chooseAccount(warn: !(oidcSource?.isAvailable ?? false));
+    if (_noAccountChosen) return;
     final login = _readCredentialsFile(warn: true);
     if (login == null) return;
     _useLogin(login);
+  }
+
+  /// Settles which account's login this process uses (see [AccountStore]).
+  void _chooseAccount({required bool warn}) {
+    final account = _accounts.accountFor(
+      currentFolder: () => Directory.current,
+      warn: warn,
+    );
+    if (account == null) {
+      _noAccountChosen = true;
+      return;
+    }
+    _credentialsFilePath = account.path;
+    _chosenEmail = account.email;
   }
 
   /// Moves a login for an auth service other than the default one out of
@@ -862,7 +981,7 @@ class Auth {
   _StoredLogin? _readCredentialsFile({bool warn = false}) {
     final credentialsFile = File(credentialsFilePath);
     if (!credentialsFile.existsSync()) {
-      if (!_isDefaultAuthService) return null;
+      if (!_hasLegacyLogin) return null;
       final credentials = _migrateLegacyCredentials(warn: warn);
       if (credentials == null) return null;
       return (credentials: credentials, email: null);
@@ -923,8 +1042,6 @@ class Auth {
   /// file, in which case the legacy file is kept and read again next time.
   oauth2.Credentials? _migrateLegacyCredentials({required bool warn}) {
     final legacyFile = File(legacyCredentialsFilePath);
-    if (!legacyFile.existsSync()) return null;
-
     final oauth2.Credentials credentials;
     try {
       final json = jsonDecode(legacyFile.readAsStringSync());
@@ -970,25 +1087,33 @@ class Auth {
   }
 
   /// Writes [credentials], with the current user's email when it is known,
-  /// to the credentials file atomically: to a temporary file in the same
-  /// directory, then renamed over it. Other shorebird processes read the
-  /// file at any time, so they must see either the old credentials or the
-  /// new ones, never a partial write.
+  /// to the credentials file (see [_replaceFile]).
+  void _flushCredentials(oauth2.Credentials credentials) => _replaceFile(
+    credentialsFilePath,
+    jsonEncode({
+      ...jsonDecode(credentials.toJson()) as Map<String, Object?>,
+      'email': ?_email,
+    }),
+  );
+
+  /// Writes [contents] to the file at [path], readable by its owner only,
+  /// atomically: to a temporary file in the same directory, then renamed over
+  /// it. Other shorebird processes read these files at any time, so they must
+  /// see either the old contents or the new ones, never a partial write.
   ///
-  /// Deletes the temporary file if the write fails, since it holds a refresh
-  /// token.
-  void _flushCredentials(oauth2.Credentials credentials) {
-    final temp = File('$credentialsFilePath.$pid.tmp')
-      ..createSync(recursive: true);
+  /// Deletes the temporary file if the write fails, since it may hold a
+  /// refresh token.
+  void _replaceFile(String path, String contents) {
+    final temp = File('$path.$pid.tmp')..createSync(recursive: true);
     try {
-      _writeCredentials(temp, credentials);
+      _writeAndRename(temp, path, contents);
     } finally {
       if (temp.existsSync()) temp.deleteSync();
     }
   }
 
-  void _writeCredentials(File temp, oauth2.Credentials credentials) {
-    // The file holds a refresh token. Restrict it to the owner before the
+  void _writeAndRename(File temp, String path, String contents) {
+    // The file may hold a refresh token. Restrict it to the owner before the
     // token is written, so it is never readable by others, even briefly. This
     // checks the real host, not the scoped platform, because it is a real
     // file. Windows has no chmod; files under the user profile are already
@@ -998,18 +1123,14 @@ class Auth {
       final result = _runProcessSync('chmod', ['600', temp.path]);
       if (result.exitCode != 0) {
         logger.detail(
-          'Failed to restrict permissions on $credentialsFilePath '
+          'Failed to restrict permissions on $path '
           '(chmod exited ${result.exitCode}): ${result.stderr}',
         );
       }
     }
-    final contents = jsonEncode({
-      ...jsonDecode(credentials.toJson()) as Map<String, Object?>,
-      'email': ?_email,
-    });
     temp.writeAsStringSync(contents, flush: true);
     try {
-      temp.renameSync(credentialsFilePath);
+      temp.renameSync(path);
     } on FileSystemException catch (error) {
       // Windows refuses to replace a file another process has open, such as
       // another shorebird command reading it or an antivirus scanner. Write
@@ -1017,27 +1138,33 @@ class Auth {
       // the auth service has already rotated. A process reading at that
       // moment may see a partial file, which it treats as unreadable.
       logger.detail(
-        'Could not replace $credentialsFilePath ($error); writing it in '
-        'place.',
+        'Could not replace $path ($error); writing it in place.',
       );
-      File(credentialsFilePath).writeAsStringSync(contents, flush: true);
+      File(path).writeAsStringSync(contents, flush: true);
     }
   }
 
   /// Deletes the locally stored credentials without revoking the server-side
   /// session.
   ///
-  /// Deletes only the current auth service's login: logins for other auth
-  /// services stay. For the default auth service, deletes a legacy
+  /// Deletes only the login in use: other accounts, and logins for other auth
+  /// services, stay. For the default auth service, deletes a legacy
   /// credentials file too, which an older CLI may have written since, so that
   /// this CLI does not carry that login over again.
+  ///
+  /// The account stays the active one, or the one chosen for a folder, so
+  /// logging in to it again picks up where it was. [logout] forgets that too.
   void clearCredentials() {
+    if (_noAccountChosen) return;
+    final stored = _readLogin(File(credentialsFilePath));
+    final isAnotherAccounts = stored != null && _isAnotherAccount(stored);
     _oauthClient = null;
     _email = null;
+    if (isAnotherAccounts) return;
 
     for (final path in [
       credentialsFilePath,
-      if (_isDefaultAuthService) legacyCredentialsFilePath,
+      if (_isDefaultAuthService && _isPrimaryAccount) legacyCredentialsFilePath,
     ]) {
       final file = File(path);
       if (file.existsSync()) file.deleteSync();

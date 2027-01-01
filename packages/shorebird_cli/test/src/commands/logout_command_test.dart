@@ -110,6 +110,30 @@ void main() {
       },
     );
 
+    for (final (description, email, named) in [
+      ('names', 'sam@personal.dev', 'sam@personal.dev is still logged in'),
+      ('mentions', null, 'Another account is still logged in'),
+    ]) {
+      test('$description the account that is active afterwards', () async {
+        when(() => auth.isAuthenticated).thenReturn(true);
+        when(() => auth.email).thenReturn('sam@acme.com');
+        when(() => auth.logout()).thenAnswer((_) async => true);
+        when(
+          () => auth.activeAccount,
+        ).thenReturn((path: 'credentials-v2.json', email: email));
+
+        final result = await runWithOverrides(command.run);
+
+        expect(result, equals(ExitCode.success.code));
+        verify(
+          () => logger.info(
+            any(that: contains('You are now logged out of sam@acme.com.')),
+          ),
+        ).called(1);
+        verify(() => logger.warn(any(that: contains(named)))).called(1);
+      });
+    }
+
     group('with --all', () {
       final accountUrl = Uri.parse('https://console.shorebird.dev/account');
 

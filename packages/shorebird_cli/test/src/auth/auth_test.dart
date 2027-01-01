@@ -392,6 +392,28 @@ void main() {
         expect(readStoredCredentials().accessToken, shorebirdAccessToken);
       });
 
+      test('warns when a login that could not be moved is refreshed but '
+          'still cannot be stored', () async {
+        writeLegacyCredentials(
+          legacyCredentials(expiresIn: const Duration(minutes: -1)),
+        );
+        answerRefreshWith(tokenResponse());
+        answerApiRequests();
+        auth = buildAuth(
+          runProcessSync: (_, _) =>
+              throw const FileSystemException('read-only'),
+        );
+
+        await runWithOverrides(
+          () => auth.client.get(Uri.parse('https://api.shorebird.dev')),
+        );
+
+        verify(
+          () => logger.warn(any(that: contains('Could not save'))),
+        ).called(1);
+        expect(File(legacyCredentialsPath).existsSync(), isTrue);
+      }, testOn: '!windows');
+
       test('refreshes moved credentials at the token endpoint', () async {
         writeLegacyCredentials(
           legacyCredentials(expiresIn: const Duration(minutes: -1)),
@@ -2200,7 +2222,7 @@ void main() {
       );
 
       test('refreshes with the credentials in memory when the file is '
-          'gone', () async {
+          'gone, and does not store them again', () async {
         final auth = buildAuth();
         File(credentialsPath).deleteSync();
 
@@ -2208,7 +2230,7 @@ void main() {
 
         expect(presentedRefreshTokens, equals([refreshToken]));
         expect(sentAccessTokens, equals([accessTokenNamed('rotated')]));
-        expect(readStoredCredentials().refreshToken, equals('sb_rt_rotated'));
+        expect(File(credentialsPath).existsSync(), isFalse);
       });
 
       test('carries on with the refreshed credentials and warns when they '
@@ -2283,6 +2305,476 @@ void main() {
         expect(presentedRefreshTokens, equals(['sb_rt_newer']));
         expect(readStoredCredentials().refreshToken, equals('sb_rt_rotated'));
       });
+    });
+
+    group('with several accounts logged in', () {
+      const workEmail = 'sam@acme.com';
+      const workToken = 'sb_at_work';
+      late String accountsDir;
+      late String workPath;
+
+      void writeIndex({
+        String? active,
+        Map<String, String> folders = const {},
+      }) {
+        File('$accountsDir.json').writeAsStringSync(
+          jsonEncode({'active': ?active, 'folders': folders}),
+        );
+      }
+
+      oauth2.Credentials readCredentialsAt(String path) =>
+          oauth2.Credentials.fromJson(File(path).readAsStringSync());
+
+      setUp(() {
+        accountsDir = p.join(credentialsDir, 'accounts', 'auth.shorebird.dev');
+        workPath = p.join(accountsDir, 'sam%40acme.com.json');
+        Directory(accountsDir).createSync(recursive: true);
+        writeCredentials();
+        storeCredentials(
+          credentialsWith(
+            accessToken: workToken,
+            refreshToken: 'sb_rt_work',
+            expired: true,
+          ),
+          email: workEmail,
+          path: workPath,
+        );
+        writeIndex(active: workEmail);
+      });
+
+      test('uses the active one', () {
+        auth = buildAuth();
+        expect(auth.email, equals(workEmail));
+        expect(auth.credentialsFilePath, equals(workPath));
+      });
+
+      test('a refresh changes only the file of the one in use', () async {
+        answerRefreshWith(tokenResponse());
+        answerApiRequests();
+        auth = buildAuth();
+
+        await runWithOverrides(
+          () => auth.client.get(Uri.parse('https://api.shorebird.dev')),
+        );
+
+        expect(
+          readCredentialsAt(workPath).refreshToken,
+          equals('sb_rt_rotated'),
+        );
+        expect(readStoredCredentials().refreshToken, equals(refreshToken));
+      });
+
+      test('keeps the account it started with when another is made '
+          'active', () async {
+        answerRefreshWith(tokenResponse());
+        answerApiRequests();
+        auth = buildAuth();
+        writeIndex(active: email);
+
+        await runWithOverrides(
+          () => auth.client.get(Uri.parse('https://api.shorebird.dev')),
+        );
+
+        expect(auth.email, equals(workEmail));
+        expect(readStoredEmail(), equals(email));
+      });
+
+      test('logout removes only the one in use', () async {
+        answerRefreshWith(http.Response('', HttpStatus.ok));
+        auth = buildAuth();
+
+        await runWithOverrides(auth.logout);
+
+        expect(File(workPath).existsSync(), isFalse);
+        expect(auth.activeAccount?.email, equals(email));
+        expect(buildAuth().email, equals(email));
+      });
+
+      test('a refresh does not bring back a login that was logged out '
+          'meanwhile', () async {
+        answerRefreshWith(http.Response('', HttpStatus.serviceUnavailable));
+        final release = buildAuth();
+        await runWithOverrides(buildAuth().logout);
+        answerRefreshWith(tokenResponse());
+        answerApiRequests();
+
+        await runWithOverrides(
+          () => release.client.get(Uri.parse('https://api.shorebird.dev')),
+        );
+
+        expect(File(workPath).existsSync(), isFalse);
+        expect(buildAuth().email, equals(email));
+      });
+
+      test('a refresh does not take up a legacy login when the one in use was '
+          'logged out', () async {
+        answerRefreshWith(tokenResponse());
+        answerApiRequests();
+        auth = buildAuth();
+        File(workPath).deleteSync();
+        File(legacyCredentialsPath).writeAsStringSync(
+          jsonEncode({
+            'accessToken': {
+              'data': 'sb_at_legacy',
+              'expiry': DateTime.now()
+                  .add(const Duration(minutes: 10))
+                  .toUtc()
+                  .toIso8601String(),
+            },
+          }),
+        );
+
+        await runWithOverrides(
+          () => auth.client.get(Uri.parse('https://api.shorebird.dev')),
+        );
+
+        expect(File(legacyCredentialsPath).existsSync(), isTrue);
+        expect(File(workPath).existsSync(), isFalse);
+      });
+
+      test('another auth service does not see them', () {
+        when(
+          () => shorebirdEnv.authServiceUri,
+        ).thenReturn(Uri.parse('https://auth-dev.shorebird.dev'));
+        auth = buildAuth();
+        expect(auth.isAuthenticated, isFalse);
+        expect(
+          p.basename(auth.credentialsFilePath),
+          equals('credentials-v2-auth-dev.shorebird.dev.json'),
+        );
+        verifyNever(() => logger.warn(any()));
+      });
+
+      group('when there is no telling which to use', () {
+        setUp(() => File('$accountsDir.json').deleteSync());
+
+        test('says so', () {
+          expect(buildAuth().isAuthenticated, isFalse);
+          verify(
+            () => logger.warn(any(that: contains('Could not tell'))),
+          ).called(1);
+        });
+
+        test('does not warn when an API key is used', () {
+          platform = TestNativePlatform(
+            environment: {shorebirdTokenEnvVar: 'sb_api_key'},
+          );
+          expect(buildAuth().isAuthenticated, isTrue);
+          verifyNever(() => logger.warn(any()));
+        });
+
+        test('does not warn when GitHub Actions OIDC is used', () {
+          platform = TestNativePlatform(
+            environment: {
+              actionsIdTokenRequestUrlEnvVar: 'https://example.com/?v=1',
+              actionsIdTokenRequestTokenEnvVar: 'token',
+              shorebirdProjectIdEnvVar: '42',
+            },
+          );
+          expect(buildAuth().isUsingGitHubActionsOidc, isTrue);
+          verifyNever(() => logger.warn(any()));
+        });
+
+        test('clearCredentials deletes nothing', () {
+          runWithOverrides(buildAuth().clearCredentials);
+          expect(File(credentialsPath).existsSync(), isTrue);
+          expect(File(workPath).existsSync(), isTrue);
+        });
+      });
+
+      test('a login that stops before its credentials are written leaves no '
+          'other account in use', () async {
+        writeIndex();
+        storeCredentials(accessCredentials, email: 'sam@other.dev');
+        auth = buildAuth(
+          runProcessSync: (_, arguments) =>
+              arguments.last.contains('test%40email.com')
+              ? throw const ProcessException('chmod', [])
+              : ProcessResult(0, 0, '', ''),
+        );
+
+        await expectLater(
+          runWithOverrides(() => auth.login(prompt: (_) {})),
+          throwsA(isA<ProcessException>()),
+        );
+
+        expect(
+          jsonDecode(File('$accountsDir.json').readAsStringSync()),
+          containsPair('active', email),
+        );
+        expect(buildAuth().isAuthenticated, isFalse);
+      }, testOn: '!windows');
+
+      test('is logged out, and removes nothing, when none is active', () async {
+        writeIndex();
+        auth = buildAuth();
+        expect(auth.isAuthenticated, isFalse);
+
+        await runWithOverrides(auth.logout);
+
+        expect(File(workPath).existsSync(), isTrue);
+        expect(File(credentialsPath).existsSync(), isTrue);
+      });
+
+      test('login adds an account beside them when none is active', () async {
+        writeIndex();
+        answerRefreshWith(http.Response('', HttpStatus.ok));
+        when(
+          () => codePushClient.getCurrentUser(),
+        ).thenAnswer((_) async => user);
+        storeCredentials(
+          credentialsWith(accessToken: 'sb_at_other'),
+          email: 'sam@other.dev',
+        );
+        auth = buildAuth();
+
+        await runWithOverrides(() => auth.login(prompt: (_) {}));
+
+        expect(p.dirname(auth.credentialsFilePath), equals(accountsDir));
+        if (!io.Platform.isWindows) {
+          for (final path in [auth.credentialsFilePath, '$accountsDir.json']) {
+            expect(File(path).statSync().mode & 0x1ff, equals(0x180));
+          }
+        }
+        expect(readStoredEmail(), equals('sam@other.dev'));
+        expect(buildAuth().email, equals(email));
+
+        await runWithOverrides(auth.logout);
+        expect(File(auth.credentialsFilePath).existsSync(), isFalse);
+      });
+
+      test('ignores an added login another auth service issued', () {
+        storeCredentials(
+          credentialsWith(tokenEndpoint: devTokenEndpoint),
+          email: workEmail,
+          path: workPath,
+        );
+        auth = buildAuth();
+        expect(auth.isAuthenticated, isFalse);
+        expect(readStoredEmail(), equals(email));
+      });
+
+      test('uses no other account when the active one cannot be read', () {
+        File(workPath).writeAsStringSync('{"accessTo');
+        auth = buildAuth();
+        expect(auth.isAuthenticated, isFalse);
+        verify(
+          () => logger.warn(any(that: contains('could not be read'))),
+        ).called(1);
+      });
+
+      test('an abandoned login again leaves its choices as they were', () {
+        final here = Directory.current.resolveSymbolicLinksSync();
+        writeIndex(active: email, folders: {p.canonicalize(here): workEmail});
+        auth = buildAuth();
+        expect(auth.email, equals(workEmail));
+
+        // What `shorebird login` does before it opens the browser.
+        runWithOverrides(auth.clearCredentials);
+
+        expect(buildAuth().isAuthenticated, isFalse);
+        expect(readStoredEmail(), equals(email));
+      });
+
+      test('logout with an API key set logs out the one in use', () async {
+        platform = TestNativePlatform(
+          environment: {shorebirdTokenEnvVar: 'sb_api_key'},
+        );
+        answerRefreshWith(http.Response('', HttpStatus.ok));
+        auth = buildAuth();
+
+        expect(await runWithOverrides(auth.logout), isTrue);
+
+        expect(File(workPath).existsSync(), isFalse);
+        expect(readStoredEmail(), equals(email));
+        final body = verify(
+          () => httpClient.post(
+            any(),
+            headers: any(named: 'headers'),
+            body: captureAny(named: 'body'),
+          ),
+        ).captured.single;
+        expect(body, containsPair('token', 'sb_rt_work'));
+      });
+
+      test('does not use a legacy login in place of the active one', () {
+        File(workPath).deleteSync();
+        File(credentialsPath).deleteSync();
+        File(legacyCredentialsPath).writeAsStringSync(
+          jsonEncode({
+            'accessToken': {
+              'data': 'sb_at_legacy',
+              'expiry': DateTime.now().toUtc().toIso8601String(),
+            },
+          }),
+        );
+        expect(buildAuth().isAuthenticated, isFalse);
+        expect(File(legacyCredentialsPath).existsSync(), isTrue);
+      });
+
+      test(
+        'logout of an unreadable login leaves the other one active',
+        () async {
+          File(workPath).writeAsStringSync('{');
+          auth = buildAuth();
+
+          await runWithOverrides(auth.logout);
+
+          expect(File(workPath).existsSync(), isFalse);
+          expect(buildAuth().email, equals(email));
+        },
+      );
+
+      test(
+        'logout keeps a login someone else stores while it revokes',
+        () async {
+          when(
+            () => httpClient.post(
+              any(),
+              headers: any(named: 'headers'),
+              body: any(named: 'body'),
+            ),
+          ).thenAnswer((invocation) async {
+            final body = invocation.namedArguments[#body] as Map;
+            if (body['token'] != 'sb_rt_old_cli') {
+              return http.Response('', HttpStatus.ok);
+            }
+            storeCredentials(
+              credentialsWith(accessToken: 'sb_at_new'),
+              email: 'sam@other.dev',
+            );
+            return http.Response('', HttpStatus.serviceUnavailable);
+          });
+          auth = buildAuth();
+          expect(auth.credentialsFilePath, equals(workPath));
+          // An older CLI logs in to the same account.
+          storeCredentials(
+            credentialsWith(refreshToken: 'sb_rt_old_cli'),
+            email: workEmail,
+          );
+
+          // The second login's revocation was not confirmed.
+          expect(await runWithOverrides(auth.logout), isFalse);
+
+          expect(readStoredEmail(), equals('sam@other.dev'));
+        },
+      );
+
+      test('logout leaves the same email at another auth service', () async {
+        answerRefreshWith(http.Response('', HttpStatus.ok));
+        final devPath = p.join(accountsDir, 'dev.json');
+        storeCredentials(
+          credentialsWith(tokenEndpoint: devTokenEndpoint),
+          email: workEmail,
+          path: devPath,
+        );
+        auth = buildAuth();
+
+        await runWithOverrides(auth.logout);
+
+        expect(File(devPath).existsSync(), isTrue);
+      });
+
+      test('logout removes and revokes both logins of one account', () async {
+        answerRefreshWith(http.Response('', HttpStatus.ok));
+        storeCredentials(
+          credentialsWith(refreshToken: 'sb_rt_old_cli'),
+          email: workEmail,
+        );
+        auth = buildAuth();
+
+        expect(await runWithOverrides(auth.logout), isTrue);
+
+        expect(File(workPath).existsSync(), isFalse);
+        expect(File(credentialsPath).existsSync(), isFalse);
+        expect(buildAuth().isAuthenticated, isFalse);
+        final revoked = verify(
+          () => httpClient.post(
+            any(),
+            headers: any(named: 'headers'),
+            body: captureAny(named: 'body'),
+          ),
+        ).captured.map((body) => (body as Map)['token']);
+        expect(revoked, unorderedEquals(['sb_rt_old_cli', 'sb_rt_work']));
+      });
+
+      test('leaves a legacy file alone when the one in use was added', () {
+        File(legacyCredentialsPath).writeAsStringSync('{}');
+        auth = buildAuth();
+        runWithOverrides(auth.clearCredentials);
+        expect(File(legacyCredentialsPath).existsSync(), isTrue);
+      });
+    });
+
+    test('clearCredentials keeps the login of someone who logged in '
+        'meanwhile', () {
+      writeCredentials();
+      auth = buildAuth();
+      storeCredentials(
+        credentialsWith(accessToken: 'sb_at_new'),
+        email: 'sam@other.dev',
+      );
+
+      runWithOverrides(auth.clearCredentials);
+
+      expect(auth.isAuthenticated, isFalse);
+      expect(readStoredEmail(), equals('sam@other.dev'));
+    });
+
+    test('logout with an API key set keeps the login of someone who logs in '
+        'while it revokes', () async {
+      writeCredentials();
+      platform = TestNativePlatform(
+        environment: {shorebirdTokenEnvVar: 'sb_api_key'},
+      );
+      when(
+        () => httpClient.post(
+          any(),
+          headers: any(named: 'headers'),
+          body: any(named: 'body'),
+        ),
+      ).thenAnswer((_) async {
+        storeCredentials(
+          credentialsWith(accessToken: 'sb_at_new'),
+          email: 'sam@other.dev',
+        );
+        return http.Response('', HttpStatus.ok);
+      });
+      auth = buildAuth();
+
+      await runWithOverrides(auth.logout);
+
+      expect(readStoredEmail(), equals('sam@other.dev'));
+    });
+
+    test('a command neither uses nor replaces the login of someone who '
+        'logged in while it ran', () async {
+      storeCredentials(credentialsWith(expired: true), email: email);
+      answerRefreshWith(tokenResponse());
+      answerApiRequests();
+      auth = buildAuth();
+      storeCredentials(
+        credentialsWith(accessToken: 'sb_at_new', refreshToken: 'sb_rt_new'),
+        email: 'sam@other.dev',
+      );
+
+      await runWithOverrides(
+        () => auth.client.get(Uri.parse('https://api.shorebird.dev')),
+      );
+
+      final body =
+          verify(
+                () => httpClient.post(
+                  any(),
+                  headers: any(named: 'headers'),
+                  body: captureAny(named: 'body'),
+                ),
+              ).captured.single
+              as Map;
+      expect(body['refresh_token'], equals(refreshToken));
+      expect(auth.email, equals(email));
+      expect(readStoredEmail(), equals('sam@other.dev'));
+      expect(readStoredCredentials().refreshToken, equals('sb_rt_new'));
     });
 
     group('login', () {
