@@ -1,10 +1,8 @@
 import 'dart:io';
 
 import 'package:mason_logger/mason_logger.dart';
-import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/auth/auth.dart';
 import 'package:shorebird_cli/src/json_output.dart';
-import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
 import 'package:shorebird_cli/src/shorebird_documentation.dart';
 
@@ -38,24 +36,8 @@ class AuthTokenCommand extends ShorebirdCommand {
   @override
   bool get reservesStdout => true;
 
-  /// Writes only the token (or its `--json` envelope) to stdout, so that
-  /// `$(shorebird auth token)` captures nothing else: every other line,
-  /// including a failure's hint and `--verbose` output, goes to stderr.
-  ///
-  /// The token is a secret, so it skips the copy of stdout kept in this run's
-  /// log file ([LoggingStdout]), which users are asked to attach to bug
-  /// reports.
   @override
-  Future<int> run() {
-    final sink = isJsonMode ? read(jsonSinkRef, orElse: () => stdout) : stdout;
-    final output = sink is LoggingStdout ? sink.baseStdOut : sink;
-    return runWithStdoutOnStderr(
-      () => runScoped(
-        () => _run(output),
-        values: {jsonSinkRef.overrideWith(() => output)},
-      ),
-    );
-  }
+  Future<int> run() => runPrintingSecret(_run);
 
   Future<int> _run(IOSink output) async {
     // `auth token create` and the like are guesses at making a CI key. Don't

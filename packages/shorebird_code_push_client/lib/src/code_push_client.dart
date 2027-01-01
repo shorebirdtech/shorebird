@@ -1671,6 +1671,44 @@ class CodePushClient {
     return GetServiceAccountKeysResponse.fromJson(_decodeBody(response)).keys;
   }
 
+  /// Creates a key named [name] for service account [serviceAccountId] in
+  /// organization [organizationId]. It lasts [expiresInDays] days, or never
+  /// expires when null. The response is the only one that holds the key's
+  /// secret.
+  Future<CreateServiceAccountKeyResponse> createServiceAccountKey({
+    required int organizationId,
+    required int serviceAccountId,
+    required String name,
+    required int? expiresInDays,
+  }) async {
+    final response = await _httpClient.post(
+      Uri.parse(
+        '$_v1/organizations/$organizationId/service-accounts/'
+        '$serviceAccountId/keys',
+      ),
+      body: json.encode(
+        CreateServiceAccountKeyRequest(
+          name: name,
+          expiresInDays: expiresInDays,
+        ).toJson(),
+      ),
+    );
+
+    checkSuccess(response);
+    try {
+      return CreateServiceAccountKeyResponse.fromJson(
+        json.decode(response.body) as Map<String, dynamic>,
+      );
+    } on Object {
+      // A parse error quotes the body, which holds the key's secret, and
+      // callers log errors.
+      throw CodePushException(
+        message: "The server's response could not be read.",
+        statusCode: response.statusCode,
+      );
+    }
+  }
+
   /// Revokes key [keyId] of service account [serviceAccountId] in
   /// organization [organizationId].
   Future<void> revokeServiceAccountKey({

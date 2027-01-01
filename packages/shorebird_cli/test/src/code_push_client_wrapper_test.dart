@@ -1230,6 +1230,37 @@ void main() {
             );
           });
 
+          test('createServiceAccountKey returns the new key', () async {
+            final created = CreateServiceAccountKeyResponse(
+              apiKey: 'sb_api_test',
+              id: 12,
+              name: 'ci',
+              createdAt: DateTime(2026),
+              lastUsedAt: null,
+              expiresAt: null,
+              scopes: const ['api'],
+            );
+            when(
+              () => codePushClient.createServiceAccountKey(
+                organizationId: 42,
+                serviceAccountId: 383,
+                name: 'ci',
+                expiresInDays: null,
+              ),
+            ).thenAnswer((_) async => created);
+            await expectLater(
+              runWithOverrides(
+                () => codePushClientWrapper.createServiceAccountKey(
+                  organizationId: 42,
+                  serviceAccountId: 383,
+                  name: 'ci',
+                  expiresInDays: null,
+                ),
+              ),
+              completion(created),
+            );
+          });
+
           test('revokeServiceAccountKey revokes the key', () async {
             when(
               () => codePushClient.revokeServiceAccountKey(

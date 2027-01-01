@@ -5,7 +5,6 @@ import 'package:shorebird_cli/src/commands/service_accounts/service_account_scop
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
-import 'package:shorebird_cli/src/shorebird_web_console.dart';
 import 'package:shorebird_code_push_protocol/shorebird_code_push_protocol.dart';
 
 /// {@template service_accounts_create_command}
@@ -84,14 +83,12 @@ class ServiceAccountsCreateCommand extends ShorebirdCommand
         'role ${account.role.value}.',
       )
       ..info(
-        'Give it a key in the console: '
-        '${serviceAccountConsoleUri(account)}',
+        'Give it a key: shorebird service-accounts keys create '
+        '$serviceAccountIdPrefix${account.id} --name <key name> '
+        '--org-id ${account.organizationId}\n'
+        'Or, on Business and Enterprise plans, let GitHub Actions sign in '
+        'without one: shorebird service-accounts trust add --help',
       );
     return ExitCode.success.code;
   }
 }
-
-/// The console page for [account], where its keys are made.
-Uri serviceAccountConsoleUri(ServiceAccount account) => ShorebirdWebConsole.uri(
-  'orgs/${account.organizationId}/settings/service-accounts/${account.id}',
-);

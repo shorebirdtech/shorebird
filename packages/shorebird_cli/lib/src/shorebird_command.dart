@@ -193,6 +193,25 @@ Valid platforms: $validPlatformNames''',
     return parts.join(' ');
   }
 
+  /// Runs [body], which prints a secret, so that stdout carries only what
+  /// [body] writes to the sink it is given, or its `--json` envelope: every
+  /// other line, including a failure's hint and `--verbose` output, goes to
+  /// stderr. `$(...)` or a pipe then captures the secret alone.
+  ///
+  /// What goes to stdout is left out of this run's log file. A command that
+  /// uses this also overrides [reservesStdout] to true.
+  Future<int> runPrintingSecret(Future<int> Function(IOSink output) body) {
+    final output = withoutLogFile(
+      isJsonMode ? read(jsonSinkRef, orElse: () => stdout) : stdout,
+    );
+    return runWithStdoutOnStderr(
+      () => runScoped(
+        () => body(output),
+        values: {jsonSinkRef.overrideWith(() => output)},
+      ),
+    );
+  }
+
   /// Emits a JSON success envelope with the given [data] to stdout.
   ///
   /// Only call this when [isJsonMode] is true.

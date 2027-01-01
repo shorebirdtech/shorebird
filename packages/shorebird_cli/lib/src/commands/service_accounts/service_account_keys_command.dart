@@ -21,6 +21,5 @@ class ServiceAccountKeysCommand extends ShorebirdCommand {
 
   @override
   String get description =>
-      "List and revoke a service account's API keys. Keys are made in the "
-      'console.';
+      "Create, list and revoke a service account's API keys.";
 }

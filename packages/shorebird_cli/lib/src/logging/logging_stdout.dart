@@ -113,3 +113,8 @@ class LoggingStdout implements Stdout {
     writeToLogFile(object, logFile: logFile);
   }
 }
+
+/// [sink] without the copy a [LoggingStdout] keeps in this run's log file,
+/// which users are asked to attach to bug reports. For printing secrets.
+IOSink withoutLogFile(IOSink sink) =>
+    sink is LoggingStdout ? sink.baseStdOut : sink;

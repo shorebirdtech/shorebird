@@ -625,6 +625,25 @@ class CodePushClientWrapper {
     );
   }
 
+  /// Creates a key named [name] for service account [serviceAccountId] that
+  /// lasts [expiresInDays] days, or never expires when null.
+  Future<CreateServiceAccountKeyResponse> createServiceAccountKey({
+    required int organizationId,
+    required int serviceAccountId,
+    required String name,
+    required int? expiresInDays,
+  }) {
+    return _withProgress(
+      'Creating service account key',
+      () => codePushClient.createServiceAccountKey(
+        organizationId: organizationId,
+        serviceAccountId: serviceAccountId,
+        name: name,
+        expiresInDays: expiresInDays,
+      ),
+    );
+  }
+
   /// Revokes key [keyId] of service account [serviceAccountId].
   Future<void> revokeServiceAccountKey({
     required int organizationId,

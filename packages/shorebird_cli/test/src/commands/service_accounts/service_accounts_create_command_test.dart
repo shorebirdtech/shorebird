@@ -25,7 +25,7 @@ void main() {
       ).thenAnswer((_) async => releaseBot);
     });
 
-    test('creates the account and links to where keys are made', () async {
+    test('creates the account and says how to give it a key', () async {
       expect(
         await context.runCommand(ServiceAccountsCreateCommand(), [
           'release-bot',
@@ -48,8 +48,10 @@ void main() {
       ).called(1);
       verify(
         () => context.logger.info(
-          'Give it a key in the console: '
-          'https://console.shorebird.dev/orgs/42/settings/service-accounts/383',
+          'Give it a key: shorebird service-accounts keys create id:383 '
+          '--name <key name> --org-id 42\n'
+          'Or, on Business and Enterprise plans, let GitHub Actions sign in '
+          'without one: shorebird service-accounts trust add --help',
         ),
       ).called(1);
     });

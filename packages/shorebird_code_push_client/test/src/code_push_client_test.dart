@@ -5380,6 +5380,12 @@ void main() {
           organizationId: organizationId,
           serviceAccountId: serviceAccountId,
         ),
+        'createServiceAccountKey': () => codePushClient.createServiceAccountKey(
+          organizationId: organizationId,
+          serviceAccountId: serviceAccountId,
+          name: 'ci',
+          expiresInDays: 365,
+        ),
         'revokeServiceAccountKey': () => codePushClient.revokeServiceAccountKey(
           organizationId: organizationId,
           serviceAccountId: serviceAccountId,
@@ -5502,6 +5508,63 @@ void main() {
         expect(request.url, v1('$accountPath/keys'));
         expect(keys, [key]);
       });
+
+      for (final expiresInDays in [90, null]) {
+        test('createServiceAccountKey sends the name and an expiry of '
+            '$expiresInDays', () async {
+          final response = CreateServiceAccountKeyResponse(
+            apiKey: 'sb_api_test',
+            id: 12,
+            name: 'ci',
+            createdAt: DateTime.utc(2026, 10),
+            lastUsedAt: null,
+            expiresAt: null,
+            scopes: const ['api'],
+          );
+          respondWith(response.toJson(), HttpStatus.created);
+          late CreateServiceAccountKeyResponse created;
+          final request = await sentRequest(
+            () async => created = await codePushClient.createServiceAccountKey(
+              organizationId: organizationId,
+              serviceAccountId: serviceAccountId,
+              name: 'ci',
+              expiresInDays: expiresInDays,
+            ),
+          );
+          expect(request.method, 'POST');
+          expect(request.url, v1('$accountPath/keys'));
+          expect(json.decode(request.body), {
+            'name': 'ci',
+            'expires_in_days': expiresInDays,
+          });
+          expect(created, response);
+        });
+      }
+
+      for (final body in ['{"api_key":"sb_api_te', '["sb_api_test"]', '{}']) {
+        test('createServiceAccountKey never quotes a response it cannot read '
+            '($body)', () async {
+          when(() => httpClient.send(any())).thenAnswer(
+            (_) async => http.StreamedResponse(
+              Stream.value(utf8.encode(body)),
+              HttpStatus.created,
+            ),
+          );
+          await expectLater(
+            codePushClient.createServiceAccountKey(
+              organizationId: organizationId,
+              serviceAccountId: serviceAccountId,
+              name: 'ci',
+              expiresInDays: 365,
+            ),
+            throwsA(
+              isA<CodePushException>()
+                  .having((e) => '$e', 'toString', isNot(contains('sb_api')))
+                  .having((e) => e.statusCode, 'statusCode', 201),
+            ),
+          );
+        });
+      }
 
       test('getServiceAccountTrustRules lists the rules', () async {
         respondWith(
