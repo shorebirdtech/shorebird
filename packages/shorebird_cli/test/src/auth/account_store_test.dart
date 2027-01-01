@@ -101,6 +101,7 @@ void main() {
             () => store.setFolderChoice(folder('acme'), work),
             throwsStateError,
           );
+          store.setFolderChoice(folder('acme'), null);
           expect(pathIn(root.path), equals(primaryPath));
         });
       });

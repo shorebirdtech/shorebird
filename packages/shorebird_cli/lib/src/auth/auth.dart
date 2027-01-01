@@ -700,6 +700,9 @@ class Auth {
     // Not loaded when an API key is used instead.
     final stored = _oauthClient == null ? _readCredentialsFile() : null;
     final email = _email ?? _chosenEmail ?? stored?.email;
+    // So that clearCredentials keeps the login of someone else who logs in
+    // while the session is revoked.
+    _email = email;
     var revoked = await _revokeSession(
       (_oauthClient?.credentials ?? stored?.credentials)?.refreshToken,
     );

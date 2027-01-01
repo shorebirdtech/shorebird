@@ -2721,6 +2721,32 @@ void main() {
       expect(readStoredEmail(), equals('sam@other.dev'));
     });
 
+    test('logout with an API key set keeps the login of someone who logs in '
+        'while it revokes', () async {
+      writeCredentials();
+      platform = TestNativePlatform(
+        environment: {shorebirdTokenEnvVar: 'sb_api_key'},
+      );
+      when(
+        () => httpClient.post(
+          any(),
+          headers: any(named: 'headers'),
+          body: any(named: 'body'),
+        ),
+      ).thenAnswer((_) async {
+        storeCredentials(
+          credentialsWith(accessToken: 'sb_at_new'),
+          email: 'sam@other.dev',
+        );
+        return http.Response('', HttpStatus.ok);
+      });
+      auth = buildAuth();
+
+      await runWithOverrides(auth.logout);
+
+      expect(readStoredEmail(), equals('sam@other.dev'));
+    });
+
     test('a command neither uses nor replaces the login of someone who '
         'logged in while it ran', () async {
       storeCredentials(credentialsWith(expired: true), email: email);

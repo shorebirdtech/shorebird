@@ -216,7 +216,7 @@ class AccountStore {
   /// rather than leave that login inactive.
   void setFolderChoice(String folder, String? email) {
     final account = activeAccount;
-    if (account != null && account.email == null) {
+    if (email != null && account != null && account.email == null) {
       throw StateError('The login in ${account.path} does not name its user.');
     }
     // The first write of the index must not leave the login used without one
