@@ -13,6 +13,7 @@ import 'package:shorebird_cli/src/auth/account_store.dart';
 import 'package:shorebird_cli/src/auth/credential_source.dart';
 import 'package:shorebird_cli/src/auth/github_actions_oidc.dart';
 import 'package:shorebird_cli/src/auth/oidc_credential_source.dart';
+import 'package:shorebird_cli/src/auth/same_email.dart';
 import 'package:shorebird_cli/src/auth/shorebird_oauth.dart' as shorebird_oauth;
 import 'package:shorebird_cli/src/http_client/http_client.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
@@ -420,6 +421,13 @@ class Auth {
     return p.join(_credentialsDir, 'credentials.json');
   }
 
+  /// Whether there is a login in [legacyCredentialsFilePath] that belongs in
+  /// [credentialsFilePath].
+  bool get _hasLegacyLogin =>
+      _isDefaultAuthService &&
+      _isPrimaryAccount &&
+      File(legacyCredentialsFilePath).existsSync();
+
   /// The HTTP client for requests to the Shorebird API: an
   /// [AuthenticatedClient] when there are credentials to send, and the plain
   /// HTTP client otherwise. It sends credentials only to the origins of the
@@ -571,6 +579,16 @@ class Auth {
   }
 
   void _saveRefreshedCredentials(oauth2.Credentials credentials) {
+    // Logged out while this command ran. Storing the login again would undo
+    // that. A legacy login that could not be moved has no file yet.
+    if (FileSystemEntity.typeSync(credentialsFilePath) ==
+            FileSystemEntityType.notFound &&
+        !_hasLegacyLogin) {
+      logger.detail(
+        '$credentialsFilePath is gone; not storing the login again.',
+      );
+      return;
+    }
     final stored = _readLogin(File(credentialsFilePath));
     if (stored != null && _isAnotherAccount(stored)) {
       logger.detail(
@@ -675,12 +693,15 @@ class Auth {
   /// server-side session, then clears local credentials. Local credentials
   /// are cleared even if revocation fails. Returns whether the auth service
   /// confirmed the revocation (true when there was nothing to revoke).
+  ///
+  /// Another account may be the active one afterwards: see [activeAccount].
   Future<bool> logout() async {
     if (_noAccountChosen) return true;
-    final email =
-        _email ?? _chosenEmail ?? _readLogin(File(credentialsFilePath))?.email;
+    // Not loaded when an API key is used instead.
+    final stored = _oauthClient == null ? _readCredentialsFile() : null;
+    final email = _email ?? _chosenEmail ?? stored?.email;
     var revoked = await _revokeSession(
-      _oauthClient?.credentials.refreshToken,
+      (_oauthClient?.credentials ?? stored?.credentials)?.refreshToken,
     );
     clearCredentials();
     if (email == null) return revoked;
@@ -697,6 +718,10 @@ class Auth {
     _accounts.forget(email);
     return revoked;
   }
+
+  /// The login on this machine that commands use where no other is chosen, as
+  /// its files say now: after [logout], the account left, if any.
+  StoredAccount? get activeAccount => _accounts.activeAccount;
 
   /// Revokes [refreshToken] through the auth service's RFC 7009
   /// revocation endpoint. Returns whether the server confirmed it, or true
@@ -953,7 +978,7 @@ class Auth {
   _StoredLogin? _readCredentialsFile({bool warn = false}) {
     final credentialsFile = File(credentialsFilePath);
     if (!credentialsFile.existsSync()) {
-      if (!_isDefaultAuthService || !_isPrimaryAccount) return null;
+      if (!_hasLegacyLogin) return null;
       final credentials = _migrateLegacyCredentials(warn: warn);
       if (credentials == null) return null;
       return (credentials: credentials, email: null);
@@ -1014,8 +1039,6 @@ class Auth {
   /// file, in which case the legacy file is kept and read again next time.
   oauth2.Credentials? _migrateLegacyCredentials({required bool warn}) {
     final legacyFile = File(legacyCredentialsFilePath);
-    if (!legacyFile.existsSync()) return null;
-
     final oauth2.Credentials credentials;
     try {
       final json = jsonDecode(legacyFile.readAsStringSync());

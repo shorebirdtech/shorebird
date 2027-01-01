@@ -1,4 +1,5 @@
 import 'package:collection/collection.dart';
+import 'package:shorebird_cli/src/auth/same_email.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
@@ -77,7 +78,6 @@ mixin MemberLookup on ShorebirdCommand {
     required Organization organization,
   }) async {
     final id = int.tryParse(user);
-    final email = user.toLowerCase();
     final failure =
         'Failed to fetch the members of organization ${organization.id}.';
 
@@ -91,7 +91,7 @@ mixin MemberLookup on ShorebirdCommand {
     );
     if (membersError != null) return (target: null, errorCode: membersError);
     final member = members.firstWhereOrNull(
-      (m) => m.user.id == id || m.user.email.toLowerCase() == email,
+      (m) => m.user.id == id || isSameEmail(m.user.email, user),
     );
     if (member != null) {
       return (
@@ -111,7 +111,7 @@ mixin MemberLookup on ShorebirdCommand {
       return (target: null, errorCode: invitationsError);
     }
     final invite = invitations?.firstWhereOrNull(
-      (i) => i.id == user || i.email.toLowerCase() == email,
+      (i) => i.id == user || isSameEmail(i.email, user),
     );
     return (
       target: (
@@ -169,9 +169,13 @@ mixin EnterpriseMemberLookup on ShorebirdCommand {
     if (fetchError != null) return (member: null, errorCode: fetchError);
 
     final id = int.tryParse(user);
-    final email = user.toLowerCase();
     final member = members.firstWhereOrNull(
-      (m) => m.userId == id || m.email?.toLowerCase() == email,
+      (m) =>
+          m.userId == id ||
+          switch (m.email) {
+            final email? => isSameEmail(email, user),
+            null => false,
+          },
     );
     if (member != null) return (member: member, errorCode: null);
     return (

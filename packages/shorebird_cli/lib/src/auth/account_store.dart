@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:mason_logger/mason_logger.dart';
 import 'package:path/path.dart' as p;
+import 'package:shorebird_cli/src/auth/same_email.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 
 /// A login stored on this machine: the credentials file it is in, and the
@@ -12,10 +13,6 @@ typedef StoredAccount = ({String path, String? email});
 /// Reads which user the credentials file at a path belongs to: null when it
 /// holds no usable login, and a null `email` when it does not name the user.
 typedef ReadStoredAccount = StoredAccount? Function(String path);
-
-/// Whether [a] and [b] are the same account's email. The case of an email
-/// does not tell two accounts apart.
-bool isSameEmail(String a, String b) => a.toLowerCase() == b.toLowerCase();
 
 /// The logins for one auth service on this machine, and which one to use.
 ///
@@ -119,8 +116,12 @@ class AccountStore {
       final account = find(email);
       if (account != null) return account;
 
+      // Its file may not be readable, or not name its user. One that names
+      // another user is not its login.
       final added = _addedPathOf(email);
-      if (File(added).existsSync()) return (path: added, email: email);
+      if (File(added).existsSync() && _readAccount(added)?.email == null) {
+        return (path: added, email: email);
+      }
       explain('The Shorebird account used here, $email, is not logged in.');
       return null;
     } on FileSystemException catch (error) {
@@ -209,10 +210,18 @@ class AccountStore {
 
   /// Uses the account with [email] in [folder] and the folders below it, or,
   /// with a null [email], forgets the choice made for [folder] itself.
+  ///
+  /// The index names accounts by email, so an only login that does not name
+  /// its user must be given its email first. Throws a [StateError] otherwise,
+  /// rather than leave that login inactive.
   void setFolderChoice(String folder, String? email) {
+    final account = activeAccount;
+    if (account != null && account.email == null) {
+      throw StateError('The login in ${account.path} does not name its user.');
+    }
     // The first write of the index must not leave the login used without one
     // inactive.
-    final active = activeAccount?.email ?? _readIndex()?.active;
+    final active = account?.email ?? _readIndex()?.active;
     final folders = {...?_readIndex()?.folders};
     final key = _canonical(folder);
     if (email == null) {
@@ -243,16 +252,15 @@ class AccountStore {
       for (final MapEntry(key: folder, value: choice) in index.folders.entries)
         if (!isSameEmail(choice, email)) folder: choice,
     };
-    final left = accounts;
-    // A file that cannot be read may be another account's.
-    final allReadable = left.length == paths.length;
-    if (allReadable &&
-        folders.isEmpty &&
-        paths.length == 1 &&
-        paths.first == primaryPath) {
+    // Back to one login, used without an index. If it cannot be read, logging
+    // in replaces it.
+    if (folders.isEmpty && paths.length == 1 && paths.first == primaryPath) {
       return _indexFile.deleteSync();
     }
 
+    final left = accounts;
+    // A file that cannot be read may be another account's.
+    final allReadable = left.length == paths.length;
     final old = index.active;
     var active = old != null && isSameEmail(old, email) ? null : old;
     if (active == null || find(active) == null) {

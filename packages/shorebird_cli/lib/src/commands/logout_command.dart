@@ -52,11 +52,22 @@ class LogoutCommand extends ShorebirdCommand with FinishInConsole {
       return ExitCode.success.code;
     }
 
+    final account = auth.email ?? 'that account';
     final logoutProgress = logger.progress('Logging out of shorebird.dev');
     final revoked = await auth.logout();
     logoutProgress.complete();
 
-    logger.info('${lightGreen.wrap('You are now logged out.')}');
+    if (auth.activeAccount case final left?) {
+      logger
+        ..info('${lightGreen.wrap('You are now logged out of $account.')}')
+        ..warn(
+          '${left.email ?? 'Another account'} is still logged in on this '
+          'machine and is now the active account. Run '
+          '${lightCyan.wrap('shorebird logout')} again to log it out too.',
+        );
+    } else {
+      logger.info('${lightGreen.wrap('You are now logged out.')}');
+    }
     if (!revoked && warnUnconfirmed) {
       logger.warn(
         '''Unable to confirm with the auth server that the session was terminated. Credentials were deleted locally. If you would like to confirm, you can see and manage your sessions at ${link(uri: ShorebirdWebConsole.uri('account'))}.''',

@@ -93,6 +93,18 @@ void main() {
         );
       });
 
+      test('refuses a folder choice that would leave a login with no email '
+          'inactive', () {
+        File(primaryPath).writeAsStringSync('');
+        run(() {
+          expect(
+            () => store.setFolderChoice(folder('acme'), work),
+            throwsStateError,
+          );
+          expect(pathIn(root.path), equals(primaryPath));
+        });
+      });
+
       test('keeps it active when a folder choice creates the index', () {
         run(() {
           logIn(personal);
@@ -344,6 +356,27 @@ void main() {
         });
       });
 
+      test('matches an email whatever its case', () {
+        File(primaryPath).writeAsStringSync('SAM@Acme.com');
+        run(() => expect(store.findAll(work), hasLength(2)));
+      });
+
+      test('does not use an added file that names another user', () {
+        File(workPath).writeAsStringSync(other);
+        run(() => expect(pathIn(root.path), isNull));
+      });
+
+      test('needs no index when only an unreadable primary file is left, '
+          'which a login replaces', () {
+        File(primaryPath).writeAsStringSync('unreadable');
+        run(() {
+          File(workPath).deleteSync();
+          store.forget(work);
+          expect(indexFile().existsSync(), isFalse);
+          expect(logIn(other), equals(primaryPath));
+        });
+      });
+
       test('lists an account an older CLI logged in to', () {
         File(primaryPath).writeAsStringSync(other);
         run(() {
@@ -405,6 +438,16 @@ void main() {
               ..setFolderChoice(mine, personal)
               ..forget(work);
             expect(store.folderChoice(clients), isNull);
+            expect(store.folderChoice(mine), equals(personal));
+          });
+        });
+
+        test('is kept when only the primary login is left', () {
+          final mine = folder('mine');
+          run(() {
+            store.setFolderChoice(mine, personal);
+            File(workPath).deleteSync();
+            store.forget(work);
             expect(store.folderChoice(mine), equals(personal));
           });
         });
