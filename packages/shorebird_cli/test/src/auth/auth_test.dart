@@ -2449,30 +2449,12 @@ void main() {
         setUp(() => File('$accountsDir.json').deleteSync());
 
         test('says so', () {
-          expect(buildAuth().isAuthenticated, isFalse);
-          verify(
-            () => logger.warn(any(that: contains('Could not tell'))),
-          ).called(1);
-        });
-
-        test('does not warn when an API key is used', () {
-          platform = TestNativePlatform(
-            environment: {shorebirdTokenEnvVar: 'sb_api_key'},
+          auth = buildAuth();
+          expect(auth.isAuthenticated, isFalse);
+          expect(
+            auth.unavailableCredentialsReason?.message,
+            contains('Could not tell'),
           );
-          expect(buildAuth().isAuthenticated, isTrue);
-          verifyNever(() => logger.warn(any()));
-        });
-
-        test('does not warn when GitHub Actions OIDC is used', () {
-          platform = TestNativePlatform(
-            environment: {
-              actionsIdTokenRequestUrlEnvVar: 'https://example.com/?v=1',
-              actionsIdTokenRequestTokenEnvVar: 'token',
-              shorebirdProjectIdEnvVar: '42',
-            },
-          );
-          expect(buildAuth().isUsingGitHubActionsOidc, isTrue);
-          verifyNever(() => logger.warn(any()));
         });
 
         test('clearCredentials deletes nothing', () {
@@ -2832,42 +2814,35 @@ void main() {
         expect(buildAuth().isAuthenticated, isTrue);
       });
 
-      test(
-        'throws UserAlreadyLoggedInException if user is authenticated',
-        () async {
-          writeCredentials();
-          auth = buildAuth();
+      test('adds another account beside the one logged in, and makes it '
+          'active', () async {
+        storeCredentials(accessCredentials, email: 'sam@acme.com');
+        auth = buildAuth();
 
-          await expectLater(
-            runWithOverrides(() => auth.login(prompt: (_) {})),
-            throwsA(isA<UserAlreadyLoggedInException>()),
-          );
+        await runWithOverrides(() => auth.login(prompt: (_) {}));
 
-          expect(auth.email, isNotNull);
-          expect(auth.isAuthenticated, isTrue);
-        },
-      );
+        expect(auth.email, equals(email));
+        expect(readStoredEmail(), equals('sam@acme.com'));
+        final next = buildAuth();
+        expect(next.email, equals(email));
+        expect(
+          next.accounts.map((account) => account.email),
+          equals(['sam@acme.com', email]),
+        );
+      });
 
-      test(
-        'throws UserAlreadyLoggedInException when authenticated via API key',
-        () async {
-          platform = platform.copyWith(
-            environment: {shorebirdTokenEnvVar: 'sb_api_abc123'},
-          );
-          auth = buildAuth();
+      test('renews the login of an account that is already there', () async {
+        storeCredentials(
+          credentialsWith(accessToken: 'sb_at_old', expired: true),
+          email: email.toUpperCase(),
+        );
+        auth = buildAuth();
 
-          await expectLater(
-            runWithOverrides(() => auth.login(prompt: (_) {})),
-            throwsA(
-              isA<UserAlreadyLoggedInException>().having(
-                (e) => e.email,
-                'email',
-                isNull,
-              ),
-            ),
-          );
-        },
-      );
+        await runWithOverrides(() => auth.login(prompt: (_) {}));
+
+        expect(readStoredCredentials().accessToken, shorebirdAccessToken);
+        expect(buildAuth().accounts, hasLength(1));
+      });
 
       test('proceeds when stored credentials are corrupted', () async {
         File(credentialsPath).writeAsStringSync('corrupted');
@@ -2919,16 +2894,6 @@ void main() {
         expect(reloaded.email, email);
         expect(reloaded.isAuthenticated, isTrue);
         expect(readStoredCredentials().toJson(), accessCredentials.toJson());
-      });
-
-      test('throws UserAlreadyLoggedInException if user is authenticated', () {
-        writeCredentials();
-        auth = buildAuth();
-
-        expect(
-          runWithOverrides(() => auth.loginWithDeviceCode(prompt: (_) {})),
-          throwsA(isA<UserAlreadyLoggedInException>()),
-        );
       });
 
       test('throws UserNotFoundException when user does not exist', () async {

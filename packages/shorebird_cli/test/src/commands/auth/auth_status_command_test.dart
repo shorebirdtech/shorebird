@@ -55,6 +55,10 @@ void main() {
         () => codePushClientWrapper.getCurrentUser(),
       ).thenAnswer((_) async => user);
       when(() => auth.credentialKind).thenReturn(CredentialKind.login);
+      when(() => auth.isUsingApiKey).thenReturn(false);
+      when(() => auth.isUsingGitHubActionsOidc).thenReturn(false);
+      when(() => auth.fetchEmail()).thenAnswer((_) async => null);
+      when(() => auth.accounts).thenReturn([]);
       when(() => auth.accessTokenExpiresAt).thenReturn(expiresAt);
     });
 
@@ -123,6 +127,7 @@ void main() {
         'credential': 'login',
         'user': {'id': 42, 'email': 'user@example.com'},
         'expires_at': '2026-10-17T01:00:00.000Z',
+        'accounts': <Object?>[],
       });
     });
 

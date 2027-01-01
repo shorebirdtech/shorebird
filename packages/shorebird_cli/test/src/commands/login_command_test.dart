@@ -32,7 +32,6 @@ void main() {
     late http.Client httpClient;
     late Directory applicationConfigHome;
     late ShorebirdLogger logger;
-    late Progress progress;
     late ShorebirdEnv shorebirdEnv;
     late LoginCommand command;
 
@@ -55,7 +54,6 @@ void main() {
       browser = MockBrowser();
       httpClient = MockHttpClient();
       logger = MockShorebirdLogger();
-      progress = MockProgress();
       shorebirdEnv = MockShorebirdEnv();
 
       when(() => auth.isAuthenticated).thenReturn(false);
@@ -66,8 +64,8 @@ void main() {
       when(() => browser.open(any())).thenAnswer((_) async => true);
       when(() => auth.hasValidCredentials()).thenAnswer((_) async => true);
       when(() => auth.clearCredentials()).thenReturn(null);
+      when(() => auth.fetchEmail()).thenAnswer((_) async => null);
       when(() => auth.client).thenReturn(httpClient);
-      when(() => logger.progress(any())).thenReturn(progress);
       when(
         () => auth.credentialsFilePath,
       ).thenReturn(p.join(applicationConfigHome.path, 'credentials.json'));
@@ -86,7 +84,7 @@ void main() {
     });
 
     test('has correct description', () {
-      expect(command.description, 'Login as a new Shorebird user.');
+      expect(command.description, startsWith('Log in to a Shorebird account.'));
     });
 
     test('has a --device flag', () {
@@ -200,36 +198,23 @@ Waiting for your authorization (the code expires in $expiry)...''';
         when(() => auth.fetchEmail()).thenAnswer((_) async => email);
       });
 
-      test(
-        'prints message and exits with code 0 when already logged in',
-        () async {
-          final result = await runWithOverrides(command.run);
+      test('logs in to another account', () async {
+        final result = await runWithOverrides(command.run);
 
-          expect(result, equals(ExitCode.success.code));
-          verify(
-            () => logger.info('You are already logged in as <$email>.'),
-          ).called(1);
-          verify(
-            () => logger.info(
-              '''Run ${lightCyan.wrap('shorebird logout')} to log in as a different user.''',
-            ),
-          ).called(1);
-          verifyNever(() => auth.login(prompt: any(named: 'prompt')));
-        },
-      );
+        expect(result, equals(ExitCode.success.code));
+        verify(() => auth.login(prompt: any(named: 'prompt'))).called(1);
+        verifyNever(() => auth.hasValidCredentials());
+        verifyNever(() => auth.clearCredentials());
+      });
 
-      test('omits the email when it cannot be fetched', () async {
+      test('keeps a valid login whose email cannot be fetched', () async {
         when(() => auth.fetchEmail()).thenAnswer((_) async => null);
 
         final result = await runWithOverrides(command.run);
 
         expect(result, equals(ExitCode.success.code));
-        verify(() => logger.info('You are already logged in.')).called(1);
-        verify(
-          () => logger.info(
-            '''Run ${lightCyan.wrap('shorebird logout')} to log in as a different user.''',
-          ),
-        ).called(1);
+        verifyNever(() => auth.clearCredentials());
+        verify(() => auth.login(prompt: any(named: 'prompt'))).called(1);
       });
     });
 
@@ -277,24 +262,20 @@ Waiting for your authorization (the code expires in $expiry)...''';
       });
     });
 
-    group('when stored credentials are no longer valid', () {
+    group('when a login with no email is no longer valid', () {
       setUp(() {
         when(() => auth.isAuthenticated).thenReturn(true);
         when(() => auth.hasValidCredentials()).thenAnswer((_) async => false);
       });
 
-      test('clears credentials and logs in again', () async {
+      test('clears it and logs in again', () async {
         final result = await runWithOverrides(command.run);
 
         expect(result, equals(ExitCode.success.code));
-        verify(
-          () => progress.fail('Your stored credentials are no longer valid.'),
-        ).called(1);
-        verify(() => logger.info('Logging you in again...')).called(1);
-        verify(() => auth.clearCredentials()).called(1);
-        verify(() => auth.login(prompt: any(named: 'prompt'))).called(1);
-        verifyNever(() => auth.fetchEmail());
-        verifyNever(() => progress.complete(any()));
+        verifyInOrder([
+          () => auth.clearCredentials(),
+          () => auth.login(prompt: any(named: 'prompt')),
+        ]);
       });
     });
 
@@ -325,7 +306,7 @@ Waiting for your authorization (the code expires in $expiry)...''';
 
           expect(result, equals(ExitCode.tempFail.code));
           verify(
-            () => progress.fail(
+            () => logger.err(
               'Could not check your credentials with the Shorebird auth '
               'service.',
             ),

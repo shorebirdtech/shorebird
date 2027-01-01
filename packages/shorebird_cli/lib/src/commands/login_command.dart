@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:mason_logger/mason_logger.dart';
+import 'package:shorebird_cli/src/auth/account_messages.dart';
 import 'package:shorebird_cli/src/auth/auth.dart';
 import 'package:shorebird_cli/src/auth/shorebird_oauth.dart';
 import 'package:shorebird_cli/src/browser.dart';
@@ -10,7 +11,7 @@ import 'package:shorebird_cli/src/shorebird_web_console.dart';
 
 /// {@template login_command}
 /// `shorebird login`
-/// Login as a new Shorebird user.
+/// Log in to a Shorebird account.
 /// {@endtemplate}
 class LoginCommand extends ShorebirdCommand {
   /// {@macro login_command}
@@ -29,65 +30,51 @@ class LoginCommand extends ShorebirdCommand {
   static const deviceFlag = 'device';
 
   @override
-  String get description => 'Login as a new Shorebird user.';
+  String get description =>
+      'Log in to a Shorebird account.\n\n'
+      'Adds it beside any accounts already logged in on this machine, and '
+      'makes it the active one. List them with `shorebird account list`, and '
+      'change between them with `shorebird account switch`.';
 
   @override
   String get name => 'login';
 
   @override
   Future<int> run() async {
-    if (auth.isAuthenticated) {
-      final progress = logger.progress('Checking existing credentials');
-      final bool hasValidCredentials;
+    // Either wins over a stored login, so logging in would not change who
+    // commands act as, and a CI job would wait for a login nobody finishes.
+    if (auth.isUsingApiKey) {
+      logger
+        ..info(
+          '''You are already authenticated via the $shorebirdTokenEnvVar environment variable.''',
+        )
+        ..info(
+          '''Unset $shorebirdTokenEnvVar to log in as a different user.''',
+        );
+      return ExitCode.success.code;
+    }
+    if (auth.isUsingGitHubActionsOidc) {
+      logger.info('You are already authenticated via GitHub Actions OIDC.');
+      return ExitCode.success.code;
+    }
+
+    // Accounts are told apart by email. A login an older CLI stored without
+    // one must get it now, or that account could be stored twice.
+    if (auth.isAuthenticated && await auth.fetchEmail() == null) {
       try {
-        hasValidCredentials = await auth.hasValidCredentials();
+        if (!await auth.hasValidCredentials()) auth.clearCredentials();
       } on Exception catch (error) {
         // No answer, or one that is not an OAuth error response, says
-        // nothing about the stored credentials. Discarding them here would
-        // log a user out for running this off wifi.
-        progress.fail(
-          'Could not check your credentials with the Shorebird '
-          'auth service.',
-        );
+        // nothing about the stored credentials, so keep them.
         logger
+          ..err(
+            'Could not check your credentials with the Shorebird auth '
+            'service.',
+          )
           ..err('$error')
           ..info('Check your network connection and try again.');
         return ExitCode.tempFail.code;
       }
-      if (hasValidCredentials) {
-        progress.complete();
-        if (auth.isUsingApiKey) {
-          // Env-var auth wins over stored credentials, so `shorebird logout`
-          // would not change who this machine is authenticated as.
-          logger
-            ..info(
-              '''You are already authenticated via the $shorebirdTokenEnvVar environment variable.''',
-            )
-            ..info(
-              '''Unset $shorebirdTokenEnvVar to log in as a different user.''',
-            );
-        } else if (auth.isUsingGitHubActionsOidc) {
-          logger.info('You are already authenticated via GitHub Actions OIDC.');
-        } else {
-          final email = await auth.fetchEmail();
-          logger
-            ..info(
-              email != null
-                  ? 'You are already logged in as <$email>.'
-                  : 'You are already logged in.',
-            )
-            ..info(
-              '''Run ${lightCyan.wrap('shorebird logout')} to log in as a different user.''',
-            );
-        }
-        return ExitCode.success.code;
-      }
-
-      // The auth service answered the refresh with an OAuth error, so the
-      // stored credentials will not work again: discard them and log in.
-      progress.fail('Your stored credentials are no longer valid.');
-      logger.info('Logging you in again...');
-      auth.clearCredentials();
     }
 
     final useDeviceCode = results[deviceFlag] == true || !browser.canOpen;
@@ -116,6 +103,7 @@ class LoginCommand extends ShorebirdCommand {
 
 🔑 Credentials are stored in ${lightCyan.wrap(auth.credentialsFilePath)}.
 🚪 To logout use: "${lightCyan.wrap('shorebird logout')}".''');
+    if (auth.email case final email?) warnIfNotUsedHere(email);
     return ExitCode.success.code;
   }
 

@@ -100,10 +100,18 @@ Future<oauth2.Credentials> obtainCredentialsViaLoopbackLogin({
       port: server.port,
       path: _callbackPath,
     );
-    final loginUrl = grant.getAuthorizationUrl(
+    final authorizationUrl = grant.getAuthorizationUrl(
       redirectUri,
       scopes: [shorebirdCliScope],
       state: _randomUrlSafeString(),
+    );
+    // Without this, a browser already signed in completes the login as that
+    // account without asking, so a second account could not be added.
+    final loginUrl = authorizationUrl.replace(
+      queryParameters: {
+        ...authorizationUrl.queryParameters,
+        'prompt': 'select_account',
+      },
     );
 
     userPrompt(loginUrl.toString());

@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/artifact_builder/build_trace_session.dart';
+import 'package:shorebird_cli/src/auth/account_messages.dart';
 import 'package:shorebird_cli/src/build_history.dart';
 import 'package:shorebird_cli/src/cache.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
@@ -292,6 +293,8 @@ Flutter, it must equal the version of the app that embeds the module.''',
       releaseTypes,
       (type) => _assertCanRelease(releasers[type]!),
     );
+    // Before the build, so a release as the wrong account can be stopped.
+    await logAccountInUse();
 
     // One Release can carry several platforms, so releases are collected by
     // id: each platform's pass re-fetches the release, and the last fetch is
@@ -407,6 +410,7 @@ Flutter, it must equal the version of the app that embeds the module.''',
       );
     }
 
+    await logAccountInUse();
     final app = await codePushClientWrapper.getApp(appId: manifest.appId);
     // The server refuses an unsigned release when the app's enterprise
     // requires patch signing, and the policy may have changed since the

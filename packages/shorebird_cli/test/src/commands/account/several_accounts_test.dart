@@ -1,0 +1,685 @@
+import 'dart:io' hide Platform;
+
+import 'package:http/http.dart' as http;
+import 'package:mason_logger/mason_logger.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:oauth2/oauth2.dart' as oauth2;
+import 'package:path/path.dart' as p;
+import 'package:platform/testing.dart';
+import 'package:scoped_deps/scoped_deps.dart';
+import 'package:shorebird_cli/src/auth/account_messages.dart';
+import 'package:shorebird_cli/src/auth/auth.dart';
+import 'package:shorebird_cli/src/auth/github_actions_oidc.dart';
+import 'package:shorebird_cli/src/auth/oidc_credential_source.dart';
+import 'package:shorebird_cli/src/browser.dart';
+import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
+import 'package:shorebird_cli/src/command_error.dart';
+import 'package:shorebird_cli/src/json_output.dart';
+import 'package:shorebird_cli/src/logging/logging.dart';
+import 'package:shorebird_cli/src/platform.dart';
+import 'package:shorebird_cli/src/shorebird_cli_command_runner.dart';
+import 'package:shorebird_cli/src/shorebird_command.dart';
+import 'package:shorebird_cli/src/shorebird_env.dart';
+import 'package:shorebird_cli/src/shorebird_validator.dart';
+import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
+import 'package:test/test.dart';
+
+import '../../fakes.dart';
+import '../../helpers.dart';
+import '../../mocks.dart';
+
+/// Runs the account commands against a real [Auth] and its files, each
+/// command as a process of its own would.
+void main() {
+  useTempWorkingDirectory();
+
+  const personal = 'sam@personal.dev';
+  const work = 'sam@acme.com';
+  const other = 'sam@other.dev';
+
+  group('with several accounts', () {
+    late Directory config;
+    late Directory root;
+    late Directory? folder;
+    late Map<String, String> environment;
+    late http.Client httpClient;
+    late Browser browser;
+    late ShorebirdLogger logger;
+    late ShorebirdEnv shorebirdEnv;
+    late List<String> output;
+    late String loginAs;
+
+    setUpAll(() {
+      registerFallbackValue(Uri());
+      registerFallbackValue(FakeBaseRequest());
+    });
+
+    oauth2.Credentials credentialsFor(String email) => oauth2.Credentials(
+      'at $email',
+      refreshToken: 'rt $email',
+      tokenEndpoint: Uri.parse('https://auth.shorebird.dev/token'),
+      scopes: ['api'],
+      expiration: DateTime.now().add(const Duration(minutes: 10)),
+    );
+
+    /// Runs [body] as a new process would, with [account] as `--account`.
+    Future<T> inProcess<T>(
+      Future<T> Function() body, {
+      String? account,
+      bool json = false,
+    }) => IOOverrides.runZoned(
+      () => runScoped(
+        body,
+        values: {
+          accountOptionRef.overrideWith(() => account),
+          authRef.overrideWith(
+            () => Auth(
+              credentialsDir: config.path,
+              httpClient: httpClient,
+              attemptHttpClient: httpClient,
+              buildCodePushClient: ({Uri? hostedUri, http.Client? httpClient}) {
+                final token =
+                    (httpClient! as oauth2.Client).credentials.accessToken;
+                final client = MockCodePushClient();
+                when(client.getCurrentUser).thenAnswer(
+                  (_) async => PrivateUser(
+                    id: 1,
+                    email: token.split(' ').last,
+                    jwtIssuer: 'https://auth.shorebird.dev',
+                  ),
+                );
+                return client;
+              },
+              obtainCredentialsViaLoopbackLogin:
+                  ({
+                    required http.Client httpClient,
+                    required Uri authBaseUrl,
+                    required void Function(String) userPrompt,
+                    Duration timeout = Duration.zero,
+                    Future<void> Function(oauth2.Credentials)? completeLogin,
+                  }) async {
+                    await completeLogin!(credentialsFor(loginAs));
+                    return credentialsFor(loginAs);
+                  },
+            ),
+          ),
+          browserRef.overrideWith(() => browser),
+          codePushClientWrapperRef.overrideWith(() {
+            final wrapper = MockCodePushClientWrapper();
+            when(wrapper.getCurrentUser).thenAnswer(
+              (_) async => PrivateUser(
+                id: 1,
+                email: auth.email ?? 'someone',
+                jwtIssuer: 'https://auth.shorebird.dev',
+              ),
+            );
+            when(wrapper.getPlanLevel).thenAnswer((_) async => 'pro');
+            return wrapper;
+          }),
+          isJsonModeRef.overrideWith(() => json),
+          loggerRef.overrideWith(() => logger),
+          platformRef.overrideWith(
+            () => TestNativePlatform(environment: environment),
+          ),
+          shorebirdEnvRef.overrideWith(() => shorebirdEnv),
+          shorebirdValidatorRef.overrideWith(ShorebirdValidator.new),
+        },
+      ),
+      getCurrentDirectory: () =>
+          folder ?? (throw const FileSystemException('gone')),
+    );
+
+    /// Runs `shorebird [args]` and returns its exit code.
+    Future<int> shorebird(List<String> args) {
+      output.clear();
+      final runner = ShorebirdCliCommandRunner();
+      final top = runner.parse(runner.withDefaultSubcommand(args));
+      var results = top.command!;
+      var command = runner.commands[results.name]!;
+      while (results.command != null) {
+        results = results.command!;
+        command = command.subcommands[results.name]!;
+      }
+      (command as ShorebirdCommand).testArgResults = results;
+      return inProcess(
+        () async => (await command.run())!,
+        account: top.option(accountOptionName),
+        json: top.flag('json'),
+      );
+    }
+
+    Future<void> logIn(String email) async {
+      loginAs = email;
+      expect(await shorebird(['login']), equals(0));
+    }
+
+    /// The account the next command would use, or null.
+    Future<String?> used({String? account}) =>
+        inProcess(() async => auth.email, account: account);
+
+    String said() => output.join('\n');
+
+    Directory makeFolder(String path) =>
+        Directory(p.join(root.path, path))..createSync(recursive: true);
+
+    setUp(() {
+      // Resolved, as choices are kept by a folder's real path.
+      root = Directory(
+        Directory.systemTemp.createTempSync().resolveSymbolicLinksSync(),
+      );
+      addTearDown(() => root.deleteSync(recursive: true));
+      config = makeFolder('config');
+      folder = makeFolder('home');
+      environment = {};
+      output = [];
+      httpClient = MockHttpClient();
+      when(
+        () => httpClient.post(
+          any(),
+          headers: any(named: 'headers'),
+          body: any(named: 'body'),
+        ),
+      ).thenAnswer((_) async => http.Response('', HttpStatus.ok));
+      browser = MockBrowser();
+      when(() => browser.canOpen).thenReturn(true);
+      when(() => browser.open(any())).thenAnswer((_) async => true);
+      logger = MockShorebirdLogger();
+      when(() => logger.progress(any())).thenReturn(MockProgress());
+      void record(Invocation invocation) =>
+          output.add('${invocation.positionalArguments.first}');
+      when(() => logger.info(any())).thenAnswer(record);
+      when(() => logger.warn(any())).thenAnswer(record);
+      when(() => logger.err(any())).thenAnswer(record);
+      shorebirdEnv = MockShorebirdEnv();
+      when(
+        () => shorebirdEnv.authServiceUri,
+      ).thenReturn(Uri.parse('https://auth.shorebird.dev'));
+      when(() => shorebirdEnv.canAcceptUserInput).thenReturn(true);
+      when(
+        () => shorebirdEnv.hostedEnvironment,
+      ).thenReturn(productionEnvironment);
+    });
+
+    test('with one account, whoami says nothing of accounts', () async {
+      await logIn(personal);
+      expect(await shorebird(['account']), equals(0));
+      expect(said(), contains('Email:          $personal'));
+      expect(said(), isNot(contains('Accounts on this machine')));
+      await inProcess(logAccountInUse);
+      expect(said(), isNot(contains('Using account')));
+    });
+
+    test('login adds an account and makes it active', () async {
+      await logIn(work);
+      await logIn(personal);
+
+      expect(await shorebird(['account', 'list']), equals(0));
+      expect(output, equals([work, '$personal  (active)']));
+      expect(await used(), equals(personal));
+    });
+
+    test('account, and auth status, list the accounts', () async {
+      await logIn(work);
+      await logIn(personal);
+      for (final args in [
+        ['account'],
+        ['auth', 'status'],
+      ]) {
+        expect(await shorebird(args), equals(0));
+        expect(
+          said(),
+          endsWith('Accounts on this machine:\n$work\n$personal  (active)'),
+        );
+      }
+    });
+
+    test('account add is another name for login', () async {
+      await logIn(work);
+      loginAs = personal;
+      expect(await shorebird(['account', 'add']), equals(0));
+      expect(await used(), equals(personal));
+    });
+
+    test('account list says when none is logged in', () async {
+      expect(await shorebird(['account', 'list']), equals(0));
+      expect(said(), contains('No accounts are logged in'));
+    });
+
+    test('account list learns the email of an old login', () async {
+      File(
+        p.join(config.path, 'credentials-v2.json'),
+      ).writeAsStringSync(credentialsFor(work).toJson());
+      expect(await shorebird(['account', 'list']), equals(0));
+      expect(output, equals(['$work  (active)']));
+      expect(await used(account: work), equals(work));
+    });
+
+    test('an old login with no email is listed when it cannot be learned '
+        'with an API key set', () async {
+      File(
+        p.join(config.path, 'credentials-v2.json'),
+      ).writeAsStringSync(credentialsFor(work).toJson());
+      environment = {shorebirdTokenEnvVar: 'sb_api_key'};
+      expect(await shorebird(['account', 'list']), equals(0));
+      expect(said(), contains(unknownAccount));
+      expect(
+        await shorebird(['account', 'switch', work]),
+        equals(ExitCode.usage.code),
+      );
+      expect(said(), contains('Could not find out whose login'));
+    });
+
+    test('--account points at a way to name an old login', () async {
+      File(
+        p.join(config.path, 'credentials-v2.json'),
+      ).writeAsStringSync(credentialsFor(work).toJson());
+      await inProcess(() async {
+        expect(auth.isAuthenticated, isFalse);
+        expect(
+          auth.unavailableCredentialsReason?.hint,
+          contains('Run `shorebird account`'),
+        );
+      }, account: work);
+    });
+
+    test('account list --json', () async {
+      await logIn(work);
+      await logIn(personal);
+      environment = {shorebirdAccountEnvVar: work};
+      final (:exitCode, :json) = await captureJson(
+        () => shorebird(['account', 'list', '--json']),
+      );
+      expect(exitCode, equals(0));
+      expect(json['data'], {
+        'accounts': [
+          {'email': work, 'active': false, 'used_here': true},
+          {'email': personal, 'active': true, 'used_here': false},
+        ],
+      });
+    });
+
+    group('account switch', () {
+      setUp(() async {
+        await logIn(work);
+        await logIn(personal);
+      });
+
+      test('with exactly two, changes to the other', () async {
+        expect(await shorebird(['account', 'switch']), equals(0));
+        expect(said(), contains('Switched to $work.'));
+        expect(await used(), equals(work));
+      });
+
+      test('use is another name for it, whatever the case', () async {
+        expect(
+          await shorebird(['account', 'use', work.toUpperCase()]),
+          equals(0),
+        );
+        expect(await used(), equals(work));
+      });
+
+      test('takes the email as --account', () async {
+        expect(
+          await shorebird(['account', 'switch', '--account', personal]),
+          equals(0),
+        );
+        expect(await used(), equals(personal));
+      });
+
+      test('with more than two, needs the email', () async {
+        await logIn(other);
+        expect(
+          await shorebird(['account', 'switch']),
+          equals(ExitCode.usage.code),
+        );
+        expect(said(), allOf(contains(work), contains(personal)));
+        expect(await used(), equals(other));
+      });
+
+      test('with one, says there is no other', () async {
+        await shorebird(['logout']);
+        expect(
+          await shorebird(['account', 'switch']),
+          equals(ExitCode.usage.code),
+        );
+        expect(said(), contains('no other account'));
+      });
+
+      test('refuses an account that is not logged in', () async {
+        expect(
+          await shorebird(['account', 'switch', other]),
+          equals(ExitCode.usage.code),
+        );
+        expect(said(), contains('$other is not logged in'));
+        expect(await used(), equals(personal));
+      });
+
+      for (final args in [
+        [work, personal],
+        ['--local'],
+        ['--unset'],
+        ['--local', '--unset', work],
+      ]) {
+        test('refuses ${args.join(' ')}', () {
+          expect(
+            shorebird(['account', 'switch', ...args]),
+            throwsA(isA<Exception>()),
+          );
+        });
+      }
+
+      test('says when an API key or SHOREBIRD_ACCOUNT still wins', () async {
+        environment = {shorebirdTokenEnvVar: 'sb_api_key'};
+        expect(await shorebird(['account', 'switch', work]), equals(0));
+        expect(said(), contains('SHOREBIRD_TOKEN is set'));
+
+        environment = {shorebirdAccountEnvVar: personal};
+        expect(await shorebird(['account', 'switch', work]), equals(0));
+        expect(said(), contains('SHOREBIRD_ACCOUNT is set to $personal'));
+      });
+
+      group('--local', () {
+        late Directory acme;
+        late Directory app;
+
+        setUp(() async {
+          acme = makeFolder('acme');
+          app = makeFolder('acme/app');
+          folder = acme;
+          expect(
+            await shorebird(['account', 'switch', work, '--local']),
+            equals(0),
+          );
+        });
+
+        test('applies there and below, and nowhere else', () async {
+          expect(said(), contains('Commands in ${acme.path} now use $work.'));
+          expect(await used(), equals(work));
+          folder = app;
+          expect(await used(), equals(work));
+          folder = makeFolder('elsewhere');
+          expect(await used(), equals(personal));
+        });
+
+        test('is shown by account list', () async {
+          await shorebird(['account', 'list']);
+          expect(
+            output,
+            equals([
+              '$work  (used here, chosen for ${acme.path})',
+              '$personal  (active)',
+            ]),
+          );
+        });
+
+        test('--json says which folder', () async {
+          final (:exitCode, :json) = await captureJson(
+            () => shorebird(['account', 'use', work, '--local', '--json']),
+          );
+          expect(exitCode, equals(0));
+          expect(json['data'], {'email': work, 'folder': acme.path});
+        });
+
+        test('--unset forgets it', () async {
+          expect(
+            await shorebird(['account', 'switch', '--local', '--unset']),
+            equals(0),
+          );
+          expect(said(), contains('Forgot $work'));
+          expect(await used(), equals(personal));
+
+          await shorebird(['account', 'switch', '--local', '--unset']);
+          expect(said(), contains('No account was chosen for this folder.'));
+        });
+
+        test('--unset below it says where it was made', () async {
+          folder = app;
+          final (:exitCode, :json) = await captureJson(
+            () => shorebird([
+              'account',
+              'switch',
+              '--local',
+              '--unset',
+              '--json',
+            ]),
+          );
+          expect(exitCode, equals(0));
+          expect(json['data'], {'email': work, 'folder': acme.path});
+          expect(
+            said(),
+            allOf(
+              contains('No account was chosen for this folder itself'),
+              contains('chosen for ${acme.path}'),
+            ),
+          );
+        });
+
+        test('--unset uncovers the choice above', () async {
+          folder = app;
+          await shorebird(['account', 'switch', personal, '--local']);
+          expect(await used(), equals(personal));
+          await shorebird(['account', 'switch', '--local', '--unset']);
+          expect(said(), contains('Forgot $personal for this folder'));
+          expect(await used(), equals(work));
+        });
+
+        test('does not apply in a folder that was deleted', () async {
+          folder = null;
+          expect(await used(), equals(personal));
+          expect(await shorebird(['account', 'list']), equals(0));
+          expect(output, equals([work, '$personal  (active)']));
+        });
+
+        test('login and switch say that it still applies', () async {
+          final still = 'still use $work, chosen for ${acme.path}';
+          await logIn(other);
+          expect(said(), contains(still));
+          await shorebird(['account', 'switch', personal]);
+          expect(said(), contains(still));
+          expect(await used(), equals(work));
+        });
+
+        test('gives way to SHOREBIRD_ACCOUNT, and that to --account', () async {
+          await logIn(other);
+          environment = {shorebirdAccountEnvVar: personal};
+          expect(await used(), equals(personal));
+          expect(await used(account: other), equals(other));
+          environment = {shorebirdAccountEnvVar: ' '};
+          expect(await used(), equals(work));
+        });
+
+        test('release and patch say which account and why', () async {
+          await inProcess(logAccountInUse);
+          expect(
+            said(),
+            endsWith('👤 Using account $work (chosen for ${acme.path})'),
+          );
+          folder = root;
+          await inProcess(logAccountInUse);
+          expect(said(), endsWith('👤 Using account $personal'));
+          output.clear();
+          environment = {shorebirdTokenEnvVar: 'sb_api_key'};
+          await inProcess(logAccountInUse);
+          expect(output, isEmpty);
+        });
+
+        test('is forgotten when its account logs out', () async {
+          expect(await shorebird(['logout', work]), equals(0));
+          expect(said(), contains('logged out of $work'));
+          expect(said(), contains('$personal is still logged in'));
+          expect(await used(), equals(personal));
+        });
+      });
+    });
+
+    group('a named account', () {
+      setUp(() async {
+        await logIn(work);
+        await logIn(personal);
+      });
+
+      test('that is not logged in is an error, never another', () async {
+        for (final (env, account, by) in [
+          (<String, String>{}, other, '--account'),
+          ({shorebirdAccountEnvVar: other}, null, 'SHOREBIRD_ACCOUNT'),
+        ]) {
+          environment = env;
+          output.clear();
+          final result = await inProcess(
+            () =>
+                (ShorebirdCliCommandRunner()
+                            .commands['account']!
+                            .subcommands['whoami']!
+                        as ShorebirdCommand)
+                    .requireSignIn(),
+            account: account,
+          );
+          expect(result, equals(ExitCode.noUser.code));
+          expect(said(), contains('$other, the Shorebird account chosen with'));
+          expect(said(), contains(by));
+          expect(said(), contains('shorebird login'));
+        }
+      });
+
+      test('does not stop a login or a list', () async {
+        environment = {shorebirdAccountEnvVar: other};
+        expect(await shorebird(['account', 'list']), equals(0));
+        expect(said(), contains('$other, the Shorebird account chosen with'));
+        await logIn(other);
+        expect(await used(), equals(other));
+      });
+
+      test('with --account is refused beside an API key or OIDC', () async {
+        for (final (env, hint) in [
+          ({shorebirdTokenEnvVar: 'sb_api_key'}, 'Unset SHOREBIRD_TOKEN'),
+          (
+            {
+              actionsIdTokenRequestUrlEnvVar: 'https://example.com/?v=1',
+              actionsIdTokenRequestTokenEnvVar: 'token',
+              shorebirdProjectIdEnvVar: '42',
+            },
+            'Unset SHOREBIRD_PROJECT_ID',
+          ),
+        ]) {
+          environment = env;
+          await expectLater(
+            used(account: work),
+            throwsA(
+              isA<CommandError>().having((e) => e.hint, 'hint', contains(hint)),
+            ),
+          );
+          environment = {...env, shorebirdAccountEnvVar: work};
+          expect(await inProcess(() async => auth.isAuthenticated), isTrue);
+          await shorebird(['account', 'list']);
+          expect(
+            said(),
+            contains('not ${env.length == 1 ? '' : 'with '}the accounts'),
+          );
+        }
+      });
+
+      test('cannot be empty', () {
+        expect(used(account: ''), throwsA(isA<CommandError>()));
+      });
+    });
+
+    group('logout', () {
+      setUp(() async {
+        await logIn(work);
+        await logIn(personal);
+        await logIn(other);
+      });
+
+      List<Object?> revoked() => verify(
+        () => httpClient.post(
+          any(),
+          headers: any(named: 'headers'),
+          body: captureAny(named: 'body'),
+        ),
+      ).captured.map((body) => (body as Map)['token']).toList();
+
+      test('of the one used here asks which to use next', () async {
+        expect(await shorebird(['logout']), equals(0));
+        expect(revoked(), equals(['rt $other']));
+        expect(
+          said(),
+          allOf(
+            contains('You are now logged out of $other.'),
+            contains('account switch <email>` to choose one: $work, $personal'),
+          ),
+        );
+        expect(await used(), isNull);
+
+        // None is used here now, so which one is not clear.
+        expect(await shorebird(['logout']), equals(ExitCode.usage.code));
+        expect(said(), contains('$work, $personal'));
+      });
+
+      test('of a named one leaves the others', () async {
+        expect(await shorebird(['logout', work]), equals(0));
+        expect(revoked(), equals(['rt $work']));
+        expect(
+          said(),
+          contains('$other is still logged in, and commands here use it.'),
+        );
+        expect(await used(), equals(other));
+      });
+
+      test('with --account logs out that one', () async {
+        expect(await shorebird(['logout', '--account', work]), equals(0));
+        expect(revoked(), equals(['rt $work']));
+      });
+
+      test('with an API key set names the one logged out', () async {
+        environment = {shorebirdTokenEnvVar: 'sb_api_key'};
+        expect(await shorebird(['logout']), equals(0));
+        expect(said(), contains('logged out of $other'));
+        expect(said(), contains('SHOREBIRD_TOKEN is set'));
+      });
+
+      test('refuses one that is not logged in', () async {
+        expect(
+          await shorebird(['logout', 'kim@acme.com']),
+          equals(ExitCode.usage.code),
+        );
+        expect(said(), contains('kim@acme.com is not logged in'));
+      });
+
+      test('--all logs out every one, then opens the console', () async {
+        folder = makeFolder('acme');
+        await shorebird(['account', 'switch', work, '--local']);
+        expect(await shorebird(['logout', '--all']), equals(0));
+        expect(
+          revoked(),
+          unorderedEquals(['rt $work', 'rt $personal', 'rt $other']),
+        );
+        expect(
+          config.listSync(recursive: true).whereType<File>().toList(),
+          isEmpty,
+        );
+        verify(
+          () =>
+              browser.open(Uri.parse('https://console.shorebird.dev/account')),
+        ).called(1);
+      });
+
+      for (final args in [
+        [work, personal],
+        ['--all', work],
+      ]) {
+        test('refuses ${args.join(' ')}', () {
+          expect(shorebird(['logout', ...args]), throwsA(isA<Exception>()));
+        });
+      }
+    });
+
+    test('logout --all removes logins that cannot be read', () async {
+      for (final name in ['credentials-v2.json', 'credentials.json']) {
+        File(p.join(config.path, name)).writeAsStringSync('{');
+      }
+      expect(await shorebird(['logout', '--all']), equals(0));
+      expect(said(), contains('You are already logged out.'));
+      expect(config.listSync(), isEmpty);
+    });
+  });
+}

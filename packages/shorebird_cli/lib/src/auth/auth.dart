@@ -15,6 +15,7 @@ import 'package:shorebird_cli/src/auth/github_actions_oidc.dart';
 import 'package:shorebird_cli/src/auth/oidc_credential_source.dart';
 import 'package:shorebird_cli/src/auth/same_email.dart';
 import 'package:shorebird_cli/src/auth/shorebird_oauth.dart' as shorebird_oauth;
+import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/http_client/http_client.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:shorebird_cli/src/platform.dart';
@@ -33,6 +34,19 @@ Auth get auth => read(authRef);
 
 /// The environment variable that holds a Shorebird API key for CI.
 const shorebirdTokenEnvVar = 'SHOREBIRD_TOKEN';
+
+/// The environment variable that names the account to use, by email, when
+/// several are logged in.
+const shorebirdAccountEnvVar = 'SHOREBIRD_ACCOUNT';
+
+/// The global option that names the account to use for one command.
+const accountOptionName = 'account';
+
+/// A reference to the email passed with the `--account` global option.
+final accountOptionRef = create<String?>(() => null);
+
+/// The email passed with the `--account` global option, or null.
+String? get accountOption => read(accountOptionRef, orElse: () => null);
 
 /// The prefix every Shorebird API key starts with.
 const apiKeyPrefix = 'sb_api_';
@@ -103,17 +117,24 @@ typedef RunProcessSync =
 class StoredLoginSource extends CredentialSource {
   /// Creates a [StoredLoginSource] for the login [currentClient] returns,
   /// refreshed if it needs to be, available while [isLoggedIn].
+  /// [noAccountReason] says why there is no telling which login to use.
   StoredLoginSource({
     required bool Function() isLoggedIn,
     required Future<oauth2.Client> Function() currentClient,
+    required CredentialSourceException? Function() noAccountReason,
   }) : _isLoggedIn = isLoggedIn,
-       _currentClient = currentClient;
+       _currentClient = currentClient,
+       _noAccountReason = noAccountReason;
 
   final bool Function() _isLoggedIn;
   final Future<oauth2.Client> Function() _currentClient;
+  final CredentialSourceException? Function() _noAccountReason;
 
   @override
   bool get isAvailable => _isLoggedIn();
+
+  @override
+  CredentialSourceException? get unavailableReason => _noAccountReason();
 
   static final _logInAgain =
       'Run ${lightCyan.wrap('shorebird login')} to log in again.';
@@ -325,6 +346,7 @@ class Auth {
     StoredLoginSource(
       isLoggedIn: () => _oauthClient != null,
       currentClient: _currentClient,
+      noAccountReason: () => _noAccountReason,
     ),
   ]);
 
@@ -345,10 +367,10 @@ class Auth {
   String get credentialsFilePath => _credentialsFilePath;
   late String _credentialsFilePath = _accounts.primaryPath;
 
-  /// Whether the account to use here has no credentials file, or there is no
+  /// Why the account to use here has no credentials file, or there is no
   /// telling which account that is, so [credentialsFilePath] is not this
-  /// process's to change.
-  bool _noAccountChosen = false;
+  /// process's to change. Null when there is an account to use.
+  CredentialSourceException? _noAccountReason;
 
   /// The email of the account chosen from several, even when its login cannot
   /// be read.
@@ -656,10 +678,6 @@ class Auth {
     )
     obtainCredentials,
   ) async {
-    if (isAuthenticated) {
-      throw UserAlreadyLoggedInException(email: _email);
-    }
-
     final client = UserAgentClient(httpClient: http.Client());
     try {
       await obtainCredentials(client, (credentials) async {
@@ -676,7 +694,7 @@ class Auth {
         _oauthClient = oauthClient;
         _email = user.email;
         _credentialsFilePath = _accounts.pathToStore(user.email);
-        _noAccountChosen = false;
+        _noAccountReason = null;
         // First, so that stopping in between leaves this account logged out
         // rather than another one in use.
         _accounts.setActive(user.email, path: _credentialsFilePath);
@@ -687,29 +705,42 @@ class Auth {
     }
   }
 
-  /// Logs out the user.
+  /// Logs out the account with [email], or, without one, the account whose
+  /// stored login is used here.
   ///
   /// Revokes the stored refresh token with the auth service, which ends the
   /// server-side session, then clears local credentials. Local credentials
   /// are cleared even if revocation fails. Returns whether the auth service
   /// confirmed the revocation (true when there was nothing to revoke).
   ///
-  /// Another account may be the active one afterwards: see [activeAccount].
-  Future<bool> logout() async {
-    if (_noAccountChosen) return true;
-    // Not loaded when an API key is used instead.
-    final stored = _oauthClient == null ? _readCredentialsFile() : null;
-    final email = _email ?? _chosenEmail ?? stored?.email;
+  /// Another account may be used here afterwards: see [nextAccount].
+  Future<bool> logout({String? email}) async {
+    final stored = _oauthClient == null && _noAccountReason == null
+        // Not loaded when an API key is used instead.
+        ? _readCredentialsFile()
+        : null;
+    final inUse = _email ?? _chosenEmail ?? stored?.email;
+    if (email != null && (inUse == null || !isSameEmail(email, inUse))) {
+      return _logoutStored(email);
+    }
+    if (_noAccountReason != null) return true;
     // So that clearCredentials keeps the login of someone else who logs in
     // while the session is revoked.
-    _email = email;
-    var revoked = await _revokeSession(
+    _email = inUse;
+    final revoked = await _revokeSession(
       (_oauthClient?.credentials ?? stored?.credentials)?.refreshToken,
     );
     clearCredentials();
-    if (email == null) return revoked;
+    if (inUse == null) return revoked;
 
     // The same account again, which an older CLI logged in to.
+    return await _logoutStored(inUse) && revoked;
+  }
+
+  /// Revokes and deletes every login stored for [email], and forgets the
+  /// choices made for it.
+  Future<bool> _logoutStored(String email) async {
+    var revoked = true;
     for (final account in _accounts.findAll(email)) {
       final file = File(account.path);
       final refreshToken = _readLogin(file)?.credentials.refreshToken;
@@ -722,9 +753,107 @@ class Auth {
     return revoked;
   }
 
-  /// The login on this machine that commands use where no other is chosen, as
-  /// its files say now: after [logout], the account left, if any.
+  /// Logs out every account on this machine for the current auth service, as
+  /// [logout] does one.
+  Future<bool> logoutAll() async {
+    // Carries over a login an older CLI stored, so it is revoked too.
+    _readCredentialsFile();
+    var revoked = true;
+    for (final account in _accounts.accounts) {
+      final login = _readLogin(File(account.path));
+      revoked =
+          await _revokeSession(login?.credentials.refreshToken) && revoked;
+    }
+    _accounts.deleteAll();
+    final legacyFile = File(legacyCredentialsFilePath);
+    if (_isDefaultAuthService && legacyFile.existsSync()) {
+      legacyFile.deleteSync();
+    }
+    _oauthClient = null;
+    _email = null;
+    _chosenEmail = null;
+    return revoked;
+  }
+
+  /// The accounts logged in on this machine, each once. A login that does not
+  /// name its user has a null email: see [fetchEmail].
+  List<StoredAccount> get accounts {
+    final seen = <String>{};
+    return [
+      for (final account in _accounts.accounts)
+        if (account.email == null || seen.add(account.email!.toLowerCase()))
+          account,
+    ];
+  }
+
+  /// The login on this machine used here, or, when an API key or GitHub
+  /// Actions OIDC is used, the one that would be without it. Null when that
+  /// account is not logged in.
+  StoredAccount? get storedLogin {
+    if (_noAccountReason != null) return null;
+    final login = _readCredentialsFile();
+    if (login == null) return null;
+    return (path: credentialsFilePath, email: login.email);
+  }
+
+  /// The account commands use where no other is chosen, or null when none is.
   StoredAccount? get activeAccount => _accounts.activeAccount;
+
+  /// The account chosen for the current folder or the nearest one above it.
+  FolderChoice? get folderChoice {
+    try {
+      return _accounts.folderChoice(Directory.current.path);
+    } on FileSystemException catch (error) {
+      logger.detail('Could not read the choice for this folder: $error');
+      return null;
+    }
+  }
+
+  /// The account this process was told to use, rather than finding it from
+  /// the folder or the active account.
+  NamedAccount? get namedAccount => switch (accountOption?.trim()) {
+    final email? => (email: email, by: '--$accountOptionName'),
+    null => environmentAccount,
+  };
+
+  /// The account [shorebirdAccountEnvVar] names, or null when it is not set
+  /// or is empty.
+  NamedAccount? get environmentAccount {
+    final email = platform.environment[shorebirdAccountEnvVar]?.trim();
+    if (email == null || email.isEmpty) return null;
+    return (email: email, by: shorebirdAccountEnvVar);
+  }
+
+  /// The account the next command run here uses, as the files say now and
+  /// without this command's `--account`. Its email is null when its login
+  /// does not name its user.
+  ///
+  /// Throws a [CredentialSourceException] when there is no telling.
+  StoredAccount nextAccount() {
+    final account = _accounts.accountFor(
+      currentFolder: () => Directory.current,
+      named: environmentAccount,
+    );
+    if (account.email != null) return account;
+    return (path: account.path, email: _readLogin(File(account.path))?.email);
+  }
+
+  /// Makes the logged-in account with [email] the active one, or, with a
+  /// [folder], the one used in that folder and those below it.
+  ///
+  /// This process keeps the account it started with.
+  void switchAccount(String email, {String? folder}) {
+    final account = _accounts.find(email)!;
+    if (folder == null) {
+      _accounts.setActive(account.email!, path: account.path);
+    } else {
+      _accounts.setFolderChoice(folder, account.email);
+    }
+  }
+
+  /// Forgets the account chosen for [folder] itself.
+  void forgetFolderChoice(String folder) =>
+      _accounts.setFolderChoice(folder, null);
 
   /// Revokes [refreshToken] through the auth service's RFC 7009
   /// revocation endpoint. Returns whether the server confirmed it, or true
@@ -871,8 +1000,14 @@ class Auth {
     // used.
     if (_apiKeySource != null) {
       _oidcSource = null;
+      _rejectAccountOption(
+        'while $shorebirdTokenEnvVar is set',
+        hint:
+            'Unset $shorebirdTokenEnvVar to use an account logged in on this '
+            'machine.',
+      );
       // `shorebird logout` still logs out the stored login.
-      _chooseAccount(warn: false);
+      _chooseAccount();
       if (gitHubActions != null) {
         // In --json mode, info goes to stderr, never into the envelope.
         logger.info(
@@ -898,6 +1033,12 @@ class Auth {
     _oidcSource = oidcSource;
     if (oidcSource != null) {
       if (oidcSource.isAvailable) {
+        _rejectAccountOption(
+          'in a job that signs in with GitHub Actions OIDC',
+          hint:
+              'Unset $shorebirdProjectIdEnvVar to use an account logged in on '
+              'this machine.',
+        );
         logger.detail(
           '[env] $actionsIdTokenRequestUrlEnvVar detected, signing in with '
           'GitHub Actions OIDC',
@@ -916,26 +1057,43 @@ class Auth {
     }
 
     _moveLoginForAnotherAuthService();
-    // With OIDC the stored login is only a fallback.
-    _chooseAccount(warn: !(oidcSource?.isAvailable ?? false));
-    if (_noAccountChosen) return;
+    _chooseAccount();
+    if (_noAccountReason != null) return;
     final login = _readCredentialsFile(warn: true);
     if (login == null) return;
     _useLogin(login);
   }
 
-  /// Settles which account's login this process uses (see [AccountStore]).
-  void _chooseAccount({required bool warn}) {
-    final account = _accounts.accountFor(
-      currentFolder: () => Directory.current,
-      warn: warn,
+  /// Ends the command when `--account` was passed: whoever typed it must not
+  /// act as the credential that takes priority over it.
+  void _rejectAccountOption(String why, {required String hint}) {
+    if (accountOption == null) return;
+    throw CommandError(
+      message: '--$accountOptionName cannot be used $why.',
+      hint: hint,
     );
-    if (account == null) {
-      _noAccountChosen = true;
-      return;
+  }
+
+  /// Settles which account's login this process uses (see [AccountStore]).
+  void _chooseAccount() {
+    final named = namedAccount;
+    // Such as `--account "$UNSET"` in a script.
+    if (named != null && named.email.isEmpty) {
+      throw CommandError(
+        message: '--$accountOptionName needs the email of an account.',
+      );
     }
-    _credentialsFilePath = account.path;
-    _chosenEmail = account.email;
+    try {
+      final account = _accounts.accountFor(
+        currentFolder: () => Directory.current,
+        named: named,
+      );
+      _credentialsFilePath = account.path;
+      _chosenEmail = account.email;
+    } on CredentialSourceException catch (reason) {
+      logger.detail(reason.message);
+      _noAccountReason = reason;
+    }
   }
 
   /// Moves a login for an auth service other than the default one out of
@@ -1155,7 +1313,7 @@ class Auth {
   /// The account stays the active one, or the one chosen for a folder, so
   /// logging in to it again picks up where it was. [logout] forgets that too.
   void clearCredentials() {
-    if (_noAccountChosen) return;
+    if (_noAccountReason != null) return;
     final stored = _readLogin(File(credentialsFilePath));
     final isAnotherAccounts = stored != null && _isAnotherAccount(stored);
     _oauthClient = null;
@@ -1175,16 +1333,6 @@ class Auth {
   void close() {
     _httpClient.close();
   }
-}
-
-/// Thrown when an already authenticated user attempts to log in or sign up.
-class UserAlreadyLoggedInException implements Exception {
-  /// {@macro user_already_logged_in_exception}
-  UserAlreadyLoggedInException({this.email});
-
-  /// The email of the already authenticated user, or `null` when
-  /// authenticated with an API key or the email is not known.
-  final String? email;
 }
 
 /// Thrown when the credentials a login obtained belong to no Shorebird

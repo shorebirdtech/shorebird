@@ -5,6 +5,7 @@ import 'package:mocktail/mocktail.dart';
 import 'package:path/path.dart' as p;
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/auth/account_store.dart';
+import 'package:shorebird_cli/src/auth/credential_source.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 import 'package:test/test.dart';
 
@@ -43,8 +44,21 @@ void main() {
     String folder(String path) =>
         (Directory(p.join(root.path, path))..createSync(recursive: true)).path;
 
-    String? pathIn(String path) =>
-        store.accountFor(currentFolder: () => Directory(path))?.path;
+    /// The file of the account used in [path], or null when none is.
+    String? pathIn(String path) {
+      try {
+        return store.accountFor(currentFolder: () => Directory(path)).path;
+      } on CredentialSourceException {
+        return null;
+      }
+    }
+
+    /// Why no account is used in [path].
+    Matcher throwsReason(String message, {Object? hint}) => throwsA(
+      isA<CredentialSourceException>()
+          .having((e) => e.message, 'message', contains(message))
+          .having((e) => e.hint, 'hint', hint),
+    );
 
     setUp(() {
       root = Directory.systemTemp.createTempSync();
@@ -87,7 +101,7 @@ void main() {
           () => expect(
             store
                 .accountFor(currentFolder: () => throw StateError('looked'))
-                ?.path,
+                .path,
             equals(primaryPath),
           ),
         );
@@ -180,17 +194,16 @@ void main() {
               : indexFile().writeAsStringSync(contents);
           run(() {
             expect(
-              store.accountFor(
+              () => store.accountFor(
                 currentFolder: () => Directory(root.path),
-                warn: true,
               ),
-              isNull,
+              throwsReason(
+                '',
+                hint: contains('account switch <email>` to choose one: '),
+              ),
             );
             expect(store.activeAccount, isNull);
           });
-          verify(
-            () => logger.warn(any(that: contains('shorebird login'))),
-          ).called(1);
           // Logging in again settles it.
           run(() {
             logIn(work);
@@ -339,13 +352,10 @@ void main() {
         File(directory).writeAsStringSync('');
         run(
           () => expect(
-            store.accountFor(currentFolder: () => root, warn: true),
-            isNull,
+            () => store.accountFor(currentFolder: () => root),
+            throwsReason(directory, hint: isNull),
           ),
         );
-        verify(
-          () => logger.warn(any(that: contains(directory))),
-        ).called(1);
       });
 
       test('keeps the active account when another one logs out', () {
@@ -415,7 +425,7 @@ void main() {
             expect(pathIn(app), equals(workPath));
             expect(pathIn(clients), equals(primaryPath));
             expect(store.activeAccount?.email, equals(personal));
-            expect(store.folderChoice(root.path), isNull);
+            expect(store.folderChoice(root.path)?.email, isNull);
           });
         });
 
@@ -426,7 +436,7 @@ void main() {
               ..setFolderChoice(clients, personal)
               ..setFolderChoice(clients, null)
               ..setFolderChoice(clients, null);
-            expect(store.folderChoice(clients), isNull);
+            expect(store.folderChoice(clients)?.email, isNull);
           });
         });
 
@@ -438,8 +448,8 @@ void main() {
               ..setFolderChoice(clients, work)
               ..setFolderChoice(mine, personal)
               ..forget(work);
-            expect(store.folderChoice(clients), isNull);
-            expect(store.folderChoice(mine), equals(personal));
+            expect(store.folderChoice(clients)?.email, isNull);
+            expect(store.folderChoice(mine)?.email, equals(personal));
           });
         });
 
@@ -449,7 +459,7 @@ void main() {
             store.setFolderChoice(mine, personal);
             File(workPath).deleteSync();
             store.forget(work);
-            expect(store.folderChoice(mine), equals(personal));
+            expect(store.folderChoice(mine)?.email, equals(personal));
           });
         });
 
@@ -457,7 +467,13 @@ void main() {
           final clients = folder('clients');
           run(() {
             store.setFolderChoice(clients, other);
-            expect(pathIn(clients), isNull);
+            expect(
+              () => store.accountFor(currentFolder: () => Directory(clients)),
+              throwsReason(
+                '$other, the Shorebird account chosen for ',
+                hint: contains('shorebird login'),
+              ),
+            );
           });
         });
 
@@ -477,7 +493,7 @@ void main() {
           final missing = p.join(root.path, 'missing');
           run(() {
             store.setFolderChoice(missing, personal);
-            expect(store.folderChoice(missing), equals(personal));
+            expect(store.folderChoice(missing)?.email, equals(personal));
           });
         });
 
@@ -489,7 +505,7 @@ void main() {
                     currentFolder: () =>
                         throw const FileSystemException('gone'),
                   )
-                  ?.path,
+                  .path,
               equals(workPath),
             );
           });

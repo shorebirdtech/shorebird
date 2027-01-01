@@ -1,6 +1,9 @@
 export 'account_command.dart';
+export 'add_command.dart';
 export 'apps_command.dart';
 export 'billing_command.dart';
+export 'list_command.dart';
 export 'notifications_command.dart';
+export 'switch_command.dart';
 export 'update_command.dart';
 export 'whoami_command.dart';
