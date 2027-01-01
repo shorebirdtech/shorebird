@@ -2481,10 +2481,6 @@ void main() {
       test(
         'logout keeps a login someone else stores while it revokes',
         () async {
-          storeCredentials(
-            credentialsWith(refreshToken: 'sb_rt_old_cli'),
-            email: workEmail,
-          );
           when(
             () => httpClient.post(
               any(),
@@ -2503,6 +2499,12 @@ void main() {
             return http.Response('', HttpStatus.serviceUnavailable);
           });
           auth = buildAuth();
+          expect(auth.credentialsFilePath, equals(workPath));
+          // An older CLI logs in to the same account.
+          storeCredentials(
+            credentialsWith(refreshToken: 'sb_rt_old_cli'),
+            email: workEmail,
+          );
 
           // The second login's revocation was not confirmed.
           expect(await runWithOverrides(auth.logout), isFalse);

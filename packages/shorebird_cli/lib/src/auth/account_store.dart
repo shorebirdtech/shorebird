@@ -124,8 +124,11 @@ class AccountStore {
       explain('The Shorebird account used here, $email, is not logged in.');
       return null;
     } on FileSystemException catch (error) {
-      logger.detail('$error');
-      explain('Could not read your Shorebird accounts in $directory.');
+      // Logging in would fail the same way, so do not suggest it.
+      final message =
+          'Could not read your Shorebird accounts: ${error.message} '
+          '(${error.path ?? directory}).';
+      warn ? logger.warn(message) : logger.detail(message);
       return null;
     }
   }
@@ -278,7 +281,10 @@ class AccountStore {
   /// that it is not taken for an empty one and written over.
   ({String? active, Map<String, String> folders})? _readIndex() {
     try {
-      if (jsonDecode(_indexFile.readAsStringSync()) case {
+      // readAsStringSync reports bytes that are not UTF-8 as a file that
+      // cannot be read, not as a damaged one.
+      final contents = utf8.decode(_indexFile.readAsBytesSync());
+      if (jsonDecode(contents) case {
         'active': final String? active,
         'folders': final Map<String, Object?> folders,
       } when folders.values.every((email) => email is String)) {

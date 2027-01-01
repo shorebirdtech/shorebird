@@ -186,6 +186,15 @@ void main() {
         });
       }
 
+      test('a login settles an index that is not text', () {
+        indexFile().writeAsBytesSync([0xff, 0xfe, 0x00]);
+        run(() {
+          expect(pathIn(root.path), isNull);
+          logIn(work);
+          expect(pathIn(root.path), equals(workPath));
+        });
+      });
+
       test('does not write over an index that cannot be read', () {
         indexFile().deleteSync();
         Directory(indexFile().path).createSync();
