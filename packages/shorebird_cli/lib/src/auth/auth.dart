@@ -9,6 +9,7 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:oauth2/oauth2.dart' as oauth2;
 import 'package:path/path.dart' as p;
 import 'package:scoped_deps/scoped_deps.dart';
+import 'package:shorebird_cli/src/auth/account_store.dart';
 import 'package:shorebird_cli/src/auth/credential_source.dart';
 import 'package:shorebird_cli/src/auth/github_actions_oidc.dart';
 import 'package:shorebird_cli/src/auth/oidc_credential_source.dart';
@@ -326,17 +327,45 @@ class Auth {
     ),
   ]);
 
-  /// The path to the credentials file for the current auth service:
-  /// [oauth2.Credentials] as JSON, with an `email` field naming the user they
-  /// belong to.
+  /// The path to the credentials file of the account this process uses with
+  /// the current auth service: [oauth2.Credentials] as JSON, with an `email`
+  /// field naming the user they belong to.
+  ///
+  /// Chosen once, when this [Auth] is created, so a command finishes as the
+  /// account it started with (see [AccountStore] for how).
   ///
   /// Each auth service has a login of its own, as `gh` keeps one per host,
   /// so that switching between them with `AUTH_SERVICE_URL` neither sends
   /// one service's tokens to another nor overwrites its login. The default
   /// auth service's login is in `credentials-v2.json`, where CLIs that kept a
   /// single login stored it; any other's is in a file named for its host
-  /// (see [_credentialsFilePathFor]).
-  String get credentialsFilePath => _credentialsFilePathFor(_authServiceUri);
+  /// (see [_credentialsFilePathFor]). Logins added beside that one are in
+  /// files of their own.
+  String get credentialsFilePath => _credentialsFilePath;
+  late String _credentialsFilePath = _accounts.primaryPath;
+
+  /// Whether several accounts are logged in and none of them is the one to
+  /// use here, so [credentialsFilePath] is not this process's to change.
+  bool _noAccountChosen = false;
+
+  /// The logins for the current auth service on this machine.
+  late final AccountStore _accounts = AccountStore(
+    primaryPath: _credentialsFilePathFor(_authServiceUri),
+    directory: p.join(
+      _credentialsDir,
+      'accounts',
+      _authServiceKey(_authServiceUri),
+    ),
+    readAccount: (path) {
+      final login = _readLogin(File(path));
+      if (login == null || !_isForAuthService(login.credentials)) return null;
+      return (path: path, email: login.email);
+    },
+  );
+
+  /// Whether the account in use is the one in the file CLIs that kept a
+  /// single login use.
+  bool get _isPrimaryAccount => credentialsFilePath == _accounts.primaryPath;
 
   /// The path of the credentials file for the auth service at [authUri]: the
   /// default one's is `credentials-v2.json`, and any other's is
@@ -462,6 +491,7 @@ class Auth {
 
     final stored = _readCredentialsFile();
     if (stored != null &&
+        !_isAnotherAccount(stored) &&
         stored.credentials.accessToken != client.credentials.accessToken) {
       client = _useLogin(stored);
     }
@@ -510,6 +540,13 @@ class Auth {
     return expiration != null && !clock.now().isBefore(expiration);
   }
 
+  /// Whether [login] belongs to a user other than this process's: someone
+  /// logged out and in as another while this command ran.
+  bool _isAnotherAccount(_StoredLogin login) {
+    final (ours, theirs) = (_email, login.email);
+    return ours != null && theirs != null && !isSameEmail(ours, theirs);
+  }
+
   /// Makes [login]'s credentials the ones this process sends.
   oauth2.Client _useLogin(_StoredLogin login) {
     _email = login.email ?? _email;
@@ -528,6 +565,14 @@ class Auth {
   }
 
   void _saveRefreshedCredentials(oauth2.Credentials credentials) {
+    final stored = _readLogin(File(credentialsFilePath));
+    if (stored != null && _isAnotherAccount(stored)) {
+      logger.detail(
+        '$credentialsFilePath now holds the login of another account; '
+        'leaving it as it is.',
+      );
+      return;
+    }
     try {
       _flushCredentials(credentials);
     } on FileSystemException catch (error) {
@@ -606,7 +651,10 @@ class Auth {
 
         _oauthClient = oauthClient;
         _email = user.email;
+        _credentialsFilePath = _accounts.pathToStore(user.email);
+        _noAccountChosen = false;
         _flushCredentials(oauthClient.credentials);
+        _accounts.setActive(user.email);
       });
     } finally {
       client.close();
@@ -814,6 +862,13 @@ class Auth {
     }
 
     _moveLoginForAnotherAuthService();
+    final path = _accounts.pathFor(currentFolder: () => Directory.current);
+    if (path == null) {
+      _noAccountChosen = true;
+      logger.detail('No logged-in account is chosen here.');
+      return;
+    }
+    _credentialsFilePath = path;
     final login = _readCredentialsFile(warn: true);
     if (login == null) return;
     _useLogin(login);
@@ -862,7 +917,7 @@ class Auth {
   _StoredLogin? _readCredentialsFile({bool warn = false}) {
     final credentialsFile = File(credentialsFilePath);
     if (!credentialsFile.existsSync()) {
-      if (!_isDefaultAuthService) return null;
+      if (!_isDefaultAuthService || !_isPrimaryAccount) return null;
       final credentials = _migrateLegacyCredentials(warn: warn);
       if (credentials == null) return null;
       return (credentials: credentials, email: null);
@@ -1027,21 +1082,24 @@ class Auth {
   /// Deletes the locally stored credentials without revoking the server-side
   /// session.
   ///
-  /// Deletes only the current auth service's login: logins for other auth
-  /// services stay. For the default auth service, deletes a legacy
+  /// Deletes only the login in use: other accounts, and logins for other auth
+  /// services, stay. For the default auth service, deletes a legacy
   /// credentials file too, which an older CLI may have written since, so that
   /// this CLI does not carry that login over again.
   void clearCredentials() {
+    if (_noAccountChosen) return;
+    final email = _email;
     _oauthClient = null;
     _email = null;
 
     for (final path in [
       credentialsFilePath,
-      if (_isDefaultAuthService) legacyCredentialsFilePath,
+      if (_isDefaultAuthService && _isPrimaryAccount) legacyCredentialsFilePath,
     ]) {
       final file = File(path);
       if (file.existsSync()) file.deleteSync();
     }
+    if (email != null) _accounts.forget(email);
   }
 
   /// Closes the underlying HTTP client.

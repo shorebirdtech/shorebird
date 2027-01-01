@@ -2285,6 +2285,154 @@ void main() {
       });
     });
 
+    group('with several accounts logged in', () {
+      const workEmail = 'sam@acme.com';
+      const workToken = 'sb_at_work';
+      late String accountsDir;
+      late String workPath;
+
+      void writeIndex({String? active}) {
+        File(p.join(accountsDir, 'index.json')).writeAsStringSync(
+          jsonEncode({'active': ?active, 'folders': <String, String>{}}),
+        );
+      }
+
+      oauth2.Credentials readCredentialsAt(String path) =>
+          oauth2.Credentials.fromJson(File(path).readAsStringSync());
+
+      setUp(() {
+        accountsDir = p.join(credentialsDir, 'accounts', 'auth.shorebird.dev');
+        workPath = p.join(accountsDir, 'sam%40acme.com.json');
+        Directory(accountsDir).createSync(recursive: true);
+        writeCredentials();
+        storeCredentials(
+          credentialsWith(
+            accessToken: workToken,
+            refreshToken: 'sb_rt_work',
+            expired: true,
+          ),
+          email: workEmail,
+          path: workPath,
+        );
+        writeIndex(active: workEmail);
+      });
+
+      test('uses the active one', () {
+        auth = buildAuth();
+        expect(auth.email, equals(workEmail));
+        expect(auth.credentialsFilePath, equals(workPath));
+      });
+
+      test('a refresh changes only the file of the one in use', () async {
+        answerRefreshWith(tokenResponse());
+        answerApiRequests();
+        auth = buildAuth();
+
+        await runWithOverrides(
+          () => auth.client.get(Uri.parse('https://api.shorebird.dev')),
+        );
+
+        expect(
+          readCredentialsAt(workPath).refreshToken,
+          equals('sb_rt_rotated'),
+        );
+        expect(readStoredCredentials().refreshToken, equals(refreshToken));
+      });
+
+      test('keeps the account it started with when another is made '
+          'active', () async {
+        answerRefreshWith(tokenResponse());
+        answerApiRequests();
+        auth = buildAuth();
+        writeIndex(active: email);
+
+        await runWithOverrides(
+          () => auth.client.get(Uri.parse('https://api.shorebird.dev')),
+        );
+
+        expect(auth.email, equals(workEmail));
+        expect(readStoredEmail(), equals(email));
+      });
+
+      test('logout removes only the one in use', () async {
+        answerRefreshWith(http.Response('', HttpStatus.ok));
+        auth = buildAuth();
+
+        await runWithOverrides(auth.logout);
+
+        expect(File(workPath).existsSync(), isFalse);
+        expect(buildAuth().email, equals(email));
+      });
+
+      test('is logged out, and removes nothing, when none is active', () async {
+        writeIndex();
+        auth = buildAuth();
+        expect(auth.isAuthenticated, isFalse);
+
+        await runWithOverrides(auth.logout);
+
+        expect(File(workPath).existsSync(), isTrue);
+        expect(File(credentialsPath).existsSync(), isTrue);
+      });
+
+      test('login adds an account beside them when none is active', () async {
+        writeIndex();
+        when(
+          () => codePushClient.getCurrentUser(),
+        ).thenAnswer((_) async => user);
+        storeCredentials(
+          credentialsWith(accessToken: 'sb_at_other'),
+          email: 'sam@other.dev',
+        );
+        auth = buildAuth();
+
+        await runWithOverrides(() => auth.login(prompt: (_) {}));
+
+        expect(p.dirname(auth.credentialsFilePath), equals(accountsDir));
+        expect(readStoredEmail(), equals('sam@other.dev'));
+        expect(buildAuth().email, equals(email));
+      });
+
+      test('ignores an added login another auth service issued', () {
+        storeCredentials(
+          credentialsWith(tokenEndpoint: devTokenEndpoint),
+          email: workEmail,
+          path: workPath,
+        );
+        expect(buildAuth().email, equals(email));
+      });
+    });
+
+    test('a command neither uses nor replaces the login of someone who '
+        'logged in while it ran', () async {
+      storeCredentials(credentialsWith(expired: true), email: email);
+      answerRefreshWith(tokenResponse());
+      answerApiRequests();
+      auth = buildAuth();
+      storeCredentials(
+        credentialsWith(accessToken: 'sb_at_new', refreshToken: 'sb_rt_new'),
+        email: 'sam@other.dev',
+      );
+
+      await runWithOverrides(
+        () => auth.client.get(Uri.parse('https://api.shorebird.dev')),
+      );
+
+      final body =
+          verify(
+                () => httpClient.post(
+                  any(),
+                  headers: any(named: 'headers'),
+                  body: captureAny(named: 'body'),
+                ),
+              ).captured.single
+              as Map;
+      expect(body['refresh_token'], equals(refreshToken));
+      expect(auth.email, equals(email));
+      expect(readStoredEmail(), equals('sam@other.dev'));
+      expect(readStoredCredentials().refreshToken, equals('sb_rt_new'));
+    });
+
     group('login', () {
       test(
         'writes the credentials file readable by the owner only',
