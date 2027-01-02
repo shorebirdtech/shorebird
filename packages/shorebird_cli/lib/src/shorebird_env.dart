@@ -10,6 +10,7 @@ import 'package:shorebird_cli/src/cache.dart';
 import 'package:shorebird_cli/src/config/shorebird_yaml.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/platform.dart';
+import 'package:shorebird_cli/src/same_origin.dart';
 import 'package:shorebird_cli/src/shorebird_cli_command_runner.dart';
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 
@@ -477,26 +478,31 @@ class ShorebirdEnv {
 
   /// Says that the checked-in shorebird.yaml points the updater at another
   /// server (`base_url`) than the one the CLI talks to, or null when it names
-  /// the same one or none, or cannot be read.
+  /// the same one or none. Throws when shorebird.yaml cannot be read.
   String? get updaterServerNotice {
-    final String? baseUrl;
-    try {
-      baseUrl = getShorebirdYaml()?.baseUrl;
-    } on Exception {
-      // The command reports a shorebird.yaml it needs and cannot read.
-      return null;
-    }
-    final updaterUri = baseUrl == null ? null : Uri.tryParse(baseUrl);
+    final baseUrl = getShorebirdYaml()?.baseUrl;
+    if (baseUrl == null || baseUrl.isEmpty) return null;
+    final updaterUri = Uri.tryParse(baseUrl);
     if (updaterUri == null) return null;
     final cliUri = hostedUri ?? Uri.parse(productionEnvironment.hostedUrl);
-    if (updaterUri.scheme == cliUri.scheme &&
-        updaterUri.host == cliUri.host &&
-        updaterUri.port == cliUri.port) {
+
+    String pathOf(Uri uri) => uri.path.replaceFirst(RegExp(r'/+$'), '');
+    if (isSameOrigin(updaterUri, cliUri) &&
+        pathOf(updaterUri) == pathOf(cliUri)) {
       return null;
     }
-    return 'The updater in your app will use $updaterUri (base_url in '
-        'shorebird.yaml); the CLI talks to $cliUri (set SHOREBIRD_HOSTED_URL '
-        'to change it).';
+
+    // Without what a URL can carry a secret in, as this ends up in CI logs.
+    String display(Uri uri) =>
+        '${Uri(
+          scheme: uri.scheme,
+          host: uri.host,
+          port: uri.hasPort ? uri.port : null,
+          path: uri.path,
+        )}';
+    return 'The updater in your app will use ${display(updaterUri)} (base_url '
+        'in shorebird.yaml); the CLI talks to ${display(cliUri)} (set '
+        'SHOREBIRD_HOSTED_URL to change it).';
   }
 
   /// Whether the CLI can prompt the user (`confirm`, `chooseOne`, `prompt`).

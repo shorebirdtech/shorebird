@@ -1080,11 +1080,44 @@ base_url: https://example.com''');
         );
       });
 
-      test('is null without a base_url it can read', () {
+      test('compares paths, for servers behind one host', () {
+        const environment = {'SHOREBIRD_HOSTED_URL': 'https://example.com/a'};
+        expect(
+          noticeFor(
+            'app_id: test-id\nbase_url: https://example.com/a/',
+            environment: environment,
+          ),
+          isNull,
+        );
+        expect(
+          noticeFor(
+            'app_id: test-id\nbase_url: https://example.com/b',
+            environment: environment,
+          ),
+          contains('the CLI talks to https://example.com/a '),
+        );
+      });
+
+      test('leaves out credentials in either URL', () {
+        expect(
+          noticeFor(
+            'app_id: test-id\nbase_url: https://u:one@example.com:8080?k=two',
+            environment: {
+              'SHOREBIRD_HOSTED_URL': 'https://u:three@example.org/api',
+            },
+          ),
+          equals(
+            'The updater in your app will use https://example.com:8080 '
+            '(base_url in shorebird.yaml); the CLI talks to '
+            'https://example.org/api (set SHOREBIRD_HOSTED_URL to change it).',
+          ),
+        );
+      });
+
+      test('is null without a base_url', () {
         expect(noticeFor(null), isNull);
-        expect(noticeFor(''), isNull);
         expect(noticeFor('app_id: test-id'), isNull);
-        expect(noticeFor('app_id: ['), isNull);
+        expect(noticeFor('app_id: test-id\nbase_url: ""'), isNull);
         expect(noticeFor('app_id: test-id\nbase_url: "http://["'), isNull);
       });
 

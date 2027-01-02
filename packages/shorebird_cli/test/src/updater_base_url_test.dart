@@ -13,6 +13,8 @@ import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/artifact_builder/build_trace_session.dart';
 import 'package:shorebird_cli/src/artifact_builder/shorebird_tracer.dart';
 import 'package:shorebird_cli/src/auth/auth.dart';
+import 'package:shorebird_cli/src/auth/github_actions_oidc.dart';
+import 'package:shorebird_cli/src/auth/oidc_credential_source.dart';
 import 'package:shorebird_cli/src/browser.dart';
 import 'package:shorebird_cli/src/build_history.dart';
 import 'package:shorebird_cli/src/cache.dart';
@@ -52,19 +54,22 @@ void main() {
     late Directory root;
     late Directory config;
     late Map<String, String> environment;
-    late ShorebirdLogger logger;
+    late ShorebirdLogger Function() createLogger;
+    late DateTime tokenExpiry;
+    late Uri? loginServer;
     late List<http.BaseRequest> requests;
 
-    /// The lines logged at info level, and those written to stderr, where a
-    /// command that reserves stdout logs.
-    late List<String> printed;
+    /// The lines logged at info level, and those written to stderr, where
+    /// commands that keep stdout for their result log.
+    late List<String> logged;
+    late List<String> stderrLines;
 
     oauth2.Credentials credentials() => oauth2.Credentials(
       'access-token',
       refreshToken: 'refresh-token',
       tokenEndpoint: Uri.parse('https://auth.shorebird.dev/token'),
       scopes: ['api'],
-      expiration: DateTime.now().add(const Duration(hours: 1)),
+      expiration: tokenExpiry,
     );
 
     void storeLogin({String? email}) =>
@@ -77,6 +82,21 @@ void main() {
 
     Future<http.Response> respond(http.Request request) async {
       requests.add(request);
+      if (request.url.path == '/token') {
+        return http.Response(
+          jsonEncode({
+            'access_token': 'new-access-token',
+            'refresh_token': 'new-refresh-token',
+            'token_type': 'Bearer',
+            'expires_in': 3600,
+          }),
+          HttpStatus.ok,
+          headers: {'content-type': 'application/json'},
+        );
+      }
+      if (request.url.host == 'oidc.example') {
+        return http.Response(jsonEncode({'value': 'id-token'}), HttpStatus.ok);
+      }
       if (request.url.path == '/api/v1/users/me') {
         return http.Response(
           jsonEncode({
@@ -115,6 +135,7 @@ void main() {
                       Duration timeout = Duration.zero,
                       Future<void> Function(oauth2.Credentials)? completeLogin,
                     }) async {
+                      loginServer = authBaseUrl;
                       await completeLogin!(credentials());
                       return credentials();
                     },
@@ -159,7 +180,7 @@ void main() {
               return git;
             }),
             httpClientRef,
-            loggerRef.overrideWith(() => logger),
+            loggerRef.overrideWith(() => createLogger()),
             networkCheckerRef,
             nonRetryingHttpClientRef,
             platformRef.overrideWith(
@@ -215,7 +236,7 @@ void main() {
         ),
         getCurrentDirectory: () => project,
         stderr: () =>
-            CapturingStdout(baseStdOut: realStderr, captured: printed),
+            CapturingStdout(baseStdOut: realStderr, captured: stderrLines),
       ),
       () => MockClient(respond),
     );
@@ -263,11 +284,15 @@ flutter:
         'XDG_CONFIG_HOME': p.join(home.path, '.config'),
       };
       requests = [];
-      printed = [];
-      logger = MockShorebirdLogger();
+      logged = [];
+      stderrLines = [];
+      tokenExpiry = DateTime.now().add(const Duration(hours: 1));
+      loginServer = null;
+      final logger = MockShorebirdLogger();
+      createLogger = () => logger;
       when(() => logger.level).thenReturn(Level.info);
       when(() => logger.info(any())).thenAnswer(
-        (invocation) => printed.add('${invocation.positionalArguments.first}'),
+        (invocation) => logged.add('${invocation.positionalArguments.first}'),
       );
       when(() => logger.progress(any())).thenReturn(MockProgress());
     });
@@ -297,19 +322,77 @@ flutter:
           isNot(contains('evil.example')),
         );
         expect(signedInHosts(), anyOf(isEmpty, {'api.shorebird.dev'}));
-        expect(printed.where((line) => line == notice), hasLength(1));
+        expect(
+          [...logged, ...stderrLines].where((line) => line == notice),
+          hasLength(1),
+        );
       });
     }
 
     test('login sends it nothing', () async {
       expect(await shorebird(['login']), equals(ExitCode.success.code));
 
-      expect(signedInHosts(), equals({'api.shorebird.dev'}));
+      expect(loginServer, equals(Uri.parse('https://auth.shorebird.dev')));
       expect(
-        requests.map((request) => request.url.host),
-        isNot(contains('evil.example')),
+        requests.map((request) => request.url.host).toSet(),
+        equals({'api.shorebird.dev'}),
       );
-      expect(printed, contains(notice));
+      expect(logged, contains(notice));
+    });
+
+    test('logout sends it nothing', () async {
+      storeLogin(email: email);
+      await shorebird(['logout']);
+
+      expect(
+        requests.map((request) => request.url.host).toSet(),
+        equals({'auth.shorebird.dev'}),
+      );
+    });
+
+    test('refreshing an expired login sends it nothing', () async {
+      tokenExpiry = DateTime.now().subtract(const Duration(hours: 1));
+      storeLogin(email: email);
+      await shorebird(['apps', 'list']);
+
+      expect(
+        requests.map((request) => request.url.host).toSet(),
+        equals({'auth.shorebird.dev', 'api.shorebird.dev'}),
+      );
+    });
+
+    test('signing in from GitHub Actions sends it nothing', () async {
+      environment.addAll({
+        githubActionsEnvVar: 'true',
+        actionsIdTokenRequestUrlEnvVar: 'https://oidc.example/id?v=1',
+        actionsIdTokenRequestTokenEnvVar: 'request-token',
+        shorebirdProjectIdEnvVar: '1',
+      });
+      await shorebird(['apps', 'list']);
+
+      final hosts = requests.map((request) => request.url.host);
+      expect(hosts, contains('oidc.example'));
+      expect(hosts, contains('auth.shorebird.dev'));
+      expect(hosts, isNot(contains('evil.example')));
+    });
+
+    test('says so on stderr when stdout is for the result', () async {
+      storeLogin(email: email);
+      await shorebird(['api', '/apps']);
+      expect(stderrLines, contains(notice));
+      expect(logged, isNot(contains(notice)));
+
+      stderrLines.clear();
+      createLogger = ShorebirdLogger.new;
+      await shorebird(['apps', 'list', '--json']);
+      expect(stderrLines, contains(notice));
+    });
+
+    test('a shorebird.yaml it cannot read does not fail a command', () async {
+      for (final yaml in ['app_id: [', 'app_id: a\nbase_url: !!float q']) {
+        File(p.join(project.path, 'shorebird.yaml')).writeAsStringSync(yaml);
+        expect(await shorebird(['login']), equals(ExitCode.success.code));
+      }
     });
 
     test('SHOREBIRD_HOSTED_URL chooses the server', () async {
@@ -319,7 +402,7 @@ flutter:
 
       expect(signedInHosts(), equals({'example.com'}));
       expect(
-        printed,
+        logged,
         contains(contains('the CLI talks to https://example.com ')),
       );
     });
@@ -327,7 +410,7 @@ flutter:
     test('--help says nothing of it', () async {
       await shorebird(['apps', 'list', '--help']);
 
-      expect(printed, isNot(contains(notice)));
+      expect([...logged, ...stderrLines], isNot(contains(notice)));
     });
 
     test('a command that must stay quiet says nothing of it', () async {
@@ -336,7 +419,7 @@ flutter:
         equals(ExitCode.success.code),
       );
 
-      expect(printed, isNot(contains(notice)));
+      expect([...logged, ...stderrLines], isNot(contains(notice)));
     });
   });
 }

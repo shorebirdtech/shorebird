@@ -621,13 +621,24 @@ ${currentRunLogFile.absolute.path}
 
   /// [ShorebirdEnv.updaterServerNotice], for a command that does more than
   /// show help and does not have to stay quiet (see
-  /// [ShorebirdCommand.runsUpkeep]).
-  String? _updaterServerNotice(ArgResults topLevelResults) =>
-      _commandOf(topLevelResults) is ShorebirdCommand &&
-          !_onlyShowsHelp(topLevelResults) &&
-          _runsUpkeep(topLevelResults)
-      ? shorebirdEnv.updaterServerNotice
-      : null;
+  /// [ShorebirdCommand.runsUpkeep]). Null when shorebird.yaml cannot be read:
+  /// a command that needs it has said so.
+  String? _updaterServerNotice(ArgResults topLevelResults) {
+    if (_commandOf(topLevelResults) is! ShorebirdCommand ||
+        _onlyShowsHelp(topLevelResults) ||
+        !_runsUpkeep(topLevelResults)) {
+      return null;
+    }
+    try {
+      return shorebirdEnv.updaterServerNotice;
+      // Some malformed YAML throws an Error, and nothing here should change
+      // the outcome of the command the user ran.
+      // ignore: avoid_catches_without_on_clauses
+    } catch (error) {
+      logger.detail('Unable to read base_url from shorebird.yaml.\n$error');
+      return null;
+    }
+  }
 
   /// Whether [topLevelResults] only asks for help: `--help` anywhere, or a
   /// command that has subcommands and no default, which prints its usage.
