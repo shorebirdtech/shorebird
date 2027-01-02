@@ -316,10 +316,16 @@ void main() {
 
     test('that changes while it is refreshed is left as it is', () async {
       final files = await logInToBoth(workHasExpired: true);
-      const loggedOutAndIn = '{"accessToken":"someone else"}';
-      duringRefresh = () => files.work.writeAsStringSync(loggedOutAndIn);
-      await getAppError();
-      expect(files.work.readAsStringSync(), loggedOutAndIn);
+      final before = files.work.readAsStringSync();
+      for (final now in [
+        before.replaceAll(work, 'someone@else.dev'),
+        before.replaceAll('old/', 'newer/'),
+      ]) {
+        files.work.writeAsStringSync(before);
+        duringRefresh = () => files.work.writeAsStringSync(now);
+        await getAppError();
+        expect(files.work.readAsStringSync(), now);
+      }
     });
 
     test('that cannot be saved once refreshed is named in a warning', () async {
@@ -365,7 +371,7 @@ void main() {
     final login = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>
       ..remove('email');
     file.writeAsStringSync(jsonEncode(login));
-    expect((await getAppError()).message, contains('whose email is not known'));
+    expect((await getAppError()).message, contains('or your account may not'));
     expect(requests.map((request) => request.url.path), [
       '/api/v1/apps/$appId',
     ]);

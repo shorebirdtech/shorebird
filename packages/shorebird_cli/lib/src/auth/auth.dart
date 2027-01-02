@@ -1058,7 +1058,7 @@ class Auth {
     final environment = shorebirdEnv.hostedEnvironment;
     if (environment == null) return null;
     for (final (:path, :email) in accounts) {
-      if (email == null) continue;
+      if (email == null || path == credentialsFilePath) continue;
       if (_email case final inUse? when isSameEmail(email, inUse)) continue;
       final login = _readLogin(File(path));
       // Another process may have stored someone else's since.

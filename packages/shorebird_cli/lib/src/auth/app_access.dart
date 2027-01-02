@@ -3,7 +3,6 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import 'package:scoped_deps/scoped_deps.dart';
-import 'package:shorebird_cli/src/auth/account_messages.dart';
 import 'package:shorebird_cli/src/auth/auth.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 
@@ -104,7 +103,7 @@ class AppAccess {
             : await auth.fetchEmail();
         final other = await auth.findOtherAccountFor(appId: appId);
         return AppRefusal(
-          account: email ?? unknownAccount,
+          account: email ?? 'your account',
           other: other == null
               ? null
               : (email: other, howToUse: _howToUse(other)),
