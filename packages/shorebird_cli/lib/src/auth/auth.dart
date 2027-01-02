@@ -1058,10 +1058,13 @@ class Auth {
     final environment = shorebirdEnv.hostedEnvironment;
     if (environment == null) return null;
     for (final (:path, :email) in accounts) {
-      if (email == null || path == credentialsFilePath) continue;
+      if (email == null) continue;
       if (_email case final inUse? when isSameEmail(email, inUse)) continue;
       final login = _readLogin(File(path));
-      if (login == null) continue;
+      // Another process may have stored someone else's since.
+      if (login?.email != email || !_isForAuthService(login!.credentials)) {
+        continue;
+      }
       try {
         final app = await _buildCodePushClient(
           httpClient: _clientForStored(path, login).client,
@@ -1105,6 +1108,15 @@ class Auth {
         held = credentials;
       } on FileSystemException catch (error) {
         logger.detail('Could not save the login in $path: $error');
+        // With an email, only that is lost. Without, this is a refresh, and
+        // the file still holds the refresh token it replaced.
+        if (email == null) {
+          logger.warn(
+            'Could not save the refreshed login of '
+            '${login.email ?? 'an account'} to $path. You may need to run '
+            '${lightCyan.wrap('shorebird login')} for it again.',
+          );
+        }
       }
     }
 

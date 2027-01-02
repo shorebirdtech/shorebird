@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import 'package:mason_logger/mason_logger.dart';
 import 'package:scoped_deps/scoped_deps.dart';
+import 'package:shorebird_cli/src/auth/app_access.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/config/shorebird_yaml.dart';
@@ -395,6 +396,10 @@ Examples:
       (isJson ? _errorMessage(responseBody, response.statusCode) : null) ??
           'HTTP ${response.statusCode}',
     );
+    if (appAccess.explanationFor(_decodeObject(responseBody)?['code'])
+        case final explanation?) {
+      stderr.writeln(explanation);
+    }
     if (fieldsMadePost && response.statusCode == HttpStatus.methodNotAllowed) {
       stderr.writeln(
         'shorebird: Fields switch the default method to POST. For a GET '

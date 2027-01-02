@@ -3,8 +3,9 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 import 'package:scoped_deps/scoped_deps.dart';
+import 'package:shorebird_cli/src/auth/account_messages.dart';
 import 'package:shorebird_cli/src/auth/auth.dart';
-import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
+import 'package:shorebird_cli/src/shorebird_env.dart';
 
 /// The server's error code when an app does not exist, or the account that
 /// asked has no role in its organization. It does not say which.
@@ -25,26 +26,46 @@ AppAccess get appAccess => read(appAccessRef, orElse: AppAccess.new);
 /// Who was refused an app, and who could use it instead.
 class AppRefusal {
   /// Creates an [AppRefusal].
-  const AppRefusal({required this.account, this.otherAccount});
+  const AppRefusal({required this.account, this.other});
 
   /// What the refused request was authenticated with, such as the email of
   /// an account.
   final String account;
 
-  /// How to use another account logged in on this machine that can see the
-  /// app, naming it, or null when none can.
-  final String? otherAccount;
+  /// The email of another account logged in on this machine that can see the
+  /// app, and how to use it, or null when none can.
+  final ({String email, String howToUse})? other;
 
-  /// What to add to the server's own error.
-  String get explanation => ['Tried as $account.', ?otherAccount].join('\n');
+  /// Names the other account that can see the app and says how to use it, or
+  /// null when there is none.
+  String? get otherAccount => switch (other) {
+    (:final email, :final howToUse) =>
+      '$email, also logged in on this machine, can see it. $howToUse',
+    null => null,
+  };
+
+  /// What to add to the server's own error, whose code is [code].
+  String explanationFor(Object? code) => [
+    'Tried as $account.',
+    if (code == appPermissionsInsufficientCode)
+      // Who can see the app is known, not whose role is enough.
+      ?switch (other) {
+        (:final email, :final howToUse) =>
+          '$email, also logged in on this machine, can see the app too, and '
+              'may have another role. $howToUse',
+        null => null,
+      }
+    else
+      ?otherAccount,
+  ].join('\n');
 }
 
 /// Explains requests about an app that the server refused, for someone who
 /// may be using the wrong one of several accounts.
 ///
 /// [watch] notices a refusal as the response arrives, when it can still ask
-/// the server about the other accounts, and whatever reports the error looks
-/// it up with [refusalFor].
+/// the server about the other accounts, and whatever reports the error adds
+/// [explanationFor] it.
 class AppAccess {
   /// One check per app, as requests made together are refused together, and
   /// refreshing an account's login twice at once could end its session.
@@ -52,9 +73,10 @@ class AppAccess {
 
   AppRefusal? _latest;
 
-  /// The refusal behind [error], or null when it is some other error.
-  AppRefusal? refusalFor(CodePushException error) =>
-      _isRefusal(error.code) ? _latest : null;
+  /// What to add to an error of the server whose code is [code], or null when
+  /// it refused no app.
+  String? explanationFor(Object? code) =>
+      _isRefusal(code) ? _latest?.explanationFor(code) : null;
 
   static bool _isRefusal(Object? code) =>
       code == appNotFoundCode || code == appPermissionsInsufficientCode;
@@ -75,29 +97,31 @@ class AppAccess {
           account: "this job's GitHub Actions OIDC sign-in",
         );
       case CredentialKind.login || null:
-        final account = await auth.fetchEmail() ?? 'your account';
+        // Fetching the email stores it, so only a server of ours may say it: a
+        // project's shorebird.yaml can name any other.
+        final email = shorebirdEnv.hostedEnvironment == null
+            ? auth.email
+            : await auth.fetchEmail();
         final other = await auth.findOtherAccountFor(appId: appId);
         return AppRefusal(
-          account: account,
-          otherAccount: other == null ? null : _howToUse(other),
+          account: email ?? unknownAccount,
+          other: other == null
+              ? null
+              : (email: other, howToUse: _howToUse(other)),
         );
     }
   }
 
-  /// Says that [email] can see the app, and how to use it given how the
-  /// account in use was chosen: a choice for the folder would give way to
-  /// one named for the command or the shell.
-  static String _howToUse(String email) {
-    final how = switch (auth.namedAccount?.by) {
-      null =>
-        'To use it for this folder:\n'
-            '  shorebird account switch $email --local',
-      shorebirdAccountEnvVar =>
-        'To use it, set $shorebirdAccountEnvVar to $email.',
-      _ => 'To use it, pass --$accountOptionName $email.',
-    };
-    return '$email, also logged in on this machine, can see it. $how';
-  }
+  /// How to use the account with [email] instead of the one in use. A choice
+  /// for the folder would give way to one named for the command or the shell.
+  static String _howToUse(String email) => switch (auth.namedAccount?.by) {
+    null =>
+      'To use it for this folder:\n'
+          '  shorebird account switch $email --local',
+    shorebirdAccountEnvVar =>
+      'To use it, set $shorebirdAccountEnvVar to $email.',
+    _ => 'To use it, pass --$accountOptionName $email.',
+  };
 
   /// A client that sends requests with [client] and [check]s the app of each
   /// one the server refuses.
@@ -136,7 +160,13 @@ class _WatchingClient extends http.BaseClient {
 
   /// The app a request to [url] is about: `<id>` in `/api/v1/apps/<id>/...`.
   static String? _appId(Uri url) {
-    final segments = url.pathSegments;
+    final List<String> segments;
+    try {
+      segments = url.pathSegments;
+    } on FormatException {
+      // Such as `%FF`, which is not text, in a path given to `shorebird api`.
+      return null;
+    }
     final apps = segments.indexOf('apps');
     if (apps < 1 || segments[apps - 1] != 'v1') return null;
     return segments.elementAtOrNull(apps + 1);

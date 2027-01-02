@@ -968,13 +968,15 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
     required Iterable<ReleaseType> releaseTypes,
     required List<PublishedPatch> published,
   }) async {
+    // First, so that an app this account cannot see is not reported as a
+    // missing group.
+    final app = await codePushClientWrapper.getApp(appId: appId);
     final group = await _fetchPatchGroup(groupName);
     final targets = _resolvePatchGroupTargets(
       group: group,
       groupName: groupName,
       releaseTypes: releaseTypes,
     );
-    final app = await codePushClientWrapper.getApp(appId: appId);
     final stagingDir = Directory.systemTemp.createTempSync(
       'shorebird_patch_group_',
     );

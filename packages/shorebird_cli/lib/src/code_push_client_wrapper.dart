@@ -2194,8 +2194,8 @@ $name artifact already exists, continuing...''');
 
     if (error is CodePushException) {
       if (error.code case final apiCode?) logger.info('Error code: $apiCode');
-      if (appAccess.refusalFor(error) case final refusal?) {
-        logger.info(refusal.explanation);
+      if (appAccess.explanationFor(error.code) case final explanation?) {
+        logger.info(explanation);
       }
       throw ApiErrorExit(error, ExitCode.software.code);
     }

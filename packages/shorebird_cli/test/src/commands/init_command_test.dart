@@ -1799,19 +1799,19 @@ flavors:
               appId: any(named: 'appId'),
             ),
           ).thenAnswer((_) async => null);
-          const useOther = 'sam@acme.com can see it.';
-          for (final (otherAccount, hint) in [
+          const other = AppRefusal(
+            account: 'sam@personal.dev',
+            other: (email: 'sam@acme.com', howToUse: 'Use it.'),
+          );
+          for (final (refusal, hint) in [
             (
-              null,
+              const AppRefusal(account: 'sam@personal.dev'),
               '''Fix the app_id in shorebird.yaml, or run ${lightCyan.wrap('shorebird init --force')} to create a new app.''',
             ),
-            (useOther, useOther),
+            (other, other.otherAccount),
           ]) {
             when(() => appAccess.check(appId)).thenAnswer(
-              (_) async => AppRefusal(
-                account: 'sam@personal.dev',
-                otherAccount: otherAccount,
-              ),
+              (_) async => refusal,
             );
             await expectLater(
               runWithOverrides(command.run),

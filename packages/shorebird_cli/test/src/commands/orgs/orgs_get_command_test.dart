@@ -294,7 +294,7 @@ void main() {
         when(() => appAccess.check(appId)).thenAnswer(
           (_) async => const AppRefusal(
             account: 'sam@personal.dev',
-            otherAccount: 'sam@acme.com can see it.',
+            other: (email: 'sam@acme.com', howToUse: 'Use it.'),
           ),
         );
         expect(
@@ -305,7 +305,8 @@ void main() {
           () => logger.info(
             any(
               that: startsWith(
-                'Tried as sam@personal.dev.\nsam@acme.com can see it.\n',
+                'Tried as sam@personal.dev.\nsam@acme.com, also logged in on '
+                'this machine, can see it. Use it.\n',
               ),
             ),
           ),

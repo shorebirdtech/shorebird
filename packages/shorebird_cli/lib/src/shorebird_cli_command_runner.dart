@@ -451,7 +451,7 @@ class ShorebirdCliCommandRunner extends CompletionCommandRunner<int> {
                   failure?.hint ??
                   (apiError == null
                       ? null
-                      : appAccess.refusalFor(apiError)?.explanation),
+                      : appAccess.explanationFor(apiError.code)),
               apiCode: apiError?.code,
               details: apiError?.details,
               documentationUrl: apiError?.documentationUrl,

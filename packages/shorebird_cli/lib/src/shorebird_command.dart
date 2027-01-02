@@ -337,7 +337,7 @@ Valid platforms: $validPlatformNames''',
     JsonErrorCode code = JsonErrorCode.fetchFailed,
   }) {
     final fullMessage = '$message ${error.message}';
-    final hint = appAccess.refusalFor(error)?.explanation;
+    final hint = appAccess.explanationFor(error.code);
     if (isJsonMode) {
       emitJsonError(
         code: code,

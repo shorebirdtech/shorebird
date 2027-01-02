@@ -104,7 +104,7 @@ mixin OrganizationScopedCommand on ShorebirdCommand {
                 'organizations. Pass --${CommonArguments.orgIdArg.name} to '
                 'choose one.',
             hint: [
-              ?refusal?.explanation,
+              ?refusal?.explanationFor(appNotFoundCode),
               availableOrganizations(memberships),
             ].join('\n'),
           ),

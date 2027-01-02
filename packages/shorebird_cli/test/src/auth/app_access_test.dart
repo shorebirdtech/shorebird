@@ -50,6 +50,7 @@ void main() {
   /// The role refusal the releases of the app are answered with, if any.
   late bool roleIsTooLow;
   late List<http.Request> requests;
+  late void Function() duringRefresh;
 
   String tokenOf(http.BaseRequest request) =>
       request.headers['authorization']!.split(' ').last;
@@ -71,6 +72,7 @@ void main() {
     requests.add(request);
     if (request.url.host == 'auth.shorebird.dev') {
       final email = request.bodyFields['refresh_token']!.split('/').last;
+      duringRefresh();
       if (rejected.contains(email)) {
         return answer(400, {'error': 'invalid_grant'});
       }
@@ -137,8 +139,11 @@ void main() {
     final access = AppAccess();
     final shorebirdEnv = MockShorebirdEnv();
     when(() => shorebirdEnv.hostedUri).thenReturn(hostedUri);
+    // By host alone, as the real one does.
     when(() => shorebirdEnv.hostedEnvironment).thenReturn(
-      hostedUri == null ? productionEnvironment : null,
+      hostedUri == null || hostedUri!.host == 'api.shorebird.dev'
+          ? productionEnvironment
+          : null,
     );
     when(
       () => shorebirdEnv.authServiceUri,
@@ -202,6 +207,7 @@ void main() {
     rejected = {};
     roleIsTooLow = false;
     requests = [];
+    duringRefresh = () {};
     output = [];
     logger = MockShorebirdLogger();
     final progress = MockProgress();
@@ -211,6 +217,7 @@ void main() {
     when(() => logger.progress(any())).thenReturn(progress);
     when(() => logger.info(any())).thenAnswer(record);
     when(() => logger.err(any())).thenAnswer(record);
+    when(() => logger.warn(any())).thenAnswer(record);
   });
 
   group('an app that is not found', () {
@@ -271,7 +278,61 @@ void main() {
     });
   });
 
+  test(
+    'the accounts are not asked where GitHub Actions OIDC is used',
+    () async {
+      final auth = MockAuth();
+      when(
+        () => auth.credentialKind,
+      ).thenReturn(CredentialKind.gitHubActionsOidc);
+      final refusal = await runScoped(
+        () => AppAccess().check(appId),
+        values: {authRef.overrideWith(() => auth)},
+      );
+      expect(refusal.account, contains('GitHub Actions OIDC'));
+      expect(refusal.otherAccount, isNull);
+      verifyNever(() => auth.findOtherAccountFor(appId: any(named: 'appId')));
+    },
+  );
+
   group("another account's login", () {
+    test('is sent only to the https address of our server', () async {
+      hostedUri = Uri.parse('http://api.shorebird.dev:8080');
+      await logInToBoth();
+      await getAppError();
+      final request = requests.singleWhere(
+        (request) => tokenOf(request) == 'old/$work',
+      );
+      expect(request.url.origin, 'https://api.shorebird.dev');
+    });
+
+    test('is not one for the account in use in another file', () async {
+      store(personal, isFirst: true);
+      store(personal.toUpperCase());
+      await run(() async => auth.switchAccount(personal));
+      await getAppError();
+      expect(askedAs(), ['old/$personal']);
+    });
+
+    test('that changes while it is refreshed is left as it is', () async {
+      final files = await logInToBoth(workHasExpired: true);
+      const loggedOutAndIn = '{"accessToken":"someone else"}';
+      duringRefresh = () => files.work.writeAsStringSync(loggedOutAndIn);
+      await getAppError();
+      expect(files.work.readAsStringSync(), loggedOutAndIn);
+    });
+
+    test('that cannot be saved once refreshed is named in a warning', () async {
+      final files = await logInToBoth(workHasExpired: true);
+      // A directory where the new login is first written.
+      Directory('${files.work.path}.$pid.tmp').createSync();
+      await getAppError();
+      expect(
+        output,
+        contains(startsWith('Could not save the refreshed login of $work')),
+      );
+    });
+
     test('is refreshed in its own file', () async {
       final files = await logInToBoth(workHasExpired: true);
       final before = files.personal.readAsStringSync();
@@ -296,6 +357,29 @@ void main() {
       expect('${error.message} ${error.hint}', isNot(contains(work)));
       expect(files.work.readAsStringSync(), before);
     });
+  });
+
+  test('a server that is not ours cannot say whose login it is', () async {
+    hostedUri = Uri.parse('https://example.com');
+    final file = store(personal, isFirst: true);
+    final login = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>
+      ..remove('email');
+    file.writeAsStringSync(jsonEncode(login));
+    expect((await getAppError()).message, contains('whose email is not known'));
+    expect(requests.map((request) => request.url.path), [
+      '/api/v1/apps/$appId',
+    ]);
+  });
+
+  test('a refusal at a path that is not text is passed on', () async {
+    final client = AppAccess().watch(
+      MockClient((_) async => http.Response('no', HttpStatus.notFound)),
+    );
+    addTearDown(client.close);
+    for (final path in ['apps/%FF', 'apps', 'apps/$appId']) {
+      final url = Uri.parse('https://api.shorebird.dev/api/v1/$path');
+      expect((await client.get(url)).body, 'no');
+    }
   });
 
   group('a command refused an app', () {
@@ -339,6 +423,20 @@ $work, also logged in on this machine, can see it. To use it for this folder:
       await logInToBoth();
       await expectLater(listReleases(), exitsWithCode(ExitCode.software));
       expect(output.last, 'Tried as $personal.');
+    });
+
+    test('does not say that another role is enough', () async {
+      members = {personal, work};
+      roleIsTooLow = true;
+      await logInToBoth();
+      await expectLater(listReleases(), exitsWithCode(ExitCode.software));
+      expect(
+        output.last,
+        startsWith(
+          'Tried as $personal.\n$work, also logged in on this machine, can '
+          'see the app too, and may have another role. To use it ',
+        ),
+      );
     });
 
     test('asks once for requests refused together', () async {
