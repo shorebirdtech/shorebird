@@ -96,8 +96,7 @@ class AppAccess {
           account: "this job's GitHub Actions OIDC sign-in",
         );
       case CredentialKind.login || null:
-        // Fetching the email stores it, so only a server of ours may say it: a
-        // project's shorebird.yaml can name any other.
+        // Fetching the email stores it, so only a server of ours may say it.
         final email = shorebirdEnv.hostedEnvironment == null
             ? auth.email
             : await auth.fetchEmail();

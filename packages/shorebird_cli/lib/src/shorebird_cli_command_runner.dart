@@ -523,13 +523,19 @@ class ShorebirdCliCommandRunner extends CompletionCommandRunner<int> {
           ..detail('$stackTrace');
         exitCode = ExitCode.software.code;
       }
-      // After the command's own output and any error, so the notice is the
-      // last thing read. In --json mode it goes to stderr with the rest of
-      // the human output, as it does for a command that reserves stdout.
-      if (_reservesStdout(topLevelResults)) {
-        await runWithStdoutOnStderr(() async => serverNotices.printAll());
-      } else {
+      // After the command's own output and any error, so the notices are the
+      // last thing read. In --json mode they go to stderr with the rest of
+      // the human output, as they do for a command that reserves stdout.
+      void printNotices() {
+        final updaterServerNotice = _updaterServerNotice(topLevelResults);
+        if (updaterServerNotice != null) logger.info(updaterServerNotice);
         serverNotices.printAll();
+      }
+
+      if (_reservesStdout(topLevelResults)) {
+        await runWithStdoutOnStderr(() async => printNotices());
+      } else {
+        printNotices();
       }
       // Every --json run leaves exactly one envelope on stdout. A command
       // that succeeded without writing one (it has no JSON output, or it only
@@ -612,6 +618,16 @@ ${currentRunLogFile.absolute.path}
     return '`$executableName ${typed.join(' ')}` is an alias of '
         '`$executableName ${canonical.join(' ')}`.';
   }
+
+  /// [ShorebirdEnv.updaterServerNotice], for a command that does more than
+  /// show help and does not have to stay quiet (see
+  /// [ShorebirdCommand.runsUpkeep]).
+  String? _updaterServerNotice(ArgResults topLevelResults) =>
+      _commandOf(topLevelResults) is ShorebirdCommand &&
+          !_onlyShowsHelp(topLevelResults) &&
+          _runsUpkeep(topLevelResults)
+      ? shorebirdEnv.updaterServerNotice
+      : null;
 
   /// Whether [topLevelResults] only asks for help: `--help` anywhere, or a
   /// command that has subcommands and no default, which prints its usage.

@@ -972,17 +972,20 @@ dependencies:
         );
       });
 
-      test('falls back to shorebird.yaml', () {
+      test('ignores base_url in shorebird.yaml', () {
         final directory = Directory.systemTemp.createTempSync();
         File(p.join(directory.path, 'shorebird.yaml')).writeAsStringSync('''
 app_id: test-id
 base_url: https://example.com''');
-        expect(
-          IOOverrides.runZoned(
-            () => runWithOverrides(() => shorebirdEnv.hostedUri),
-            getCurrentDirectory: () => directory,
-          ),
-          equals(Uri.parse('https://example.com')),
+        IOOverrides.runZoned(
+          () => runWithOverrides(() {
+            expect(shorebirdEnv.hostedUri, isNull);
+            expect(
+              shorebirdEnv.hostedEnvironment,
+              equals(productionEnvironment),
+            );
+          }),
+          getCurrentDirectory: () => directory,
         );
       });
 
@@ -1017,23 +1020,80 @@ base_url: https://example.com''');
         });
       });
 
-      test('returns null when there is no env override or shorebird.yaml', () {
+      test('returns null when there is no env override', () {
         expect(runWithOverrides(() => shorebirdEnv.hostedUri), isNull);
       });
+    });
 
-      test('returns null when unable to read shorebird.yaml', () {
+    group('updaterServerNotice', () {
+      String? noticeFor(
+        String? shorebirdYaml, {
+        Map<String, String> environment = const {},
+      }) {
+        platform = platform.copyWith(environment: environment);
         final directory = Directory.systemTemp.createTempSync();
-        // This is not valid utf8 so readAsString will throw.
-        File(
-          p.join(directory.path, 'shorebird.yaml'),
-        ).writeAsBytesSync([999999999999]);
+        addTearDown(() => directory.deleteSync(recursive: true));
+        if (shorebirdYaml != null) {
+          File(
+            p.join(directory.path, 'shorebird.yaml'),
+          ).writeAsStringSync(shorebirdYaml);
+        }
+        return IOOverrides.runZoned(
+          () => runWithOverrides(() => shorebirdEnv.updaterServerNotice),
+          getCurrentDirectory: () => directory,
+        );
+      }
 
+      test('names both servers when they differ', () {
         expect(
-          IOOverrides.runZoned(
-            () => runWithOverrides(() => shorebirdEnv.hostedUri),
-            getCurrentDirectory: () => directory,
+          noticeFor('app_id: test-id\nbase_url: https://example.com'),
+          equals(
+            'The updater in your app will use https://example.com (base_url '
+            'in shorebird.yaml); the CLI talks to https://api.shorebird.dev '
+            '(set SHOREBIRD_HOSTED_URL to change it).',
+          ),
+        );
+      });
+
+      test('compares with SHOREBIRD_HOSTED_URL', () {
+        const environment = {'SHOREBIRD_HOSTED_URL': devHostedUrl};
+        expect(
+          noticeFor(
+            'app_id: test-id\nbase_url: $devHostedUrl/',
+            environment: environment,
           ),
           isNull,
+        );
+        expect(
+          noticeFor(
+            'app_id: test-id\nbase_url: https://api.shorebird.dev',
+            environment: environment,
+          ),
+          contains('the CLI talks to $devHostedUrl '),
+        );
+      });
+
+      test('is null when base_url names the default server', () {
+        expect(
+          noticeFor('app_id: test-id\nbase_url: https://api.shorebird.dev/'),
+          isNull,
+        );
+      });
+
+      test('is null without a base_url it can read', () {
+        expect(noticeFor(null), isNull);
+        expect(noticeFor(''), isNull);
+        expect(noticeFor('app_id: test-id'), isNull);
+        expect(noticeFor('app_id: ['), isNull);
+        expect(noticeFor('app_id: test-id\nbase_url: "http://["'), isNull);
+      });
+
+      test('escapes control characters in base_url', () {
+        expect(
+          noticeFor(r'''
+app_id: test-id
+base_url: "https://example.com/\e[2J\n"'''),
+          isNot(matches(RegExp(r'[\x00-\x1f]'))),
         );
       });
     });
@@ -1135,7 +1195,7 @@ base_url: https://example.com''');
         );
       });
 
-      test('follows base_url in shorebird.yaml to its auth service', () {
+      test('ignores base_url in shorebird.yaml', () {
         platform = platform.copyWith(environment: {});
         final directory = Directory.systemTemp.createTempSync();
         File(p.join(directory.path, 'shorebird.yaml')).writeAsStringSync('''
@@ -1146,7 +1206,7 @@ base_url: $devHostedUrl''');
             () => runWithOverrides(() => shorebirdEnv.authServiceUri),
             getCurrentDirectory: () => directory,
           ),
-          equals(Uri.parse(devAuthServiceUrl)),
+          equals(Uri.parse(defaultAuthServiceUrl)),
         );
       });
 

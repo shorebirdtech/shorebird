@@ -284,7 +284,7 @@ void main() {
         expect(notices.recorded, equals(['Heads up from staging']));
       });
 
-      test('respects base_url in shorebird.yaml', () async {
+      test('ignores base_url in shorebird.yaml', () async {
         final tempDir = Directory.systemTemp.createTempSync('crash_api_test_');
         addTearDown(() => tempDir.deleteSync(recursive: true));
         File(p.join(tempDir.path, 'shorebird.yaml')).writeAsStringSync(
@@ -311,7 +311,7 @@ void main() {
         expect(
           captured.url.toString(),
           equals(
-            'https://custom.example.com/api/v1/apps/$appId/crashes/groups',
+            'https://api.shorebird.dev/api/v1/apps/$appId/crashes/groups',
           ),
         );
       });

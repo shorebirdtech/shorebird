@@ -14,6 +14,15 @@ import 'dart:io';
 const updateTimeout = Duration(minutes: 3);
 const bootTimeout = Duration(minutes: 1);
 
+/// The server under test. Every command runs with SHOREBIRD_HOSTED_URL set to
+/// it, and [_init] points the app's updater at it with `base_url`.
+final _hostedUrl =
+    Platform.environment['SHOREBIRD_HOSTED_URL'] ??
+    'https://api-dev.shorebird.dev';
+
+/// The environment every command runs with.
+final shorebirdEnvironment = {'SHOREBIRD_HOSTED_URL': _hostedUrl};
+
 /// The rows of the report's table, one per check.
 final results = <String>[];
 
@@ -48,12 +57,17 @@ Future<void> runE2e({
       // Each run mints its apps; delete them so the e2e account's app list
       // stays flat (see patch_e2e.dart).
       print('Deleting e2e app $appId');
-      final result = await Process.run('shorebird', [
-        'api',
-        '-X',
-        'DELETE',
-        'apps/$appId',
-      ], runInShell: Platform.isWindows);
+      final result = await Process.run(
+        'shorebird',
+        [
+          'api',
+          '-X',
+          'DELETE',
+          'apps/$appId',
+        ],
+        environment: shorebirdEnvironment,
+        runInShell: Platform.isWindows,
+      );
       if (result.exitCode != 0) {
         print('⚠️  Failed to delete e2e app $appId: ${result.stderr}');
       }
@@ -227,11 +241,8 @@ Future<String> _init(Directory project, {String? displayName}) async {
       '-v',
     ]),
   );
-  final hostedUrl =
-      Platform.environment['SHOREBIRD_HOSTED_URL'] ??
-      'https://api-dev.shorebird.dev';
   final shorebirdYaml = File('${project.path}/shorebird.yaml')
-    ..writeAsStringSync('base_url: $hostedUrl\n', mode: FileMode.append);
+    ..writeAsStringSync('base_url: $_hostedUrl\n', mode: FileMode.append);
   final appId = RegExp(
     r'app_id: (\S+)',
   ).firstMatch(shorebirdYaml.readAsStringSync())!.group(1)!;
@@ -533,6 +544,7 @@ Future<void> sh(Directory dir, String executable, List<String> args) async {
     executable,
     args,
     workingDirectory: dir.path,
+    environment: shorebirdEnvironment,
     mode: ProcessStartMode.inheritStdio,
     // Finds shorebird.bat and flutter.bat.
     runInShell: Platform.isWindows,
