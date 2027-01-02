@@ -434,6 +434,7 @@ void main() {
           ['account', 'list'],
           ['account', 'switch', work],
           ['logout', work],
+          ['auth', 'status'],
         ]) {
           test('is named by Shorebird for ${args.join(' ')}', () async {
             expect(await shorebird(args), equals(0));
