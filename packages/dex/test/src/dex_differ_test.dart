@@ -1,4 +1,5 @@
 // cspell:words Lcom Ljava LGreeter LFoo LPayloads
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -806,6 +807,64 @@ void main() {
         final result = differ.diff(baseWithCode, pathWithCode);
         expect(result.isSafe, isTrue);
         expect(result.safeDifferences, isNotEmpty);
+      });
+    });
+
+    group('annotation and static value comparison', () {
+      // Parses annotated.dex with the constant [from] overwritten by [to],
+      // which has to be as long. The source uses each of these strings once.
+      DexFile parseWithConstant(String from, String to) {
+        final bytes = File(
+          p.join(dexFixturesPath, 'annotated.dex'),
+        ).readAsBytesSync();
+        final text = latin1.decode(bytes);
+        final at = text.indexOf('$from\u0000');
+        expect(at, isNonNegative);
+        expect(text.indexOf('$from\u0000', at + 1), -1);
+        expect(to, hasLength(from.length));
+        return parser.parse(bytes..setAll(at, latin1.encode(to)));
+      }
+
+      test('equal annotations and static values are no difference', () {
+        final result = differ.diff(
+          parseDexFixture('annotated.dex'),
+          parseDexFixture('annotated.dex'),
+        );
+        expect(result.differences, isEmpty);
+      });
+
+      for (final (where, from, to) in [
+        ('a nested annotation', 'inner', 'outer'),
+        ('a field annotation', 'on field', 'on yield'),
+        ('a method annotation', 'on method', 'on mother'),
+        ('a parameter annotation', 'on parameter', 'on perimeter'),
+      ]) {
+        test('a changed value in $where is breaking', () {
+          final result = differ.diff(
+            parseDexFixture('annotated.dex'),
+            parseWithConstant(from, to),
+          );
+          expect(
+            result.differences.single.kind,
+            DexDifferenceKind.annotationsChanged,
+          );
+          expect(result.isSafe, isFalse);
+        });
+      }
+
+      test('a changed static field value is breaking', () {
+        final result = differ.diff(
+          parseDexFixture('annotated.dex'),
+          parseWithConstant(
+            'caf\u00c3\u00a9 \u00e2\u0082\u00ac5',
+            'decaf 1234',
+          ),
+        );
+        expect(
+          result.differences.single.kind,
+          DexDifferenceKind.staticValuesChanged,
+        );
+        expect(result.isSafe, isFalse);
       });
     });
 
