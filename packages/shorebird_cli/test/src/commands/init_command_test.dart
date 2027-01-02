@@ -9,6 +9,7 @@ import 'package:platform/testing.dart';
 import 'package:pubspec_parse/pubspec_parse.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/android_sdk.dart';
+import 'package:shorebird_cli/src/auth/app_access.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/commands/init_command.dart';
 import 'package:shorebird_cli/src/config/config.dart';
@@ -45,6 +46,7 @@ environment:
     const organizationId = 123;
 
     late AndroidSdk androidSdk;
+    late AppAccess appAccess;
     late ArgResults argResults;
     late Doctor doctor;
     late Gradlew gradlew;
@@ -68,6 +70,7 @@ environment:
         body,
         values: {
           androidSdkRef.overrideWith(() => androidSdk),
+          appAccessRef.overrideWith(() => appAccess),
           codePushClientWrapperRef.overrideWith(() => codePushClientWrapper),
           doctorRef.overrideWith(() => doctor),
           gradlewRef.overrideWith(() => gradlew),
@@ -91,6 +94,7 @@ environment:
 
     setUp(() {
       androidSdk = MockAndroidSdk();
+      appAccess = MockAppAccess();
       argResults = MockArgResults();
       doctor = MockDoctor();
       gradlew = MockGradlew();
@@ -1795,16 +1799,29 @@ flavors:
               appId: any(named: 'appId'),
             ),
           ).thenAnswer((_) async => null);
-
-          await expectLater(
-            runWithOverrides(command.run),
-            completion(equals(ExitCode.software.code)),
-          );
-          verify(
-            () => logger.info(
+          const useOther = 'sam@acme.com can see it.';
+          for (final (otherAccount, hint) in [
+            (
+              null,
               '''Fix the app_id in shorebird.yaml, or run ${lightCyan.wrap('shorebird init --force')} to create a new app.''',
             ),
-          ).called(1);
+            (useOther, useOther),
+          ]) {
+            when(() => appAccess.check(appId)).thenAnswer(
+              (_) async => AppRefusal(
+                account: 'sam@personal.dev',
+                otherAccount: otherAccount,
+              ),
+            );
+            await expectLater(
+              runWithOverrides(command.run),
+              completion(equals(ExitCode.software.code)),
+            );
+            verify(
+              () => logger.err(any(that: contains('sam@personal.dev may not'))),
+            ).called(1);
+            verify(() => logger.info(hint)).called(1);
+          }
         });
 
         test('does not blame app_id when the lookup itself fails', () async {

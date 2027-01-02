@@ -9,6 +9,7 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:meta/meta.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/api_error_exit.dart';
+import 'package:shorebird_cli/src/auth/app_access.dart';
 import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
 import 'package:shorebird_cli/src/extensions/arg_results.dart';
@@ -329,16 +330,19 @@ Valid platforms: $validPlatformNames''',
   /// the `--json` error envelope (whose `code` is [code]), and as extra lines
   /// otherwise. This lets a caller tell, for example, a plan that lacks a
   /// feature (`shorebird_plan_insufficient_tier`) from a missing resource.
+  /// When an app was refused, also says which account was (see [AppAccess]).
   int reportApiError(
     CodePushException error, {
     required String message,
     JsonErrorCode code = JsonErrorCode.fetchFailed,
   }) {
     final fullMessage = '$message ${error.message}';
+    final hint = appAccess.refusalFor(error)?.explanation;
     if (isJsonMode) {
       emitJsonError(
         code: code,
         message: fullMessage,
+        hint: hint,
         apiCode: error.code,
         details: error.details,
         documentationUrl: error.documentationUrl,
@@ -347,6 +351,7 @@ Valid platforms: $validPlatformNames''',
       logger.err(fullMessage);
       if (error.details case final details?) logger.info(details);
       if (error.code case final apiCode?) logger.info('Error code: $apiCode');
+      if (hint != null) logger.info(hint);
     }
     return ExitCode.software.code;
   }

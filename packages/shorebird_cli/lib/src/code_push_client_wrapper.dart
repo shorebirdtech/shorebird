@@ -16,6 +16,7 @@ import 'package:shorebird_cli/src/api_error_exit.dart';
 import 'package:shorebird_cli/src/archive/directory_archive.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
 import 'package:shorebird_cli/src/asset_patching/asset_patch_planner.dart';
+import 'package:shorebird_cli/src/auth/app_access.dart';
 import 'package:shorebird_cli/src/auth/auth.dart';
 import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/deployment_track.dart';
@@ -114,7 +115,7 @@ ScopedRef<CodePushClientWrapper> codePushClientWrapperRef = create(
 CodePushClientWrapper buildCodePushClientWrapper() {
   return CodePushClientWrapper(
     codePushClient: CodePushClient(
-      httpClient: auth.client,
+      httpClient: appAccess.watch(auth.client),
       hostedUri: shorebirdEnv.hostedUri,
       customHeaders: {'x-cli-version': packageVersion},
       onNotice: serverNotices.add,
@@ -761,14 +762,16 @@ class CodePushClientWrapper {
   Future<AppMetadata> getApp({required String appId}) async {
     final app = await maybeGetApp(appId: appId);
     if (app == null) {
+      final refusal = await appAccess.check(appId);
       throw CommandError(
         message:
-            'Could not find app with id: "$appId". This app may not exist or '
-            'you may not have permission to view it.',
+            'Could not find app with id: "$appId". It may not exist, or '
+            '${refusal.account} may not have access to it.',
         hint:
+            refusal.otherAccount ??
             "Check the app ID: app_id in shorebird.yaml (or the flavor's "
-            'entry under flavors:), or the one passed with --app-id. Run '
-            '`shorebird apps list` to see the apps you can access.',
+                'entry under flavors:), or the one passed with --app-id. Run '
+                '`shorebird apps list` to see the apps you can access.',
         exitCode: ExitCode.software,
       );
     }
@@ -2191,6 +2194,9 @@ $name artifact already exists, continuing...''');
 
     if (error is CodePushException) {
       if (error.code case final apiCode?) logger.info('Error code: $apiCode');
+      if (appAccess.refusalFor(error) case final refusal?) {
+        logger.info(refusal.explanation);
+      }
       throw ApiErrorExit(error, ExitCode.software.code);
     }
     throw ProcessExit(ExitCode.software.code);

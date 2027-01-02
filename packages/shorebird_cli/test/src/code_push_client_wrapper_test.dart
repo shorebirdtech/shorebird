@@ -12,6 +12,7 @@ import 'package:platform/testing.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/api_error_exit.dart';
 import 'package:shorebird_cli/src/asset_patching/asset_patch_planner.dart';
+import 'package:shorebird_cli/src/auth/app_access.dart';
 import 'package:shorebird_cli/src/auth/auth.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/deployment_track.dart';
@@ -196,6 +197,7 @@ void main() {
     );
 
     late CodePushClient codePushClient;
+    late AppAccess appAccess;
     late Ditto ditto;
     late ShorebirdLogger logger;
     late ShorebirdEnv shorebirdEnv;
@@ -209,6 +211,7 @@ void main() {
       return runScoped(
         body,
         values: {
+          appAccessRef.overrideWith(() => appAccess),
           dittoRef.overrideWith(() => ditto),
           loggerRef.overrideWith(() => logger),
           platformRef.overrideWith(() => platform),
@@ -242,6 +245,10 @@ void main() {
 
     setUp(() {
       codePushClient = MockCodePushClient();
+      appAccess = MockAppAccess();
+      when(
+        () => appAccess.check(any()),
+      ).thenAnswer((_) async => const AppRefusal(account: 'sam@acme.com'));
       ditto = MockDitto();
       logger = MockShorebirdLogger();
       platform = TestNativePlatform(

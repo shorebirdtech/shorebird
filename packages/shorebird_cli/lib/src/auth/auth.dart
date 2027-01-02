@@ -1017,32 +1017,7 @@ class Auth {
       final file = File(path);
       final login = _readLogin(file);
       if (login == null) continue;
-      var held = login.credentials;
-      // Whether the file still holds this login. Another process may have
-      // refreshed it, or stored someone else's, meanwhile.
-      bool isUnchanged() {
-        final now = _readLogin(file);
-        return now != null &&
-            now.email == null &&
-            now.credentials.accessToken == held.accessToken;
-      }
-
-      void store(oauth2.Credentials credentials, {String? email}) {
-        if (!isUnchanged()) return;
-        try {
-          _replaceFile(path, _encodeLogin(credentials, email: email));
-          held = credentials;
-        } on FileSystemException catch (error) {
-          logger.detail('Could not save the login in $path: $error');
-        }
-      }
-
-      final client = oauth2.Client(
-        held,
-        identifier: shorebird_oauth.shorebirdCliClientId,
-        httpClient: _httpClient,
-        onCredentialsRefreshed: store,
-      );
+      final (:client, :isUnchanged, :store) = _clientForStored(path, login);
       try {
         final user = await _buildCodePushClient(
           httpClient: client,
@@ -1072,6 +1047,77 @@ class Auth {
       login == null ? _oauthClient = null : _useLogin(login);
     }
     return allNamed;
+  }
+
+  /// The email of an account logged in on this machine, other than the one
+  /// in use, that can see the app with [appId], or null when none can or
+  /// there is no telling, such as when its login has expired.
+  Future<String?> findOtherAccountFor({required String appId}) async {
+    // A project's shorebird.yaml can name any server. That one gets the
+    // account in use, never every login on this machine.
+    final environment = shorebirdEnv.hostedEnvironment;
+    if (environment == null) return null;
+    for (final (:path, :email) in accounts) {
+      if (email == null || path == credentialsFilePath) continue;
+      if (_email case final inUse? when isSameEmail(email, inUse)) continue;
+      final login = _readLogin(File(path));
+      if (login == null) continue;
+      try {
+        final app = await _buildCodePushClient(
+          httpClient: _clientForStored(path, login).client,
+          hostedUri: Uri.parse(environment.hostedUrl),
+        ).getApp(appId: appId);
+        if (app != null) return email;
+      } on Exception catch (error) {
+        logger.detail('Could not tell whether $email can see $appId: $error');
+      }
+    }
+    return null;
+  }
+
+  /// A client that sends [login], stored in the file at [path], whichever
+  /// account is in use, and stores each refresh there.
+  ///
+  /// `isUnchanged` says whether the file still holds the login: another
+  /// process may have refreshed it, or stored someone else's, meanwhile.
+  /// `store` replaces it while it does.
+  ({
+    oauth2.Client client,
+    bool Function() isUnchanged,
+    void Function(oauth2.Credentials credentials, {String? email}) store,
+  })
+  _clientForStored(String path, _StoredLogin login) {
+    var held = login.credentials;
+    bool isUnchanged() {
+      final now = _readLogin(File(path));
+      return now != null &&
+          now.email == login.email &&
+          now.credentials.accessToken == held.accessToken;
+    }
+
+    void store(oauth2.Credentials credentials, {String? email}) {
+      if (!isUnchanged()) return;
+      try {
+        _replaceFile(
+          path,
+          _encodeLogin(credentials, email: email ?? login.email),
+        );
+        held = credentials;
+      } on FileSystemException catch (error) {
+        logger.detail('Could not save the login in $path: $error');
+      }
+    }
+
+    return (
+      client: oauth2.Client(
+        held,
+        identifier: shorebird_oauth.shorebirdCliClientId,
+        httpClient: _httpClient,
+        onCredentialsRefreshed: store,
+      ),
+      isUnchanged: isUnchanged,
+      store: store,
+    );
   }
 
   /// Whether the auth service says [client]'s login will not work again,
