@@ -521,6 +521,8 @@ void main() {
 
       test('is kept when the API finds no user', () async {
         apiFindsNoUser = true;
+        // Even if the auth service would say it no longer works.
+        answerRefreshWith(400, {'error': 'invalid_grant'});
         loginAs = personal;
         expect(await shorebird(['login']), equals(ExitCode.tempFail.code));
         expect(primary.existsSync(), isTrue);
