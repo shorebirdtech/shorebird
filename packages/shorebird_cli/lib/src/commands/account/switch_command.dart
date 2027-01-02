@@ -78,7 +78,7 @@ class AccountSwitchCommand extends ShorebirdCommand {
     }
 
     // Accounts are chosen by email, which an older CLI may not have stored.
-    await auth.fetchEmail();
+    await auth.nameStoredLogins();
     final accounts = auth.accounts;
     final emails = [for (final account in accounts) ?account.email];
     final String target;

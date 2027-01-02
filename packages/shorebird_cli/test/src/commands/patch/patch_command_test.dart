@@ -867,6 +867,19 @@ void main() {
         });
       });
 
+      test('names the account when several are logged in', () async {
+        when(() => auth.credentialKind).thenReturn(CredentialKind.login);
+        when(() => auth.fetchEmail()).thenAnswer((_) async => 'sam@acme.com');
+        when(() => auth.accounts).thenReturn([
+          (path: 'a', email: 'sam@acme.com'),
+          (path: 'b', email: 'sam@personal.dev'),
+        ]);
+        await runWithOverrides(command.run);
+        verify(
+          () => logger.info(any(that: contains('Using account'))),
+        ).called(1);
+      });
+
       test("sends HEAD's SHA as the key on a clean tree", () async {
         stubCleanCheckout();
 

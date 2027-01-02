@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io' hide Platform;
 
 import 'package:http/http.dart' as http;
@@ -48,6 +49,7 @@ void main() {
     late ShorebirdEnv shorebirdEnv;
     late List<String> output;
     late String loginAs;
+    late Exception? apiError;
 
     setUpAll(() {
       registerFallbackValue(Uri());
@@ -81,13 +83,14 @@ void main() {
                 final token =
                     (httpClient! as oauth2.Client).credentials.accessToken;
                 final client = MockCodePushClient();
-                when(client.getCurrentUser).thenAnswer(
-                  (_) async => PrivateUser(
+                when(client.getCurrentUser).thenAnswer((_) async {
+                  if (apiError case final error?) throw error;
+                  return PrivateUser(
                     id: 1,
                     email: token.split(' ').last,
                     jwtIssuer: 'https://auth.shorebird.dev',
-                  ),
-                );
+                  );
+                });
                 return client;
               },
               obtainCredentialsViaLoopbackLogin:
@@ -171,6 +174,7 @@ void main() {
       config = makeFolder('config');
       folder = makeFolder('home');
       environment = {};
+      apiError = null;
       output = [];
       httpClient = MockHttpClient();
       when(
@@ -254,32 +258,127 @@ void main() {
       expect(await used(account: work), equals(work));
     });
 
-    test('an old login with no email is listed when it cannot be learned '
-        'with an API key set', () async {
-      File(
-        p.join(config.path, 'credentials-v2.json'),
-      ).writeAsStringSync(credentialsFor(work).toJson());
-      environment = {shorebirdTokenEnvVar: 'sb_api_key'};
-      expect(await shorebird(['account', 'list']), equals(0));
-      expect(said(), contains(unknownAccount));
-      expect(
-        await shorebird(['account', 'switch', work]),
-        equals(ExitCode.usage.code),
-      );
-      expect(said(), contains('Could not find out whose login'));
-    });
+    group('an old login with no email', () {
+      late File primary;
 
-    test('--account points at a way to name an old login', () async {
-      File(
-        p.join(config.path, 'credentials-v2.json'),
-      ).writeAsStringSync(credentialsFor(work).toJson());
-      await inProcess(() async {
-        expect(auth.isAuthenticated, isFalse);
+      setUp(() {
+        primary = File(p.join(config.path, 'credentials-v2.json'))
+          ..writeAsStringSync(credentialsFor(work).toJson());
+      });
+
+      void answerRefreshWith(int status, Object body) =>
+          when(
+            () => httpClient.post(
+              any(),
+              headers: any(named: 'headers'),
+              body: any(named: 'body'),
+            ),
+          ).thenAnswer(
+            (_) async => http.Response(
+              jsonEncode(body),
+              status,
+              headers: {'content-type': 'application/json'},
+            ),
+          );
+
+      test('is not stored twice by a login that names it', () async {
+        environment = {shorebirdAccountEnvVar: work};
+        expect(await used(), isNull);
+
+        await logIn(work);
+
+        await shorebird(['account', 'list']);
+        expect(output, hasLength(1));
+        await shorebird(['logout', work]);
+        environment = {};
+        expect(await used(), isNull);
+        expect(primary.existsSync(), isFalse);
+      });
+
+      test('is found by the command the error suggests', () async {
+        environment = {shorebirdAccountEnvVar: work};
+        await inProcess(() async {
+          expect(
+            auth.unavailableCredentialsReason?.hint,
+            contains('Run `shorebird account list`'),
+          );
+        });
+        expect(await shorebird(['account', 'list']), equals(0));
+        expect(said(), contains(work));
+        expect(said(), isNot(contains('not logged in')));
+        expect(await used(), equals(work));
+      });
+
+      test('in a legacy file is found by name', () async {
+        primary.deleteSync();
+        final legacy = File(p.join(config.path, 'credentials.json'))
+          ..writeAsStringSync(
+            jsonEncode({
+              'accessToken': {
+                'data': 'at $work',
+                'expiry': DateTime.now()
+                    .add(const Duration(minutes: 10))
+                    .toUtc()
+                    .toIso8601String(),
+              },
+              'refreshToken': 'rt $work',
+            }),
+          );
+        environment = {shorebirdAccountEnvVar: work};
+        expect(await shorebird(['account', 'list']), equals(0));
+        expect(legacy.existsSync(), isFalse);
+        expect(await used(), equals(work));
+      });
+
+      test('stops a login while nobody can say whose it is', () async {
+        apiError = const SocketException('no route');
+        answerRefreshWith(503, {});
+        loginAs = personal;
+        expect(await shorebird(['login']), equals(ExitCode.tempFail.code));
+        expect(primary.existsSync(), isTrue);
+
+        await shorebird(['account', 'list']);
+        expect(said(), contains(unknownAccount));
         expect(
-          auth.unavailableCredentialsReason?.hint,
-          contains('Run `shorebird account`'),
+          await shorebird(['account', 'switch', work]),
+          equals(ExitCode.usage.code),
         );
-      }, account: work);
+        expect(said(), contains('Could not find out whose login'));
+      });
+
+      test('is kept when it still refreshes', () async {
+        apiError = const SocketException('no route');
+        answerRefreshWith(200, {
+          'access_token': 'at $work',
+          'refresh_token': 'rt rotated',
+          'token_type': 'Bearer',
+        });
+        loginAs = personal;
+        expect(await shorebird(['login']), equals(ExitCode.tempFail.code));
+        expect(primary.readAsStringSync(), contains('rt rotated'));
+      });
+
+      test('that no longer works is replaced by a login', () async {
+        apiError = oauth2.AuthorizationException('invalid_grant', null, null);
+        answerRefreshWith(400, {'error': 'invalid_grant'});
+        // Listing does not delete it.
+        await shorebird(['account', 'list']);
+        expect(primary.existsSync(), isTrue);
+        await inProcess(() => auth.nameStoredLogins(dropRejected: true));
+        expect(primary.existsSync(), isFalse);
+
+        // So is one that expired with nothing to refresh it.
+        primary.writeAsStringSync(
+          oauth2.Credentials(
+            'at $work',
+            tokenEndpoint: Uri.parse('https://auth.shorebird.dev/token'),
+            scopes: ['api'],
+            expiration: DateTime(2020),
+          ).toJson(),
+        );
+        await inProcess(() => auth.nameStoredLogins(dropRejected: true));
+        expect(primary.existsSync(), isFalse);
+      });
     });
 
     test('account list --json', () async {
@@ -671,6 +770,67 @@ void main() {
           expect(shorebird(['logout', ...args]), throwsA(isA<Exception>()));
         });
       }
+    });
+
+    test('login says when it was not as the account asked for', () async {
+      loginAs = personal;
+      expect(await shorebird(['login', '--account', work]), equals(0));
+      expect(said(), contains('You asked for $work, but logged in as'));
+    });
+
+    test('a damaged or unreadable index is said, not crashed on', () async {
+      await logIn(work);
+      await logIn(personal);
+      final index = File(
+        p.join(config.path, 'accounts', 'auth.shorebird.dev.json'),
+      )..writeAsStringSync('{');
+      expect(await shorebird(['account', 'switch', work]), equals(0));
+      expect(said(), contains('chosen for folders on this machine could not'));
+      expect(await used(), equals(work));
+
+      index.deleteSync();
+      Directory(index.path).createSync();
+      expect(await shorebird(['account', 'list']), equals(0));
+      expect(said(), contains('Could not read your Shorebird accounts'));
+    }, testOn: '!windows');
+
+    test('logout --all revokes a login stored while it runs, and a legacy '
+        'one', () async {
+      await logIn(work);
+      await logIn(personal);
+      File(p.join(config.path, 'credentials.json')).writeAsStringSync(
+        jsonEncode({
+          'accessToken': {'data': 'x', 'expiry': '2027-01-01T00:00:00Z'},
+          'refreshToken': 'rt legacy',
+        }),
+      );
+      final revoked = <Object?>[];
+      when(
+        () => httpClient.post(
+          any(),
+          headers: any(named: 'headers'),
+          body: any(named: 'body'),
+        ),
+      ).thenAnswer((invocation) async {
+        revoked.add((invocation.namedArguments[#body] as Map)['token']);
+        if (revoked.length == 1) {
+          File(
+            p.join(config.path, 'credentials-v2.json'),
+          ).writeAsStringSync(credentialsFor(other).toJson());
+        }
+        return http.Response('', HttpStatus.ok);
+      });
+      expect(await shorebird(['logout', '--all']), equals(0));
+      expect(
+        revoked,
+        unorderedEquals([
+          'rt $work',
+          'rt $personal',
+          'rt $other',
+          'rt legacy',
+        ]),
+      );
+      expect(config.listSync(recursive: true).whereType<File>(), isEmpty);
     });
 
     test('logout --all removes logins that cannot be read', () async {

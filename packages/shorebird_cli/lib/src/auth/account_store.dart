@@ -163,9 +163,9 @@ class AccountStore {
     throw CredentialSourceException(
       orElse,
       hint: accounts.any((account) => account.email == null)
-          // `shorebird account` learns the email and stores it.
+          // `shorebird account list` learns the email and stores it.
           ? 'A login on this machine does not say whose it is. Run '
-                '`shorebird account` to find out, then try again.'
+                '`shorebird account list` to find out, then try again.'
           : 'Run `shorebird login` to log in to it, or '
                 '`shorebird account list` to see the accounts on this '
                 'machine.',
@@ -235,6 +235,7 @@ class AccountStore {
   /// is used without an index.
   void setActive(String email, {required String path}) {
     if (_hasOneLogin && path == primaryPath) return;
+    _warnIfDamaged();
     _writeIndex((active: email, folders: _readIndex()?.folders ?? const {}));
   }
 
@@ -268,6 +269,7 @@ class AccountStore {
     }
     // The first write of the index must not leave the login used without one
     // inactive.
+    _warnIfDamaged();
     final active = account?.email ?? _readIndex()?.active;
     final folders = {...?_readIndex()?.folders};
     final key = _canonical(folder);
@@ -360,6 +362,16 @@ class AccountStore {
       logger.detail('Could not read ${_indexFile.path}: $error');
     }
     return null;
+  }
+
+  /// Warns, before a damaged index is replaced, of what goes with it.
+  void _warnIfDamaged() {
+    if (!_indexFile.existsSync() || _readIndex() != null) return;
+    logger.warn(
+      'The accounts chosen for folders on this machine could not be read and '
+      'are forgotten. Choose them again with '
+      '`shorebird account switch <email> --local`.',
+    );
   }
 
   void _writeIndex(({String? active, Map<String, String> folders}) index) =>

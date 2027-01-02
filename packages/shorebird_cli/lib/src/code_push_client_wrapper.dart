@@ -170,8 +170,8 @@ class CodePushClientWrapper {
         message: 'No Shorebird account found for these credentials.',
         hint:
             'Create an account at ${ShorebirdWebConsole.baseUri}, or use the '
-            'account you have: run `shorebird logout` and `shorebird login`, '
-            'or set SHOREBIRD_TOKEN to one of its API keys.',
+            'account you have: run `shorebird login`, or set SHOREBIRD_TOKEN '
+            'to one of its API keys.',
         exitCode: ExitCode.software,
       );
     }

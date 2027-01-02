@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:shorebird_cli/src/auth/account_messages.dart';
 import 'package:shorebird_cli/src/auth/auth.dart';
+import 'package:shorebird_cli/src/auth/same_email.dart';
 import 'package:shorebird_cli/src/auth/shorebird_oauth.dart';
 import 'package:shorebird_cli/src/browser.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
@@ -58,23 +59,13 @@ class LoginCommand extends ShorebirdCommand {
       return ExitCode.success.code;
     }
 
-    // Accounts are told apart by email. A login an older CLI stored without
-    // one must get it now, or that account could be stored twice.
-    if (auth.isAuthenticated && await auth.fetchEmail() == null) {
-      try {
-        if (!await auth.hasValidCredentials()) auth.clearCredentials();
-      } on Exception catch (error) {
-        // No answer, or one that is not an OAuth error response, says
-        // nothing about the stored credentials, so keep them.
-        logger
-          ..err(
-            'Could not check your credentials with the Shorebird auth '
-            'service.',
-          )
-          ..err('$error')
-          ..info('Check your network connection and try again.');
-        return ExitCode.tempFail.code;
-      }
+    // Accounts are told apart by email, so without the email of one an older
+    // CLI stored, logging in to that account again would store it twice.
+    if (!await auth.nameStoredLogins(dropRejected: true)) {
+      logger
+        ..err('Could not check the login already on this machine.')
+        ..info('Check your network connection and try again.');
+      return ExitCode.tempFail.code;
     }
 
     final useDeviceCode = results[deviceFlag] == true || !browser.canOpen;
@@ -103,7 +94,17 @@ class LoginCommand extends ShorebirdCommand {
 
 🔑 Credentials are stored in ${lightCyan.wrap(auth.credentialsFilePath)}.
 🚪 To logout use: "${lightCyan.wrap('shorebird logout')}".''');
-    if (auth.email case final email?) warnIfNotUsedHere(email);
+    if (auth.email case final email?) {
+      final asked = accountOption;
+      if (asked != null && !isSameEmail(asked, email)) {
+        logger.warn(
+          'You asked for $asked, but logged in as $email, which is now the '
+          'active account. Run ${lightCyan.wrap('shorebird login')} again and '
+          'choose $asked in the browser.',
+        );
+      }
+      warnIfNotUsedHere(email);
+    }
     return ExitCode.success.code;
   }
 

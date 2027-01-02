@@ -62,9 +62,9 @@ void main() {
       when(() => argResults[LoginCommand.deviceFlag]).thenReturn(false);
       when(() => browser.canOpen).thenReturn(true);
       when(() => browser.open(any())).thenAnswer((_) async => true);
-      when(() => auth.hasValidCredentials()).thenAnswer((_) async => true);
-      when(() => auth.clearCredentials()).thenReturn(null);
-      when(() => auth.fetchEmail()).thenAnswer((_) async => null);
+      when(
+        () => auth.nameStoredLogins(dropRejected: true),
+      ).thenAnswer((_) async => true);
       when(() => auth.client).thenReturn(httpClient);
       when(
         () => auth.credentialsFilePath,
@@ -192,30 +192,13 @@ Waiting for your authorization (the code expires in $expiry)...''';
       });
     });
 
-    group('when user is already logged in', () {
-      setUp(() {
-        when(() => auth.isAuthenticated).thenReturn(true);
-        when(() => auth.fetchEmail()).thenAnswer((_) async => email);
-      });
+    test('logs in to another account when already logged in', () async {
+      when(() => auth.isAuthenticated).thenReturn(true);
 
-      test('logs in to another account', () async {
-        final result = await runWithOverrides(command.run);
+      final result = await runWithOverrides(command.run);
 
-        expect(result, equals(ExitCode.success.code));
-        verify(() => auth.login(prompt: any(named: 'prompt'))).called(1);
-        verifyNever(() => auth.hasValidCredentials());
-        verifyNever(() => auth.clearCredentials());
-      });
-
-      test('keeps a valid login whose email cannot be fetched', () async {
-        when(() => auth.fetchEmail()).thenAnswer((_) async => null);
-
-        final result = await runWithOverrides(command.run);
-
-        expect(result, equals(ExitCode.success.code));
-        verifyNever(() => auth.clearCredentials());
-        verify(() => auth.login(prompt: any(named: 'prompt'))).called(1);
-      });
+      expect(result, equals(ExitCode.success.code));
+      verify(() => auth.login(prompt: any(named: 'prompt'))).called(1);
     });
 
     group('when user is authenticated via API key', () {
@@ -257,68 +240,22 @@ Waiting for your authorization (the code expires in $expiry)...''';
             'You are already authenticated via GitHub Actions OIDC.',
           ),
         ).called(1);
-        verifyNever(() => auth.fetchEmail());
         verifyNever(() => auth.login(prompt: any(named: 'prompt')));
       });
     });
 
-    group('when a login with no email is no longer valid', () {
-      setUp(() {
-        when(() => auth.isAuthenticated).thenReturn(true);
-        when(() => auth.hasValidCredentials()).thenAnswer((_) async => false);
-      });
+    test('does not log in while whose login is stored is unknown', () async {
+      when(
+        () => auth.nameStoredLogins(dropRejected: true),
+      ).thenAnswer((_) async => false);
 
-      test('clears it and logs in again', () async {
-        final result = await runWithOverrides(command.run);
+      final result = await runWithOverrides(command.run);
 
-        expect(result, equals(ExitCode.success.code));
-        verifyInOrder([
-          () => auth.clearCredentials(),
-          () => auth.login(prompt: any(named: 'prompt')),
-        ]);
-      });
-    });
-
-    // Anything but an OAuth error response says nothing about the stored
-    // credentials, and treating it as a rejection would log a user out for
-    // running `shorebird login` off wifi. An OAuth error response never gets
-    // here: `hasValidCredentials` returns false for it.
-    group('when the credential check gets no OAuth answer', () {
-      setUp(() {
-        when(() => auth.isAuthenticated).thenReturn(true);
-      });
-
-      for (final (description, error) in [
-        ('cannot reach the auth service', const SocketException('no route')),
-        (
-          'gets an answer that is not an OAuth response',
-          const FormatException(
-            'OAuth request for "https://auth.shorebird.dev/token" failed with '
-            'status 429 Too Many Requests.',
-          ),
-        ),
-      ]) {
-        test('keeps the credentials and asks the user to retry when it '
-            '$description', () async {
-          when(() => auth.hasValidCredentials()).thenThrow(error);
-
-          final result = await runWithOverrides(command.run);
-
-          expect(result, equals(ExitCode.tempFail.code));
-          verify(
-            () => logger.err(
-              'Could not check your credentials with the Shorebird auth '
-              'service.',
-            ),
-          ).called(1);
-          verify(() => logger.err('$error')).called(1);
-          verify(
-            () => logger.info('Check your network connection and try again.'),
-          ).called(1);
-          verifyNever(() => auth.clearCredentials());
-          verifyNever(() => auth.login(prompt: any(named: 'prompt')));
-        });
-      }
+      expect(result, equals(ExitCode.tempFail.code));
+      verify(
+        () => logger.info('Check your network connection and try again.'),
+      ).called(1);
+      verifyNever(() => auth.login(prompt: any(named: 'prompt')));
     });
 
     test('exits with code 70 if no user is found', () async {

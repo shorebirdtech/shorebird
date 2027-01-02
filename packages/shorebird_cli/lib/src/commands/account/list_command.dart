@@ -34,7 +34,7 @@ class LoggedInAccountsCommand extends ShorebirdCommand {
   @override
   Future<int> run() async {
     // Learns the email of a login an older CLI stored without one.
-    await auth.fetchEmail();
+    await auth.nameStoredLogins();
 
     if (isJsonMode) {
       emitJsonSuccess({'accounts': accountsJson()});

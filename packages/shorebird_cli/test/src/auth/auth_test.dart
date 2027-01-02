@@ -1771,14 +1771,6 @@ void main() {
         ).called(1);
       });
 
-      test('reports valid credentials without an exchange', () async {
-        auth = buildAuth();
-        expect(await runWithOverrides(auth.hasValidCredentials), isTrue);
-        verifyNever(
-          () => httpClient.get(any(), headers: any(named: 'headers')),
-        );
-      });
-
       for (final (description, projectId, message, skipped) in [
         (
           'missing',
@@ -1822,7 +1814,6 @@ void main() {
             expect(auth.isAuthenticated, isFalse);
             expect(auth.isUsingGitHubActionsOidc, isFalse);
             expect(auth.client, isNot(isA<AuthenticatedClient>()));
-            expect(await runWithOverrides(auth.hasValidCredentials), isFalse);
             expect(
               auth.unavailableCredentialsReason,
               isA<CredentialSourceException>()
@@ -1966,114 +1957,6 @@ void main() {
         auth = buildAuth();
         expect(auth.isAuthenticated, isFalse);
         expect(auth.isUsingApiKey, isFalse);
-      });
-    });
-
-    group('hasValidCredentials', () {
-      group('when there are no credentials', () {
-        test('returns false', () async {
-          expect(await runWithOverrides(auth.hasValidCredentials), isFalse);
-        });
-      });
-
-      group('when authenticated via API key', () {
-        setUp(() {
-          platform = platform.copyWith(
-            environment: {shorebirdTokenEnvVar: 'sb_api_abc123'},
-          );
-          auth = buildAuth();
-        });
-
-        test('returns true without refreshing', () async {
-          expect(await runWithOverrides(auth.hasValidCredentials), isTrue);
-        });
-      });
-
-      group('when stored credentials can be refreshed', () {
-        setUp(() {
-          writeCredentials();
-          answerRefreshWith(tokenResponse());
-          auth = buildAuth();
-        });
-
-        test('refreshes and persists the refreshed credentials, even though '
-            'the access token is current', () async {
-          expect(await runWithOverrides(auth.hasValidCredentials), isTrue);
-          expect(auth.email, equals(email));
-          expect(
-            readStoredCredentials().refreshToken,
-            equals('sb_rt_rotated'),
-          );
-          // The refresh keeps the email stored with the login.
-          expect(readStoredEmail(), equals(email));
-        });
-      });
-
-      test('returns false with no refresh token', () async {
-        storeCredentials(credentialsWith(refreshToken: null));
-        auth = buildAuth();
-        expect(await runWithOverrides(auth.hasValidCredentials), isFalse);
-      });
-
-      // Any RFC 6749 section 5.2 error response means the stored credentials
-      // will not refresh, whichever code it carries.
-      group('when the refresh is refused', () {
-        setUp(writeCredentials);
-
-        for (final (status, code) in [
-          (HttpStatus.badRequest, 'invalid_grant'),
-          (HttpStatus.unauthorized, 'invalid_grant'),
-          (HttpStatus.unauthorized, 'invalid_client'),
-          (HttpStatus.badRequest, 'invalid_request'),
-          (HttpStatus.badRequest, 'unauthorized_client'),
-        ]) {
-          test('returns false for a $status $code', () async {
-            answerRefreshWith(oauthErrorResponse(code, status: status));
-            auth = buildAuth();
-            expect(await runWithOverrides(auth.hasValidCredentials), isFalse);
-          });
-        }
-      });
-
-      // Answering false here would log the user out over a bad connection,
-      // which is not what a failure to get an OAuth answer means.
-      group('when the auth service gives no OAuth answer', () {
-        setUp(writeCredentials);
-
-        for (final (description, response) in [
-          ('a 429', http.Response('', HttpStatus.tooManyRequests)),
-          ('a 5xx', http.Response('bad gateway', HttpStatus.badGateway)),
-          (
-            'a 4xx that is not an OAuth error response',
-            http.Response('Unauthorized', HttpStatus.unauthorized),
-          ),
-          ('a 200 that is not a token response', http.Response('ok', 200)),
-        ]) {
-          test('rethrows $description', () async {
-            answerRefreshWith(response);
-            auth = buildAuth();
-            await expectLater(
-              runWithOverrides(auth.hasValidCredentials),
-              throwsA(isA<FormatException>()),
-            );
-            expect(readStoredCredentials().refreshToken, equals(refreshToken));
-          });
-        }
-
-        test('rethrows a network failure', () async {
-          when(
-            () => httpClient.post(
-              any(),
-              headers: any(named: 'headers'),
-              body: any(named: 'body'),
-            ),
-          ).thenThrow(const SocketException('no route to host'));
-          auth = buildAuth();
-          await expectLater(
-            runWithOverrides(auth.hasValidCredentials),
-            throwsA(isA<SocketException>()),
-          );
-        });
       });
     });
 
@@ -2288,23 +2171,6 @@ void main() {
           }
         },
       );
-
-      test('hasValidCredentials refreshes with the newest refresh token on '
-          'disk, even when its access token is current', () async {
-        final auth = buildAuth();
-        storeCredentials(
-          credentialsNamed(
-            'newer',
-            refreshToken: 'sb_rt_newer',
-            expired: false,
-          ),
-        );
-
-        expect(await runWithOverrides(auth.hasValidCredentials), isTrue);
-
-        expect(presentedRefreshTokens, equals(['sb_rt_newer']));
-        expect(readStoredCredentials().refreshToken, equals('sb_rt_rotated'));
-      });
     });
 
     group('with several accounts logged in', () {

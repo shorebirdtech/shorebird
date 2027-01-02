@@ -8,6 +8,7 @@ import 'package:mocktail/mocktail.dart';
 import 'package:platform/testing.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/api_error_exit.dart';
+import 'package:shorebird_cli/src/auth/auth.dart';
 import 'package:shorebird_cli/src/cache.dart';
 import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/interactive_mode.dart';
@@ -1154,6 +1155,22 @@ Engine • revision unknown (Flutter not installed yet)'''),
       });
     });
 
+    group('--account', () {
+      for (final args in [
+        ['--account', 'sam@acme.com', 'records-account'],
+        ['records-account', '--account=sam@acme.com'],
+      ]) {
+        test('reaches the command from ${args.join(' ')}', () async {
+          final command = _RecordsAccountCommand();
+          commandRunner.addCommand(command);
+
+          await runWithOverrides(() => commandRunner.run(args));
+
+          expect(command.account, equals('sam@acme.com'));
+        });
+      }
+    });
+
     group('local engine', () {
       group('when all local engine args are provided', () {
         test('creates engine config with arguments', () async {
@@ -2236,6 +2253,23 @@ class _RecordsDevModeCommand extends ShorebirdCommand {
   @override
   Future<int> run() async {
     isDevMode = read(isDevModeRef);
+    return ExitCode.success.code;
+  }
+}
+
+/// Records the account passed with `--account` when it ran.
+class _RecordsAccountCommand extends ShorebirdCommand {
+  String? account;
+
+  @override
+  String get name => 'records-account';
+
+  @override
+  String get description => 'Records the account';
+
+  @override
+  Future<int> run() async {
+    account = accountOption;
     return ExitCode.success.code;
   }
 }
