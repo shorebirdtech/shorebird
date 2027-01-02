@@ -9,6 +9,7 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:meta/meta.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/api_error_exit.dart';
+import 'package:shorebird_cli/src/auth/app_access.dart';
 import 'package:shorebird_cli/src/auth/auth.dart';
 import 'package:shorebird_cli/src/cache.dart';
 import 'package:shorebird_cli/src/command_error.dart';
@@ -267,6 +268,7 @@ class ShorebirdCliCommandRunner extends CompletionCommandRunner<int> {
       // non-interactive output mode. When stdout/stderr aren't TTYs the io
       // package already disables ANSI automatically.
       final notices = ServerNotices();
+      final access = AppAccess();
       Future<int?> runWithRefs() => runScoped<Future<int?>>(
         () {
           // Set here, inside the --json redirect, because a logger writes to
@@ -279,6 +281,7 @@ class ShorebirdCliCommandRunner extends CompletionCommandRunner<int> {
         },
         values: {
           serverNoticesRef.overrideWith(() => notices),
+          appAccessRef.overrideWith(() => access),
           engineConfigRef.overrideWith(() => engineConfig),
           accountOptionRef.overrideWith(() => account),
           isDevModeRef.overrideWith(() => devMode),
@@ -444,7 +447,11 @@ class ShorebirdCliCommandRunner extends CompletionCommandRunner<int> {
                   failure?.message ??
                   apiError?.message ??
                   'Process exited with code ${error.exitCode}.',
-              hint: failure?.hint,
+              hint:
+                  failure?.hint ??
+                  (apiError == null
+                      ? null
+                      : appAccess.explanationFor(apiError.code)),
               apiCode: apiError?.code,
               details: apiError?.details,
               documentationUrl: apiError?.documentationUrl,

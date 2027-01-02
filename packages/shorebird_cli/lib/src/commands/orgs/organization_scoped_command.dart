@@ -1,3 +1,4 @@
+import 'package:shorebird_cli/src/auth/app_access.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/commands/organization_id.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
@@ -74,10 +75,14 @@ mixin OrganizationScopedCommand on ShorebirdCommand {
     final appId = shorebirdEnv.getShorebirdYaml()?.appId;
     if (appId != null) {
       OrganizationMembership? appMembership;
+      AppRefusal? refusal;
       final appError = await guardApiCall(
         () async {
           final app = await codePushClientWrapper.maybeGetApp(appId: appId);
-          if (app == null) return;
+          if (app == null) {
+            refusal = await appAccess.check(appId);
+            return;
+          }
           appMembership = await codePushClientWrapper.findAppOrganization(
             appId: appId,
             memberships: memberships,
@@ -98,7 +103,10 @@ mixin OrganizationScopedCommand on ShorebirdCommand {
                 'App "$appId" in shorebird.yaml is not in any of your '
                 'organizations. Pass --${CommonArguments.orgIdArg.name} to '
                 'choose one.',
-            hint: availableOrganizations(memberships),
+            hint: [
+              ?refusal?.explanationFor(appNotFoundCode),
+              availableOrganizations(memberships),
+            ].join('\n'),
           ),
         );
       }

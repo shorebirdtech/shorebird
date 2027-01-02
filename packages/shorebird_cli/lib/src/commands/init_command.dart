@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:path/path.dart' as p;
 import 'package:shorebird_cli/src/android_sdk.dart';
+import 'package:shorebird_cli/src/auth/app_access.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/commands/organization_id.dart';
 import 'package:shorebird_cli/src/common_arguments.dart';
@@ -199,12 +200,14 @@ Please make sure you are running "shorebird init" from within your Flutter proje
         appId: shorebirdYaml!.appId,
       );
       if (existingApp == null) {
+        final refusal = await appAccess.check(shorebirdYaml.appId);
         logger
           ..err('''
 Could not find app with id: "${shorebirdYaml.appId}".
-This app may not exist or you may not have permission to view it.''')
+It may not exist, or ${refusal.account} may not have access to it.''')
           ..info(
-            '''Fix the app_id in shorebird.yaml, or run ${lightCyan.wrap('shorebird init --force')} to create a new app.''',
+            refusal.otherAccount ??
+                '''Fix the app_id in shorebird.yaml, or run ${lightCyan.wrap('shorebird init --force')} to create a new app.''',
           );
         return ExitCode.software.code;
       }

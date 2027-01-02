@@ -2,6 +2,7 @@ import 'package:args/args.dart';
 import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:scoped_deps/scoped_deps.dart';
+import 'package:shorebird_cli/src/auth/app_access.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/commands/orgs/orgs.dart';
 import 'package:shorebird_cli/src/config/config.dart';
@@ -63,6 +64,7 @@ void main() {
       reportedOverage: null,
     );
 
+    late AppAccess appAccess;
     late ArgResults argResults;
     late AppMetadata app;
     late CodePushClientWrapper codePushClientWrapper;
@@ -75,6 +77,7 @@ void main() {
       return runScoped(
         body,
         values: {
+          appAccessRef.overrideWith(() => appAccess),
           codePushClientWrapperRef.overrideWith(() => codePushClientWrapper),
           isJsonModeRef.overrideWith(() => json),
           loggerRef.overrideWith(() => logger),
@@ -85,6 +88,7 @@ void main() {
     }
 
     setUp(() {
+      appAccess = MockAppAccess();
       argResults = MockArgResults();
       app = MockAppMetadata();
       codePushClientWrapper = MockCodePushClientWrapper();
@@ -287,10 +291,26 @@ void main() {
         when(
           () => codePushClientWrapper.maybeGetApp(appId: appId),
         ).thenAnswer((_) async => null);
+        when(() => appAccess.check(appId)).thenAnswer(
+          (_) async => const AppRefusal(
+            account: 'sam@personal.dev',
+            other: (email: 'sam@acme.com', howToUse: 'Use it.'),
+          ),
+        );
         expect(
           await runWithOverrides(command.run),
           equals(ExitCode.usage.code),
         );
+        verify(
+          () => logger.info(
+            any(
+              that: startsWith(
+                'Tried as sam@personal.dev.\nsam@acme.com, also logged in on '
+                'this machine, can see it. Use it.\n',
+              ),
+            ),
+          ),
+        ).called(1);
         verifyNever(
           () => codePushClientWrapper.findAppOrganization(
             appId: any(named: 'appId'),

@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:mason_logger/mason_logger.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:scoped_deps/scoped_deps.dart';
+import 'package:shorebird_cli/src/auth/app_access.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/commands/api_command.dart';
 import 'package:shorebird_cli/src/config/config.dart';
@@ -120,6 +121,21 @@ void main() {
         contains(message),
       ),
     );
+
+    test('says on stderr which account was refused an app', () async {
+      final access = MockAppAccess();
+      when(
+        () => access.explanationFor('app_not_found'),
+      ).thenReturn('Tried as sam@personal.dev.');
+      responseStatus = HttpStatus.notFound;
+      responseBody = '{"code":"app_not_found","message":"App not found."}';
+      await runScoped(
+        () => runApi(['/apps/$appId']),
+        values: {appAccessRef.overrideWith(() => access)},
+      );
+      expect(fakeStdout.text, equals(responseBody));
+      expect(fakeStderr.text, contains('Tried as sam@personal.dev.'));
+    });
 
     test('has the right name, invocation and help', () {
       final command = ApiCommand();

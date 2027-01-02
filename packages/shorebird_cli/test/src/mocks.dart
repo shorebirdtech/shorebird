@@ -13,6 +13,7 @@ import 'package:shorebird_cli/src/archive_analysis/archive_analysis.dart';
 import 'package:shorebird_cli/src/archive_analysis/archive_differ.dart';
 import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
+import 'package:shorebird_cli/src/auth/app_access.dart';
 import 'package:shorebird_cli/src/auth/auth.dart';
 import 'package:shorebird_cli/src/browser.dart';
 import 'package:shorebird_cli/src/cache.dart' show Cache;
@@ -85,6 +86,8 @@ class MockArtifactBuildException extends Mock
 class MockArtifactBuilder extends Mock implements ArtifactBuilder {}
 
 class MockArtifactManager extends Mock implements ArtifactManager {}
+
+class MockAppAccess extends Mock implements AppAccess {}
 
 class MockAuth extends Mock implements Auth {}
 

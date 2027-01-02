@@ -7379,6 +7379,23 @@ Valid platforms: aar, android, ios, ios-framework, linux, macos, windows''',
         );
       });
 
+      test('looks for the app before the patch group', () async {
+        final error = CommandError(message: 'no app');
+        when(
+          () => codePushClientWrapper.getApp(appId: appId),
+        ).thenThrow(error);
+        await expectLater(
+          () => runWithOverrides(command.run),
+          throwsA(same(error)),
+        );
+        verifyNever(
+          () => codePushClient.getPatchGroup(
+            appId: any(named: 'appId'),
+            groupName: any(named: 'groupName'),
+          ),
+        );
+      });
+
       test('fails when patch group is not found', () async {
         when(
           () => codePushClient.getPatchGroup(

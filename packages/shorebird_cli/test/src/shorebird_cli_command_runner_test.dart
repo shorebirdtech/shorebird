@@ -8,6 +8,7 @@ import 'package:mocktail/mocktail.dart';
 import 'package:platform/testing.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/api_error_exit.dart';
+import 'package:shorebird_cli/src/auth/app_access.dart';
 import 'package:shorebird_cli/src/auth/auth.dart';
 import 'package:shorebird_cli/src/cache.dart';
 import 'package:shorebird_cli/src/command_error.dart';
@@ -1717,6 +1718,43 @@ Engine • revision unknown (Flutter not installed yet)'''),
             }),
           );
         });
+
+        test('says in the hint which account was refused an app', () async {
+          const message = 'Insufficient permissions.';
+          final auth = MockAuth();
+          when(() => auth.credentialKind).thenReturn(CredentialKind.apiKey);
+          commandRunner.addCommand(
+            _FailingCommand(
+              before: () => appAccess.check('app-id'),
+              thenThrow: ApiErrorExit(
+                CodePushForbiddenException(
+                  message: message,
+                  response: const ErrorResponse(
+                    code: appPermissionsInsufficientCode,
+                    message: message,
+                  ),
+                ),
+                ExitCode.software.code,
+              ),
+            ),
+          );
+          await captureStdout(
+            () => runWithOverrides(
+              () => runScoped(
+                () => commandRunner.run(['--json', 'failing']),
+                values: {authRef.overrideWith(() => auth)},
+              ),
+            ),
+          );
+          final json = jsonDecode(stdoutOutput.single) as Map<String, dynamic>;
+          expect(
+            json['error'],
+            containsPair(
+              'hint',
+              'Tried as the API key in SHOREBIRD_TOKEN.',
+            ),
+          );
+        });
       });
 
       group('when a precondition fails', () {
@@ -2507,9 +2545,10 @@ class _VerboseCommand extends ShorebirdCommand {
 /// Fails by returning [ExitCode.config], optionally after writing its own
 /// error envelope ([reports]) and optionally throwing [thenThrow] afterwards.
 class _FailingCommand extends ShorebirdCommand {
-  _FailingCommand({this.reports = false, this.thenThrow});
+  _FailingCommand({this.reports = false, this.before, this.thenThrow});
 
   final bool reports;
+  final Future<void> Function()? before;
   final Object? thenThrow;
 
   @override
@@ -2523,6 +2562,7 @@ class _FailingCommand extends ShorebirdCommand {
     if (reports) {
       emitJsonError(code: JsonErrorCode.usageError, message: 'own envelope');
     }
+    await before?.call();
     if (thenThrow case final error?) {
       Error.throwWithStackTrace(error, StackTrace.current);
     }
