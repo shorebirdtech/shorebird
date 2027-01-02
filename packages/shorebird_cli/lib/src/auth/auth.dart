@@ -117,18 +117,22 @@ typedef RunProcessSync =
 class StoredLoginSource extends CredentialSource {
   /// Creates a [StoredLoginSource] for the login [currentClient] returns,
   /// refreshed if it needs to be, available while [isLoggedIn].
-  /// [noAccountReason] says why there is no telling which login to use.
+  /// [noAccountReason] says why there is no telling which login to use, and
+  /// [email] whose it is, when that is known.
   StoredLoginSource({
     required bool Function() isLoggedIn,
     required Future<oauth2.Client> Function() currentClient,
     required CredentialSourceException? Function() noAccountReason,
+    required String? Function() email,
   }) : _isLoggedIn = isLoggedIn,
        _currentClient = currentClient,
-       _noAccountReason = noAccountReason;
+       _noAccountReason = noAccountReason,
+       _email = email;
 
   final bool Function() _isLoggedIn;
   final Future<oauth2.Client> Function() _currentClient;
   final CredentialSourceException? Function() _noAccountReason;
+  final String? Function() _email;
 
   @override
   bool get isAvailable => _isLoggedIn();
@@ -138,6 +142,12 @@ class StoredLoginSource extends CredentialSource {
 
   static final _logInAgain =
       'Run ${lightCyan.wrap('shorebird login')} to log in again.';
+
+  /// Names the account to log in to again, which may be one of several.
+  String get _forAccount => switch (_email()) {
+    final email? => ' for $email',
+    null => '',
+  };
 
   @override
   Future<String> authorization() async {
@@ -151,8 +161,8 @@ class StoredLoginSource extends CredentialSource {
         ..detail(e.toString())
         ..detail(s.toString());
       throw CredentialSourceException(
-        'The Shorebird auth service rejected your stored credentials '
-        '(${_describeOAuthError(e)}).',
+        'The Shorebird auth service rejected your stored credentials'
+        '$_forAccount (${_describeOAuthError(e)}).',
         hint: _logInAgain,
       );
     } on oauth2.ExpirationException catch (e, s) {
@@ -160,7 +170,7 @@ class StoredLoginSource extends CredentialSource {
         ..detail(e.toString())
         ..detail(s.toString());
       throw CredentialSourceException(
-        'Your Shorebird login has expired.',
+        'Your Shorebird login$_forAccount has expired.',
         hint: _logInAgain,
       );
     } on Exception catch (e, s) {
@@ -347,6 +357,7 @@ class Auth {
       isLoggedIn: () => _oauthClient != null,
       currentClient: _currentClient,
       noAccountReason: () => _noAccountReason,
+      email: () => _email,
     ),
   ]);
 

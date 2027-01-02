@@ -8,8 +8,12 @@ const unknownAccount = 'an account whose email is not known';
 
 /// Whether commands run here use a login stored on this machine, rather than
 /// an API key or GitHub Actions OIDC.
-bool get _usesStoredLogin =>
-    !auth.isUsingApiKey && !auth.isUsingGitHubActionsOidc;
+///
+/// Also true when there is no credential at all, as no other is used.
+bool get _usesStoredLogin => switch (auth.credentialKind) {
+  null || CredentialKind.login => true,
+  CredentialKind.apiKey || CredentialKind.gitHubActionsOidc => false,
+};
 
 /// The accounts logged in on this machine, as `--json` output lists them.
 List<Map<String, Object?>> accountsJson() {

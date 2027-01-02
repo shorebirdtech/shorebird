@@ -79,17 +79,29 @@ class LogoutCommand extends ShorebirdCommand with FinishInConsole {
 
   /// Logs out the account with the email [typed], or the one used here.
   Future<int> _logOutOne(String? typed) async {
+    // An older CLI may have stored the login [typed] means without its email.
+    if (typed != null) await auth.nameStoredLogins();
     final accounts = auth.accounts;
     final emails = [for (final account in accounts) ?account.email];
     final String? email;
     if (typed != null) {
       email = emails.where((email) => isSameEmail(email, typed)).firstOrNull;
       if (email == null) {
+        final names = accounts.map((a) => a.email ?? unknownAccount).join(', ');
+        final loggedIn = 'Logged in on this machine: $names.';
+        if (emails.length < accounts.length) {
+          return reportError(
+            message:
+                'Could not find out whose login is stored on this machine, so '
+                'cannot log out $typed.',
+            hint:
+                '$loggedIn\nCheck your network connection and try again, or '
+                'run `shorebird logout --all` to log out every account.',
+          );
+        }
         return reportError(
           message: '$typed is not logged in on this machine.',
-          hint: emails.isEmpty
-              ? null
-              : 'Logged in on this machine: ${emails.join(', ')}.',
+          hint: accounts.isEmpty ? null : loggedIn,
         );
       }
     } else if (auth.storedLogin case final inUse?) {

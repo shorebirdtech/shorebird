@@ -22,6 +22,7 @@ import 'package:shorebird_cli/src/shorebird_cli_command_runner.dart';
 import 'package:shorebird_cli/src/shorebird_command.dart';
 import 'package:shorebird_cli/src/shorebird_env.dart';
 import 'package:shorebird_cli/src/shorebird_validator.dart';
+import 'package:shorebird_cli/src/third_party/flutter_tools/lib/flutter_tools.dart';
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 import 'package:test/test.dart';
 
@@ -243,6 +244,50 @@ void main() {
       }
     });
 
+    test('login says when it changes the active account', () async {
+      await logIn(work);
+      expect(said(), isNot(contains('active account')));
+      await logIn(personal);
+      expect(
+        said(),
+        contains('$personal is now the active account, instead of $work.'),
+      );
+      await logIn(personal);
+      expect(said(), isNot(contains('active account')));
+    });
+
+    test('a login that no longer works is named', () async {
+      await logIn(work);
+      final file = File(p.join(config.path, 'credentials-v2.json'));
+      final login = jsonDecode(file.readAsStringSync()) as Map<String, dynamic>;
+      when(
+        () => httpClient.post(
+          any(),
+          headers: any(named: 'headers'),
+          body: any(named: 'body'),
+        ),
+      ).thenAnswer(
+        (_) async => http.Response(
+          jsonEncode({'error': 'invalid_grant'}),
+          400,
+          headers: {'content-type': 'application/json'},
+        ),
+      );
+      for (final (refreshToken, message) in [
+        ('rt $work', 'rejected your stored credentials for $work ('),
+        (null, 'Your Shorebird login for $work has expired.'),
+      ]) {
+        file.writeAsStringSync(
+          jsonEncode({...login, 'refreshToken': refreshToken, 'expiration': 0}),
+        );
+        await expectLater(
+          inProcess(() => auth.accessToken()),
+          throwsA(isA<ProcessExit>()),
+        );
+        expect(said(), contains(message));
+      }
+    });
+
     test('account add is another name for login', () async {
       await logIn(work);
       loginAs = personal;
@@ -314,6 +359,43 @@ void main() {
         expect(said(), isNot(contains('not logged in')));
         expect(await used(), equals(work));
       });
+
+      test('can be switched to by name', () async {
+        expect(await shorebird(['account', 'switch', work]), equals(0));
+        expect(await used(account: work), equals(work));
+      });
+
+      test('is named by auth status', () async {
+        expect(await shorebird(['auth', 'status']), equals(0));
+        expect(await used(account: work), equals(work));
+      });
+
+      test('can be logged out by name', () async {
+        expect(await shorebird(['logout', work]), equals(0));
+        expect(said(), contains('logged out of $work'));
+        expect(primary.existsSync(), isFalse);
+      });
+
+      test(
+        'is not said to be logged out while nobody can say whose it is',
+        () async {
+          apiError = const SocketException('no route');
+          expect(
+            await shorebird(['logout', work]),
+            equals(ExitCode.usage.code),
+          );
+          expect(
+            said(),
+            allOf(
+              contains('Could not find out whose login'),
+              contains(unknownAccount),
+              contains('shorebird logout --all'),
+              isNot(contains('is not logged in')),
+            ),
+          );
+          expect(primary.existsSync(), isTrue);
+        },
+      );
 
       test('in a legacy file is found by name', () async {
         primary.deleteSync();
@@ -575,6 +657,12 @@ void main() {
           expect(said(), contains('No account was chosen for this folder.'));
         });
 
+        test('--unset says when SHOREBIRD_ACCOUNT still wins', () async {
+          environment = {shorebirdAccountEnvVar: work};
+          await shorebird(['account', 'switch', '--local', '--unset']);
+          expect(said(), contains('SHOREBIRD_ACCOUNT is set to $work'));
+        });
+
         test('--unset below it says where it was made', () async {
           folder = app;
           final (:exitCode, :json) = await captureJson(
@@ -766,6 +854,15 @@ void main() {
           contains('$other is still logged in, and commands here use it.'),
         );
         expect(await used(), equals(other));
+      });
+
+      test('names the account SHOREBIRD_ACCOUNT keeps in use', () async {
+        environment = {shorebirdAccountEnvVar: personal};
+        expect(await shorebird(['logout', work]), equals(0));
+        expect(
+          said(),
+          contains('$personal is still logged in, and commands here use it.'),
+        );
       });
 
       test('with --account logs out that one', () async {

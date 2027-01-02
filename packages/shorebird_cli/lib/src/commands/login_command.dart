@@ -71,6 +71,7 @@ class LoginCommand extends ShorebirdCommand {
       return ExitCode.tempFail.code;
     }
 
+    final activeBefore = auth.activeAccount?.email;
     final useDeviceCode = results[deviceFlag] == true || !browser.canOpen;
     try {
       if (useDeviceCode) {
@@ -98,6 +99,13 @@ class LoginCommand extends ShorebirdCommand {
 🔑 Credentials are stored in ${lightCyan.wrap(auth.credentialsFilePath)}.
 🚪 To logout use: "${lightCyan.wrap('shorebird logout')}".''');
     if (auth.email case final email?) {
+      if (activeBefore != null && !isSameEmail(activeBefore, email)) {
+        logger.info(
+          '$email is now the active account, instead of $activeBefore. To '
+          'change back, run '
+          '${lightCyan.wrap('shorebird account switch $activeBefore')}.',
+        );
+      }
       final asked = accountOption;
       if (asked != null && !isSameEmail(asked, email)) {
         logger.warn(

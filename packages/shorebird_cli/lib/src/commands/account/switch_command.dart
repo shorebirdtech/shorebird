@@ -142,6 +142,9 @@ class AccountSwitchCommand extends ShorebirdCommand {
         'Forgot ${before.email} for this folder. Commands here use the '
         'active account.',
       );
+      if (auth.activeAccount?.email case final active?) {
+        warnIfNotUsedHere(active);
+      }
     } else {
       logger.info(
         '${before.folder == after.folder ? 'No account was chosen for this '
