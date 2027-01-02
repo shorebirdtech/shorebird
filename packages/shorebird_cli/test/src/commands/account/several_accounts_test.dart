@@ -397,27 +397,6 @@ void main() {
         },
       );
 
-      test('in a legacy file is found by name', () async {
-        primary.deleteSync();
-        final legacy = File(p.join(config.path, 'credentials.json'))
-          ..writeAsStringSync(
-            jsonEncode({
-              'accessToken': {
-                'data': 'at $work',
-                'expiry': DateTime.now()
-                    .add(const Duration(minutes: 10))
-                    .toUtc()
-                    .toIso8601String(),
-              },
-              'refreshToken': 'rt $work',
-            }),
-          );
-        environment = {shorebirdAccountEnvVar: work};
-        expect(await shorebird(['account', 'list']), equals(0));
-        expect(legacy.existsSync(), isFalse);
-        expect(await used(), equals(work));
-      });
-
       test('stops a login while nobody can say whose it is', () async {
         apiError = const SocketException('no route');
         answerRefreshWith(503, {});
@@ -946,8 +925,8 @@ void main() {
       expect(said(), contains('Could not forget the choices made for $work'));
     }, testOn: '!windows');
 
-    test('logout --all revokes a login stored while it runs, and a legacy '
-        'one', () async {
+    test('logout --all revokes a login stored while it runs, and deletes the '
+        'one of a CLI before 1.6.129', () async {
       await logIn(work);
       await logIn(personal);
       File(p.join(config.path, 'credentials.json')).writeAsStringSync(
@@ -979,7 +958,6 @@ void main() {
           'rt $work',
           'rt $personal',
           'rt $other',
-          'rt legacy',
         ]),
       );
       expect(config.listSync(recursive: true).whereType<File>(), isEmpty);

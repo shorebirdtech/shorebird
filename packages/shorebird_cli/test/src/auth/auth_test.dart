@@ -68,10 +68,6 @@ void main() {
         instance.credentialsFilePath,
         p.join(configHome, 'credentials-v2.json'),
       );
-      expect(
-        instance.legacyCredentialsFilePath,
-        p.join(configHome, 'credentials.json'),
-      );
     });
   });
 
@@ -337,149 +333,28 @@ void main() {
       });
     });
 
-    group('when only a legacy credentials file exists', () {
-      /// Credentials in `package:googleapis_auth`'s `AccessCredentials`
-      /// format, as CLIs before `package:oauth2` wrote them.
-      Map<String, Object?> legacyCredentials({
-        String accessToken = shorebirdAccessToken,
-        String? refreshToken = refreshToken,
-        Duration expiresIn = const Duration(minutes: 10),
-        String? idToken,
-      }) {
-        return {
+    test('is logged out when only a CLI before 1.6.129 stored a login', () {
+      File(legacyCredentialsPath).writeAsStringSync(
+        jsonEncode({
           'accessToken': {
             'type': 'Bearer',
-            'data': accessToken,
-            'expiry': DateTime.now().add(expiresIn).toUtc().toIso8601String(),
+            'data': shorebirdAccessToken,
+            'expiry': DateTime.now()
+                .add(const Duration(minutes: 10))
+                .toUtc()
+                .toIso8601String(),
           },
-          'refreshToken': ?refreshToken,
-          'idToken': idToken,
+          'refreshToken': refreshToken,
           'scopes': <String>[],
-        };
-      }
+        }),
+      );
 
-      void writeLegacyCredentials(Map<String, Object?> json) {
-        File(legacyCredentialsPath).writeAsStringSync(jsonEncode(json));
-      }
+      auth = buildAuth();
 
-      test('moves the login to the credentials file', () {
-        writeLegacyCredentials(legacyCredentials());
-
-        auth = buildAuth();
-
-        expect(auth.isAuthenticated, isTrue);
-        // The legacy file stores no email; fetchEmail asks the API for it.
-        expect(auth.email, isNull);
-        expect(File(legacyCredentialsPath).existsSync(), isFalse);
-        final stored = readStoredCredentials();
-        expect(stored.accessToken, equals(shorebirdAccessToken));
-        expect(stored.refreshToken, equals(refreshToken));
-        expect(stored.tokenEndpoint, equals(tokenEndpoint));
-        expect(stored.scopes, equals(['api']));
-        expect(stored.isExpired, isFalse);
-      });
-
-      test('moves credentials that also carry the token as idToken', () {
-        // How CLI versions before the access token was sent as itself wrote
-        // credentials.json.
-        writeLegacyCredentials(
-          legacyCredentials(idToken: shorebirdAccessToken),
-        );
-
-        auth = buildAuth();
-
-        expect(auth.isAuthenticated, isTrue);
-        expect(readStoredCredentials().accessToken, shorebirdAccessToken);
-      });
-
-      test('warns when a login that could not be moved is refreshed but '
-          'still cannot be stored', () async {
-        writeLegacyCredentials(
-          legacyCredentials(expiresIn: const Duration(minutes: -1)),
-        );
-        answerRefreshWith(tokenResponse());
-        answerApiRequests();
-        auth = buildAuth(
-          runProcessSync: (_, _) =>
-              throw const FileSystemException('read-only'),
-        );
-
-        await runWithOverrides(
-          () => auth.client.get(Uri.parse('https://api.shorebird.dev')),
-        );
-
-        verify(
-          () => logger.warn(any(that: contains('Could not save'))),
-        ).called(1);
-        expect(File(legacyCredentialsPath).existsSync(), isTrue);
-      }, testOn: '!windows');
-
-      test('refreshes moved credentials at the token endpoint', () async {
-        writeLegacyCredentials(
-          legacyCredentials(expiresIn: const Duration(minutes: -1)),
-        );
-        answerRefreshWith(tokenResponse());
-        answerApiRequests();
-
-        auth = buildAuth();
-        await runWithOverrides(
-          () => auth.client.get(Uri.parse('https://api.shorebird.dev')),
-        );
-
-        final captured = verify(
-          () => httpClient.post(
-            captureAny(),
-            headers: any(named: 'headers'),
-            body: captureAny(named: 'body'),
-          ),
-        ).captured;
-        expect(captured[0], equals(tokenEndpoint));
-        expect(
-          captured[1],
-          equals({
-            'grant_type': 'refresh_token',
-            'refresh_token': refreshToken,
-            'scope': 'api',
-            'client_id': 'shorebird-cli',
-          }),
-        );
-        expect(readStoredCredentials().refreshToken, equals('sb_rt_rotated'));
-      });
-
-      test('ignores the legacy file once the credentials file exists', () {
-        storeCredentials(credentialsWith(refreshToken: 'sb_rt_current'));
-        writeLegacyCredentials(legacyCredentials(refreshToken: 'sb_rt_old'));
-
-        auth = buildAuth();
-
-        expect(readStoredCredentials().refreshToken, equals('sb_rt_current'));
-        expect(File(legacyCredentialsPath).existsSync(), isTrue);
-      });
-
-      test('uses the legacy file in place when it cannot be moved', () {
-        writeLegacyCredentials(legacyCredentials());
-        // A directory in its place makes the write fail.
-        Directory(credentialsPath).createSync();
-
-        auth = buildAuth();
-
-        expect(auth.isAuthenticated, isTrue);
-        expect(File(legacyCredentialsPath).existsSync(), isTrue);
-        verify(
-          () => logger.detail(any(that: contains('Could not move'))),
-        ).called(1);
-      });
-
-      test('warns when the legacy file cannot be read', () {
-        File(legacyCredentialsPath).writeAsStringSync('{"accessToken": 42}');
-
-        auth = buildAuth();
-
-        expect(auth.isAuthenticated, isFalse);
-        verify(
-          () => logger.warn(any(that: contains('could not be read'))),
-        ).called(1);
-      });
+      expect(auth.isAuthenticated, isFalse);
+      expect(File(credentialsPath).existsSync(), isFalse);
+      // It is still the login of an older CLI on this machine.
+      expect(File(legacyCredentialsPath).existsSync(), isTrue);
     });
 
     group(
@@ -648,15 +523,6 @@ void main() {
         ).called(1);
       });
 
-      test('does not carry a legacy login over', () {
-        File(legacyCredentialsPath).writeAsStringSync('{}');
-
-        auth = buildAuth();
-
-        expect(auth.isAuthenticated, isFalse);
-        expect(File(legacyCredentialsPath).existsSync(), isTrue);
-      });
-
       test('logout removes only its own login', () async {
         when(
           () => httpClient.post(
@@ -666,7 +532,6 @@ void main() {
           ),
         ).thenAnswer((_) async => http.Response('', HttpStatus.ok));
         storeCredentials(credentialsWith());
-        File(legacyCredentialsPath).writeAsStringSync('{}');
         storeCredentials(accessCredentials, path: devCredentialsPath);
         auth = buildAuth();
 
@@ -674,7 +539,6 @@ void main() {
 
         expect(File(devCredentialsPath).existsSync(), isFalse);
         expect(File(credentialsPath).existsSync(), isTrue);
-        expect(File(legacyCredentialsPath).existsSync(), isTrue);
         final revoked = verify(
           () => httpClient.post(
             captureAny(),
@@ -2272,32 +2136,6 @@ void main() {
         expect(buildAuth().email, equals(email));
       });
 
-      test('a refresh does not take up a legacy login when the one in use was '
-          'logged out', () async {
-        answerRefreshWith(tokenResponse());
-        answerApiRequests();
-        auth = buildAuth();
-        File(workPath).deleteSync();
-        File(legacyCredentialsPath).writeAsStringSync(
-          jsonEncode({
-            'accessToken': {
-              'data': 'sb_at_legacy',
-              'expiry': DateTime.now()
-                  .add(const Duration(minutes: 10))
-                  .toUtc()
-                  .toIso8601String(),
-            },
-          }),
-        );
-
-        await runWithOverrides(
-          () => auth.client.get(Uri.parse('https://api.shorebird.dev')),
-        );
-
-        expect(File(legacyCredentialsPath).existsSync(), isTrue);
-        expect(File(workPath).existsSync(), isFalse);
-      });
-
       test('another auth service does not see them', () {
         when(
           () => shorebirdEnv.authServiceUri,
@@ -2445,21 +2283,6 @@ void main() {
         expect(body, containsPair('token', 'sb_rt_work'));
       });
 
-      test('does not use a legacy login in place of the active one', () {
-        File(workPath).deleteSync();
-        File(credentialsPath).deleteSync();
-        File(legacyCredentialsPath).writeAsStringSync(
-          jsonEncode({
-            'accessToken': {
-              'data': 'sb_at_legacy',
-              'expiry': DateTime.now().toUtc().toIso8601String(),
-            },
-          }),
-        );
-        expect(buildAuth().isAuthenticated, isFalse);
-        expect(File(legacyCredentialsPath).existsSync(), isTrue);
-      });
-
       test(
         'logout of an unreadable login leaves the other one active',
         () async {
@@ -2544,13 +2367,6 @@ void main() {
           ),
         ).captured.map((body) => (body as Map)['token']);
         expect(revoked, unorderedEquals(['sb_rt_old_cli', 'sb_rt_work']));
-      });
-
-      test('leaves a legacy file alone when the one in use was added', () {
-        File(legacyCredentialsPath).writeAsStringSync('{}');
-        auth = buildAuth();
-        runWithOverrides(auth.clearCredentials);
-        expect(File(legacyCredentialsPath).existsSync(), isTrue);
       });
     });
 
@@ -2904,17 +2720,6 @@ void main() {
         expect(auth.client, same(httpClient));
         expect(File(credentialsPath).existsSync(), isFalse);
         expect(buildAuth().isAuthenticated, isFalse);
-      });
-
-      test('deletes a legacy credentials file an older CLI wrote', () async {
-        writeCredentials();
-        File(legacyCredentialsPath).writeAsStringSync('{}');
-        auth = buildAuth();
-
-        await runWithOverrides(auth.logout);
-
-        expect(File(credentialsPath).existsSync(), isFalse);
-        expect(File(legacyCredentialsPath).existsSync(), isFalse);
       });
 
       group('when authenticated via API key', () {

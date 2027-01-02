@@ -403,10 +403,6 @@ class Auth {
     writeFile: _replaceFile,
   );
 
-  /// Whether the account in use is the one in the file CLIs that kept a
-  /// single login use.
-  bool get _isPrimaryAccount => credentialsFilePath == _accounts.primaryPath;
-
   /// The path of the credentials file for the auth service at [authUri]: the
   /// default one's is `credentials-v2.json`, and any other's is
   /// `credentials-v2-<host>.json`, with its port when it has one, such as
@@ -440,26 +436,6 @@ class Auth {
     return tokenEndpoint == null ||
         _authServiceKey(tokenEndpoint) == _authServiceKey(_authServiceUri);
   }
-
-  /// Whether the current auth service is the default one, whose login is in
-  /// `credentials-v2.json`.
-  bool get _isDefaultAuthService =>
-      _authServiceKey(_authServiceUri) == _defaultAuthServiceKey;
-
-  /// The path of the credentials file CLIs before `package:oauth2` wrote, in
-  /// `package:googleapis_auth`'s format. Read once, to carry a login over to
-  /// [credentialsFilePath] for the default auth service (see
-  /// [_migrateLegacyCredentials]).
-  String get legacyCredentialsFilePath {
-    return p.join(_credentialsDir, 'credentials.json');
-  }
-
-  /// Whether there is a login in [legacyCredentialsFilePath] that belongs in
-  /// [credentialsFilePath].
-  bool get _hasLegacyLogin =>
-      _isDefaultAuthService &&
-      _isPrimaryAccount &&
-      File(legacyCredentialsFilePath).existsSync();
 
   /// The HTTP client for requests to the Shorebird API: an
   /// [AuthenticatedClient] when there are credentials to send, and the plain
@@ -579,10 +555,9 @@ class Auth {
 
   void _saveRefreshedCredentials(oauth2.Credentials credentials) {
     // Logged out while this command ran. Storing the login again would undo
-    // that. A legacy login that could not be moved has no file yet.
+    // that.
     if (FileSystemEntity.typeSync(credentialsFilePath) ==
-            FileSystemEntityType.notFound &&
-        !_hasLegacyLogin) {
+        FileSystemEntityType.notFound) {
       logger.detail(
         '$credentialsFilePath is gone; not storing the login again.',
       );
@@ -758,11 +733,11 @@ class Auth {
       }
     }
     _accounts.deleteAll();
-    final legacyFile = File(legacyCredentialsFilePath);
-    if (_isDefaultAuthService && legacyFile.existsSync()) {
-      final legacy = _readLegacyCredentials();
-      revoked = await _revokeSession(legacy?.refreshToken) && revoked;
-      legacyFile.deleteSync();
+    if (_authServiceKey(_authServiceUri) == _defaultAuthServiceKey) {
+      // The login of a CLI before 1.6.129. Nothing here reads it, but it
+      // holds a refresh token, which "all" must not leave behind.
+      final oldFile = File(p.join(_credentialsDir, 'credentials.json'));
+      if (oldFile.existsSync()) oldFile.deleteSync();
     }
     _oauthClient = null;
     _email = null;
@@ -1176,9 +1151,6 @@ class Auth {
   /// Settles which account's login this process uses (see [AccountStore]).
   void _chooseAccount() {
     final named = namedAccount;
-    // A named account is looked for among the logins, so carry over one an
-    // older CLI stored first.
-    if (named != null) _readCredentialsFile();
     // Such as `--account "$UNSET"` in a script.
     if (named != null && named.email.isEmpty) {
       throw CommandError(
@@ -1232,21 +1204,10 @@ class Auth {
   /// be parsed. With [warn], tells the user why unreadable credentials were
   /// ignored.
   ///
-  /// When there is no credentials file for the default auth service but a
-  /// legacy one, carries its login over first (see
-  /// [_migrateLegacyCredentials]).
-  ///
   /// Ignores a login another auth service issued, so that its tokens are
   /// never sent to this one.
   _StoredLogin? _readCredentialsFile({bool warn = false}) {
     final credentialsFile = File(credentialsFilePath);
-    if (!credentialsFile.existsSync()) {
-      if (!_hasLegacyLogin) return null;
-      final credentials = _migrateLegacyCredentials(warn: warn);
-      if (credentials == null) return null;
-      return (credentials: credentials, email: null);
-    }
-
     final login = _readLogin(credentialsFile, warn: warn);
     if (login == null) return null;
     if (!_isForAuthService(login.credentials)) {
@@ -1285,67 +1246,6 @@ class Auth {
       if (warn) _warnUnreadableCredentials();
       return null;
     }
-  }
-
-  /// Carries a login stored in [legacyCredentialsFilePath], in
-  /// `package:googleapis_auth`'s `AccessCredentials` format, over to
-  /// [credentialsFilePath], then deletes the legacy file.
-  ///
-  /// The legacy file is deleted rather than left for older CLIs on this
-  /// machine: the two files would hold one session, and once this CLI rotated
-  /// its refresh token, an older CLI presenting the old one would look like a
-  /// stolen token to the auth service, which revokes the session for both.
-  /// An older CLI finds itself logged out instead, and `shorebird login`
-  /// there starts a session of its own.
-  ///
-  /// The credentials are used even if they cannot be written to the new
-  /// file, in which case the legacy file is kept and read again next time.
-  oauth2.Credentials? _migrateLegacyCredentials({required bool warn}) {
-    final credentials = _readLegacyCredentials();
-    if (credentials == null) {
-      if (warn) _warnUnreadableCredentials();
-      return null;
-    }
-
-    try {
-      _flushCredentials(credentials);
-      File(legacyCredentialsFilePath).deleteSync();
-    } on FileSystemException catch (error) {
-      logger.detail(
-        'Could not move $legacyCredentialsFilePath to '
-        '$credentialsFilePath: $error',
-      );
-    }
-    return credentials;
-  }
-
-  /// The login in [legacyCredentialsFilePath], or null when it is not one.
-  oauth2.Credentials? _readLegacyCredentials() {
-    try {
-      final json = jsonDecode(
-        File(legacyCredentialsFilePath).readAsStringSync(),
-      );
-      if (json case {
-        'accessToken': {
-          'data': final String accessToken,
-          'expiry': final String expiry,
-        },
-      } when json['refreshToken'] is String?) {
-        return oauth2.Credentials(
-          accessToken,
-          refreshToken: json['refreshToken'] as String?,
-          tokenEndpoint: shorebird_oauth.tokenEndpointFor(_authServiceUri),
-          scopes: [shorebird_oauth.shorebirdCliScope],
-          expiration: DateTime.parse(expiry),
-        );
-      }
-    } on FormatException catch (error) {
-      logger.detail('Could not read $legacyCredentialsFilePath: $error');
-    } on FileSystemException catch (error) {
-      // Such as a file that is not text.
-      logger.detail('Could not read $legacyCredentialsFilePath: $error');
-    }
-    return null;
   }
 
   // Treat an unreadable credentials file as logged out rather than crashing,
@@ -1421,9 +1321,7 @@ class Auth {
   /// session.
   ///
   /// Deletes only the login in use: other accounts, and logins for other auth
-  /// services, stay. For the default auth service, deletes a legacy
-  /// credentials file too, which an older CLI may have written since, so that
-  /// this CLI does not carry that login over again.
+  /// services, stay.
   ///
   /// The account stays the active one, or the one chosen for a folder, so
   /// logging in to it again picks up where it was. [logout] forgets that too.
@@ -1435,13 +1333,8 @@ class Auth {
     _email = null;
     if (isAnotherAccounts) return;
 
-    for (final path in [
-      credentialsFilePath,
-      if (_isDefaultAuthService && _isPrimaryAccount) legacyCredentialsFilePath,
-    ]) {
-      final file = File(path);
-      if (file.existsSync()) file.deleteSync();
-    }
+    final file = File(credentialsFilePath);
+    if (file.existsSync()) file.deleteSync();
   }
 
   /// Closes the underlying HTTP client.
