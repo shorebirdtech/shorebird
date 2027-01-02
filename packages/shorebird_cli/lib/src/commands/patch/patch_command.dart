@@ -13,6 +13,7 @@ import 'package:shorebird_cli/src/artifact_builder/build_trace_session.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
 import 'package:shorebird_cli/src/asset_patching/asset_extractor.dart';
 import 'package:shorebird_cli/src/asset_patching/asset_patch_planner.dart';
+import 'package:shorebird_cli/src/auth/account_messages.dart';
 import 'package:shorebird_cli/src/build_flags.dart';
 import 'package:shorebird_cli/src/build_history.dart';
 import 'package:shorebird_cli/src/cache.dart';
@@ -542,6 +543,8 @@ NOTE: this is ${styleBold.wrap('not')} recommended. A patch built with different
       releaseTypes,
       (releaseType) => _assertCanPatch(_resolvePatcher(releaseType)),
     );
+    // Before the build, so a patch as the wrong account can be stopped.
+    await logAccountInUse();
 
     // Decided once, so every platform built by this run sends the same key.
     // A build added to an existing patch joins that patch, so it has no key.

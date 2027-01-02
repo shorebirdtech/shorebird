@@ -9,6 +9,7 @@ import 'package:mason_logger/mason_logger.dart';
 import 'package:meta/meta.dart';
 import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/api_error_exit.dart';
+import 'package:shorebird_cli/src/auth/auth.dart';
 import 'package:shorebird_cli/src/cache.dart';
 import 'package:shorebird_cli/src/command_error.dart';
 import 'package:shorebird_cli/src/commands/commands.dart';
@@ -53,6 +54,14 @@ class ShorebirdCliCommandRunner extends CompletionCommandRunner<int> {
         'json',
         negatable: false,
         help: 'Output results in JSON format (implies non-interactive mode).',
+      )
+      ..addOption(
+        accountOptionName,
+        valueHelp: 'email',
+        help:
+            'Use this account for this command, when several are logged in '
+            '(see `shorebird account list`). Defaults to '
+            '\$$shorebirdAccountEnvVar.',
       )
       ..addFlag(
         'verbose',
@@ -237,6 +246,7 @@ class ShorebirdCliCommandRunner extends CompletionCommandRunner<int> {
 
       final jsonMode = topLevelResults['json'] == true;
       final devMode = topLevelResults['dev'] == true;
+      final account = topLevelResults[accountOptionName] as String?;
 
       final process = ShorebirdProcess();
       final shorebirdArtifacts = engineConfig.localEngineSrcPath != null
@@ -270,6 +280,7 @@ class ShorebirdCliCommandRunner extends CompletionCommandRunner<int> {
         values: {
           serverNoticesRef.overrideWith(() => notices),
           engineConfigRef.overrideWith(() => engineConfig),
+          accountOptionRef.overrideWith(() => account),
           isDevModeRef.overrideWith(() => devMode),
           isJsonModeRef.overrideWith(() => jsonMode),
           jsonSinkRef.overrideWith(() => jsonSink),

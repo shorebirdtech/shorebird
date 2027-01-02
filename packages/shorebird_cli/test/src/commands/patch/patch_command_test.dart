@@ -22,6 +22,7 @@ import 'package:shorebird_cli/src/artifact_builder/shorebird_tracer.dart';
 import 'package:shorebird_cli/src/artifact_manager.dart';
 import 'package:shorebird_cli/src/asset_patching/asset_extractor.dart';
 import 'package:shorebird_cli/src/asset_patching/asset_patch_planner.dart';
+import 'package:shorebird_cli/src/auth/auth.dart';
 import 'package:shorebird_cli/src/build_flags.dart';
 import 'package:shorebird_cli/src/build_history.dart';
 import 'package:shorebird_cli/src/cache.dart' hide PatchArtifact;
@@ -152,6 +153,7 @@ void main() {
     late CodePushClient codePushClient;
     late CodePushClientWrapper codePushClientWrapper;
     late Git git;
+    late Auth auth;
     late ShorebirdLogger logger;
     late Patcher patcher;
     late Progress progress;
@@ -166,6 +168,7 @@ void main() {
         body,
         values: {
           aotToolsRef.overrideWith(() => aotTools),
+          authRef.overrideWith(() => auth),
           artifactBuilderRef.overrideWith(() => artifactBuilder),
           artifactManagerRef.overrideWith(() => artifactManager),
           assetExtractorRef.overrideWith(() => assetExtractor),
@@ -237,6 +240,7 @@ void main() {
     }
 
     setUp(() {
+      auth = MockAuth();
       aotTools = MockAotTools();
       argResults = MockArgResults();
       artifactBuilder = MockArtifactBuilder();
@@ -861,6 +865,19 @@ void main() {
             ),
           ).called(1);
         });
+      });
+
+      test('names the account when several are logged in', () async {
+        when(() => auth.credentialKind).thenReturn(CredentialKind.login);
+        when(() => auth.fetchEmail()).thenAnswer((_) async => 'sam@acme.com');
+        when(() => auth.accounts).thenReturn([
+          (path: 'a', email: 'sam@acme.com'),
+          (path: 'b', email: 'sam@personal.dev'),
+        ]);
+        await runWithOverrides(command.run);
+        verify(
+          () => logger.info(any(that: contains('Using account'))),
+        ).called(1);
       });
 
       test("sends HEAD's SHA as the key on a clean tree", () async {

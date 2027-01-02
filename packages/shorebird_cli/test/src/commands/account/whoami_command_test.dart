@@ -60,6 +60,10 @@ void main() {
       when(() => logger.progress(any())).thenReturn(progress);
       when(() => argResults.rest).thenReturn([]);
       when(() => auth.credentialKind).thenReturn(CredentialKind.login);
+      when(() => auth.isUsingApiKey).thenReturn(false);
+      when(() => auth.isUsingGitHubActionsOidc).thenReturn(false);
+      when(() => auth.fetchEmail()).thenAnswer((_) async => null);
+      when(() => auth.accounts).thenReturn([]);
       stubValidatePreconditions(shorebirdValidator, signInOnly: true);
       when(
         () => codePushClientWrapper.getCurrentUser(),

@@ -206,8 +206,11 @@ void main() {
           'state',
           'code_challenge',
           'code_challenge_method',
+          'prompt',
         ]),
       );
+      // Without it, a browser already signed in adds the same account again.
+      expect(loginUri.queryParameters['prompt'], equals('select_account'));
       expect(loginUri.queryParameters['response_type'], equals('code'));
       expect(loginUri.queryParameters['client_id'], equals('shorebird-cli'));
       expect(loginUri.queryParameters['scope'], equals('api'));

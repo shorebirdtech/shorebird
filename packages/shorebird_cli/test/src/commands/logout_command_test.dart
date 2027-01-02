@@ -17,6 +17,8 @@ import '../mocks.dart';
 void main() {
   useTempWorkingDirectory();
   group(LogoutCommand, () {
+    const account = (path: 'credentials-v2.json', email: 'sam@acme.com');
+
     late ArgResults argResults;
     late Auth auth;
     late Browser browser;
@@ -45,6 +47,10 @@ void main() {
       auth = MockAuth();
       browser = MockBrowser();
       when(() => argResults['all']).thenReturn(false);
+      when(() => argResults.rest).thenReturn([]);
+      when(() => auth.isUsingApiKey).thenReturn(false);
+      when(() => auth.isUsingGitHubActionsOidc).thenReturn(false);
+      when(() => auth.accounts).thenReturn([]);
       when(() => browser.canOpen).thenReturn(true);
       when(() => browser.open(any())).thenAnswer((_) async => true);
       httpClient = MockHttpClient();
@@ -64,7 +70,6 @@ void main() {
     });
 
     test('exits with code 0 when already logged out', () async {
-      when(() => auth.isAuthenticated).thenReturn(false);
       final result = await runWithOverrides(command.run);
       expect(result, equals(ExitCode.success.code));
 
@@ -72,8 +77,10 @@ void main() {
     });
 
     test('exits with code 0 when logged out successfully', () async {
-      when(() => auth.isAuthenticated).thenReturn(true);
-      when(() => auth.logout()).thenAnswer((_) async => true);
+      when(() => auth.storedLogin).thenReturn(account);
+      when(
+        () => auth.logout(email: any(named: 'email')),
+      ).thenAnswer((_) async => true);
 
       final progress = MockProgress();
       when(() => progress.complete(any())).thenAnswer((invocation) {});
@@ -83,7 +90,7 @@ void main() {
       expect(result, equals(ExitCode.success.code));
 
       verify(() => logger.progress('Logging out of shorebird.dev')).called(1);
-      verify(() => auth.logout()).called(1);
+      verify(() => auth.logout(email: any(named: 'email'))).called(1);
       verifyNever(() => logger.warn(any()));
     });
 
@@ -91,8 +98,10 @@ void main() {
       'tells the user where to sign the session out when the server did not '
       'confirm it',
       () async {
-        when(() => auth.isAuthenticated).thenReturn(true);
-        when(() => auth.logout()).thenAnswer((_) async => false);
+        when(() => auth.storedLogin).thenReturn(account);
+        when(
+          () => auth.logout(email: any(named: 'email')),
+        ).thenAnswer((_) async => false);
 
         final result = await runWithOverrides(command.run);
         expect(result, equals(ExitCode.success.code));
@@ -110,57 +119,33 @@ void main() {
       },
     );
 
-    for (final (description, email, named) in [
-      ('names', 'sam@personal.dev', 'sam@personal.dev is still logged in'),
-      ('mentions', null, 'Another account is still logged in'),
-    ]) {
-      test('$description the account that is active afterwards', () async {
-        when(() => auth.isAuthenticated).thenReturn(true);
-        when(() => auth.email).thenReturn('sam@acme.com');
-        when(() => auth.logout()).thenAnswer((_) async => true);
-        when(
-          () => auth.activeAccount,
-        ).thenReturn((path: 'credentials-v2.json', email: email));
-
-        final result = await runWithOverrides(command.run);
-
-        expect(result, equals(ExitCode.success.code));
-        verify(
-          () => logger.info(
-            any(that: contains('You are now logged out of sam@acme.com.')),
-          ),
-        ).called(1);
-        verify(() => logger.warn(any(that: contains(named)))).called(1);
-      });
-    }
-
     group('with --all', () {
       final accountUrl = Uri.parse('https://console.shorebird.dev/account');
 
       setUp(() {
         when(() => argResults['all']).thenReturn(true);
-        when(() => auth.isAuthenticated).thenReturn(true);
-        when(() => auth.logout()).thenAnswer((_) async => true);
+        when(() => auth.accounts).thenReturn([account]);
+        when(() => auth.logoutAll()).thenAnswer((_) async => true);
       });
 
       test('logs out here, then opens the sessions page', () async {
         final result = await runWithOverrides(command.run);
         expect(result, equals(ExitCode.success.code));
         verifyInOrder([
-          () => auth.logout(),
+          () => auth.logoutAll(),
           () => browser.open(accountUrl),
         ]);
       });
 
       test('does not repeat the URL when the server did not confirm', () async {
-        when(() => auth.logout()).thenAnswer((_) async => false);
+        when(() => auth.logoutAll()).thenAnswer((_) async => false);
         await runWithOverrides(command.run);
         verifyNever(() => logger.warn(any()));
         verify(() => browser.open(accountUrl)).called(1);
       });
 
       test('still opens the sessions page when already logged out', () async {
-        when(() => auth.isAuthenticated).thenReturn(false);
+        when(() => auth.accounts).thenReturn([]);
         final result = await runWithOverrides(command.run);
         expect(result, equals(ExitCode.success.code));
         verify(() => browser.open(accountUrl)).called(1);
@@ -170,12 +155,12 @@ void main() {
         when(() => shorebirdEnv.canAcceptUserInput).thenReturn(false);
         final result = await runWithOverrides(command.run);
         expect(result, equals(ExitCode.unavailable.code));
-        verify(() => auth.logout()).called(1);
+        verify(() => auth.logoutAll()).called(1);
         verifyNever(() => browser.open(any()));
         verify(
           () => logger.err(
             'The Shorebird CLI does not sign out your other sessions (this '
-            'one is logged out); you do it in the Shorebird console.',
+            'machine is logged out); you do it in the Shorebird console.',
           ),
         ).called(1);
       });

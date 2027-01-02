@@ -1,14 +1,21 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:mason_logger/mason_logger.dart';
 import 'package:path/path.dart' as p;
+import 'package:shorebird_cli/src/auth/credential_source.dart';
 import 'package:shorebird_cli/src/auth/same_email.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
 
 /// A login stored on this machine: the credentials file it is in, and the
 /// email of the user it belongs to, when the file names one.
 typedef StoredAccount = ({String path, String? email});
+
+/// The account a command was told to use, and `by` what, such as
+/// `--account`.
+typedef NamedAccount = ({String email, String by});
+
+/// The account chosen for a folder and those below it.
+typedef FolderChoice = ({String folder, String email});
 
 /// Reads which user the credentials file at a path belongs to: null when it
 /// holds no usable login, and a null `email` when it does not name the user.
@@ -73,31 +80,37 @@ class AccountStore {
     ]..sort();
   }
 
-  /// The account to use in [currentFolder]: the one chosen for the nearest
-  /// folder at or above it, else the active one.
+  /// The account to use in [currentFolder]: the one [named], else the one
+  /// chosen for the nearest folder at or above it, else the active one.
   ///
-  /// Its file may hold no usable login: then that account is logged out. Null
-  /// when there is no such file, or no telling which account to use. With
-  /// [warn], tells the user why.
-  StoredAccount? accountFor({
+  /// Its file may hold no usable login: then that account is logged out.
+  ///
+  /// Throws a [CredentialSourceException] saying why when there is no such
+  /// file, or no telling which account to use.
+  StoredAccount accountFor({
     required Directory Function() currentFolder,
-    bool warn = false,
+    NamedAccount? named,
   }) {
-    void explain(String message) => warn
-        ? logger.warn(
-            '$message Run ${lightCyan.wrap('shorebird login')} to log in.',
-          )
-        : logger.detail(message);
-
     try {
+      if (named != null) {
+        return _accountOf(
+          named.email,
+          orElse:
+              '${named.email}, the Shorebird account chosen with ${named.by}, '
+              'is not logged in.',
+        );
+      }
+
       // Most machines have one login and no index. Use its file without
       // reading it, whether or not it holds a login.
       if (_hasOneLogin) return (path: primaryPath, email: null);
 
       final index = _readIndex();
       if (index == null) {
-        explain('Could not tell which Shorebird account to use.');
-        return null;
+        throw CredentialSourceException(
+          'Could not tell which Shorebird account to use.',
+          hint: _switchHint,
+        );
       }
       String? folder;
       try {
@@ -106,32 +119,66 @@ class AccountStore {
         // The current folder was deleted, so no choice was made for it.
         logger.detail('Could not read the current folder: $error');
       }
-      final email =
-          (folder == null ? null : _choiceIn(index.folders, folder)) ??
-          index.active;
-      if (email == null) {
-        explain('None of your Shorebird accounts is active.');
-        return null;
+      final choice = folder == null ? null : _choiceIn(index.folders, folder);
+      if (choice != null) {
+        return _accountOf(
+          choice.email,
+          orElse:
+              '${choice.email}, the Shorebird account chosen for '
+              '${choice.folder}, is not logged in.',
+        );
       }
-      final account = find(email);
-      if (account != null) return account;
-
-      // Its file may not be readable, or not name its user. One that names
-      // another user is not its login.
-      final added = _addedPathOf(email);
-      if (File(added).existsSync() && _readAccount(added)?.email == null) {
-        return (path: added, email: email);
+      final active = index.active;
+      if (active == null) {
+        throw CredentialSourceException(
+          'None of your Shorebird accounts is active.',
+          hint: _switchHint,
+        );
       }
-      explain('The Shorebird account used here, $email, is not logged in.');
-      return null;
+      return _accountOf(
+        active,
+        orElse: '$active, your active Shorebird account, is not logged in.',
+      );
     } on FileSystemException catch (error) {
       // Logging in would fail the same way, so do not suggest it.
-      final message =
-          'Could not read your Shorebird accounts: ${error.message} '
-          '(${error.path ?? directory}).';
-      warn ? logger.warn(message) : logger.detail(message);
-      return null;
+      throw CredentialSourceException(
+        'Could not read your Shorebird accounts: ${error.message} '
+        '(${error.path ?? directory}).',
+      );
     }
+  }
+
+  /// The login of the account with [email]. Throws a
+  /// [CredentialSourceException] with the message [orElse] when it has none.
+  StoredAccount _accountOf(String email, {required String orElse}) {
+    final account = find(email);
+    if (account != null) return account;
+
+    // Its file may not be readable, or not name its user. One that names
+    // another user is not its login.
+    final added = _addedPathOf(email);
+    if (File(added).existsSync() && _readAccount(added)?.email == null) {
+      return (path: added, email: email);
+    }
+    throw CredentialSourceException(
+      orElse,
+      hint: accounts.any((account) => account.email == null)
+          // `shorebird account list` learns the email and stores it.
+          ? 'A login on this machine does not say whose it is. Run '
+                '`shorebird account list` to find out, then try again.'
+          : 'Run `shorebird login` to log in to it, or '
+                '`shorebird account list` to see the accounts on this '
+                'machine.',
+    );
+  }
+
+  String get _switchHint {
+    final emails = [for (final account in accounts) ?account.email];
+    return [
+      'Run `shorebird account switch <email>` to choose one',
+      if (emails.isNotEmpty) ': ${emails.join(', ')}',
+      '.',
+    ].join();
   }
 
   /// Whether this machine has only ever needed [primaryPath].
@@ -188,20 +235,21 @@ class AccountStore {
   /// is used without an index.
   void setActive(String email, {required String path}) {
     if (_hasOneLogin && path == primaryPath) return;
+    _warnIfDamaged();
     _writeIndex((active: email, folders: _readIndex()?.folders ?? const {}));
   }
 
-  /// The email of the account chosen for the nearest folder at or above
-  /// [folder], or null when none is.
-  String? folderChoice(String folder) =>
+  /// The account chosen for the nearest folder at or above [folder], or null
+  /// when none is.
+  FolderChoice? folderChoice(String folder) =>
       _choiceIn(_readIndex()?.folders ?? const {}, folder);
 
-  static String? _choiceIn(Map<String, String> folders, String folder) {
+  static FolderChoice? _choiceIn(Map<String, String> folders, String folder) {
     if (folders.isEmpty) return null;
     var current = _canonical(folder);
     while (true) {
-      final choice = folders[current];
-      if (choice != null) return choice;
+      final email = folders[current];
+      if (email != null) return (folder: current, email: email);
       final parent = p.dirname(current);
       if (parent == current) return null;
       current = parent;
@@ -221,6 +269,7 @@ class AccountStore {
     }
     // The first write of the index must not leave the login used without one
     // inactive.
+    _warnIfDamaged();
     final active = account?.email ?? _readIndex()?.active;
     final folders = {...?_readIndex()?.folders};
     final key = _canonical(folder);
@@ -230,6 +279,14 @@ class AccountStore {
       folders[key] = email;
     }
     _writeIndex((active: active, folders: folders));
+  }
+
+  /// Deletes every login and every choice made between them.
+  void deleteAll() {
+    for (final path in [primaryPath, ..._addedPaths, _indexFile.path]) {
+      final file = File(path);
+      if (file.existsSync()) file.deleteSync();
+    }
   }
 
   /// Forgets that the account with [email] was active or chosen for a folder,
@@ -305,6 +362,16 @@ class AccountStore {
       logger.detail('Could not read ${_indexFile.path}: $error');
     }
     return null;
+  }
+
+  /// Warns, before a damaged index is replaced, of what goes with it.
+  void _warnIfDamaged() {
+    if (!_indexFile.existsSync() || _readIndex() != null) return;
+    logger.warn(
+      'The accounts chosen for folders on this machine could not be read and '
+      'are forgotten. Choose them again with '
+      '`shorebird account switch <email> --local`.',
+    );
   }
 
   void _writeIndex(({String? active, Map<String, String> folders}) index) =>

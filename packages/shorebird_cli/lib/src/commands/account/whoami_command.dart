@@ -1,4 +1,5 @@
 import 'package:mason_logger/mason_logger.dart';
+import 'package:shorebird_cli/src/auth/account_messages.dart';
 import 'package:shorebird_cli/src/auth/auth.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/json_output.dart';
@@ -33,7 +34,9 @@ class WhoamiCommand extends ShorebirdCommand {
       'beyond your plan ("none" if unset).\n'
       'Credential is how this command authenticated: an API key from '
       '$shorebirdTokenEnvVar, GitHub Actions OIDC, or your '
-      '`shorebird login`.\n\n'
+      '`shorebird login`.\n'
+      'When several accounts are logged in on this machine, they are listed '
+      'after it.\n\n'
       '${ShorebirdCommand.jsonHint('shorebird account whoami --json')}';
 
   @override
@@ -52,6 +55,9 @@ class WhoamiCommand extends ShorebirdCommand {
       message: 'Failed to fetch account.',
     );
     if (fetchError != null) return fetchError;
+
+    // Stores the email of a login an older CLI stored without one.
+    await auth.fetchEmail();
 
     if (isJsonMode) {
       emitJsonSuccess({
@@ -72,6 +78,7 @@ class WhoamiCommand extends ShorebirdCommand {
           'overage_limit': user.patchOverageLimit,
         },
         'credential': auth.credentialKind?.jsonName,
+        'accounts': accountsJson(),
       });
       return ExitCode.success.code;
     }
@@ -87,6 +94,10 @@ class WhoamiCommand extends ShorebirdCommand {
       ..info('Overage limit:  ${user.patchOverageLimit ?? 'none'}');
     if (auth.credentialKind case final kind?) {
       logger.info('Credential:     ${kind.description}');
+    }
+    if (auth.accounts.length > 1) {
+      logger.info('\nAccounts on this machine:');
+      logAccounts();
     }
 
     return ExitCode.success.code;

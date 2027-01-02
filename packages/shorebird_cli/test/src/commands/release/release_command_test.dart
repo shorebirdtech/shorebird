@@ -11,6 +11,7 @@ import 'package:scoped_deps/scoped_deps.dart';
 import 'package:shorebird_cli/src/artifact_builder/artifact_builder.dart';
 import 'package:shorebird_cli/src/artifact_builder/build_trace_session.dart';
 import 'package:shorebird_cli/src/artifact_builder/shorebird_tracer.dart';
+import 'package:shorebird_cli/src/auth/auth.dart';
 import 'package:shorebird_cli/src/build_history.dart';
 import 'package:shorebird_cli/src/cache.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
@@ -81,6 +82,7 @@ void main() {
     late CodePushClientWrapper codePushClientWrapper;
     late Directory shorebirdRoot;
     late Directory projectRoot;
+    late Auth auth;
     late ShorebirdLogger logger;
     late Progress progress;
     late Releaser releaser;
@@ -97,6 +99,7 @@ void main() {
       return runScoped(
         body,
         values: {
+          authRef.overrideWith(() => auth),
           artifactBuilderRef.overrideWith(() => artifactBuilder),
           buildTraceSessionRef.overrideWith(
             () => BuildTraceSession(commandStartedAt: DateTime(2023)),
@@ -142,6 +145,7 @@ void main() {
         );
 
     setUp(() {
+      auth = MockAuth();
       testPlatform = hostPlatform();
       argResults = MockArgResults();
       artifactBuilder = MockArtifactBuilder();
@@ -630,6 +634,20 @@ void main() {
           );
         });
       });
+    });
+
+    test('names the account when several are logged in', () async {
+      when(() => auth.credentialKind).thenReturn(CredentialKind.login);
+      when(() => auth.fetchEmail()).thenAnswer((_) async => 'sam@acme.com');
+      when(() => auth.accounts).thenReturn([
+        (path: 'a', email: 'sam@acme.com'),
+        (path: 'b', email: 'sam@personal.dev'),
+      ]);
+      await runWithOverrides(command.run);
+      verifyInOrder([
+        () => logger.info(any(that: contains('Using account'))),
+        () => releaser.buildReleaseArtifacts(),
+      ]);
     });
 
     test('executes commands in order, completes successfully', () async {
@@ -2167,6 +2185,19 @@ void main() {
           ).called(1);
         },
       );
+
+      test('names the account when several are logged in', () async {
+        when(() => auth.credentialKind).thenReturn(CredentialKind.login);
+        when(() => auth.fetchEmail()).thenAnswer((_) async => 'sam@acme.com');
+        when(() => auth.accounts).thenReturn([
+          (path: 'a', email: 'sam@acme.com'),
+          (path: 'b', email: 'sam@personal.dev'),
+        ]);
+        await runWithOverrides(command.run);
+        verify(
+          () => logger.info(any(that: contains('Using account'))),
+        ).called(1);
+      });
 
       test('publishes nothing when signed out', () async {
         final exception = UserNotAuthorizedException();

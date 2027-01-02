@@ -1,4 +1,5 @@
 import 'package:mason_logger/mason_logger.dart';
+import 'package:shorebird_cli/src/auth/account_messages.dart';
 import 'package:shorebird_cli/src/auth/auth.dart';
 import 'package:shorebird_cli/src/code_push_client_wrapper.dart';
 import 'package:shorebird_cli/src/json_output.dart';
@@ -31,6 +32,7 @@ class AuthStatusCommand extends ShorebirdCommand {
       'Expires is when the current access token expires. A login and GitHub '
       'Actions OIDC get a new one automatically. An API key has no access '
       'token to expire, so the line is left out.\n\n'
+      'The accounts logged in on this machine are listed after it.\n\n'
       '${ShorebirdCommand.jsonHint('shorebird auth status --json')}';
 
   @override
@@ -51,11 +53,15 @@ class AuthStatusCommand extends ShorebirdCommand {
     final kind = auth.credentialKind;
     final expiresAt = auth.accessTokenExpiresAt?.toUtc();
 
+    // Stores the email of a login an older CLI stored without one.
+    await auth.fetchEmail();
+
     if (isJsonMode) {
       emitJsonSuccess({
         'credential': kind?.jsonName,
         'user': {'id': user.id, 'email': user.email},
         'expires_at': expiresAt?.toIso8601String(),
+        'accounts': accountsJson(),
       });
       return ExitCode.success.code;
     }
@@ -65,6 +71,10 @@ class AuthStatusCommand extends ShorebirdCommand {
       ..info('Acting as:   ${user.email} (ID ${user.id})');
     if (expiresAt != null) {
       logger.info('Expires:     ${expiresAt.toIso8601String()}');
+    }
+    if (auth.accounts.isNotEmpty) {
+      logger.info('\nAccounts on this machine:');
+      logAccounts();
     }
     return ExitCode.success.code;
   }

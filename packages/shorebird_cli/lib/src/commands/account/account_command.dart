@@ -12,6 +12,9 @@ import 'package:shorebird_cli/src/shorebird_command.dart';
 class AccountCommand extends ShorebirdCommand {
   /// {@macro account_command}
   AccountCommand() {
+    addSubcommand(LoggedInAccountsCommand());
+    addSubcommand(AccountSwitchCommand());
+    addSubcommand(AccountAddCommand());
     addSubcommand(AccountAppsCommand());
     addSubcommand(AccountBillingCommand());
     addSubcommand(
@@ -60,8 +63,9 @@ class AccountCommand extends ShorebirdCommand {
 
   @override
   String get description =>
-      'Manage your Shorebird account. With no subcommand, shows who you are '
-      '(the same as `shorebird account whoami`).';
+      'Manage your Shorebird account, and switch between the accounts logged '
+      'in on this machine. With no subcommand, shows who you are (the same as '
+      '`shorebird account whoami`).';
 
   @override
   String get defaultSubcommand => 'whoami';
