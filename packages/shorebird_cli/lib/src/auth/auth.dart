@@ -1053,8 +1053,8 @@ class Auth {
   /// in use, that can see the app with [appId], or null when none can or
   /// there is no telling, such as when its login has expired.
   Future<String?> findOtherAccountFor({required String appId}) async {
-    // A project's shorebird.yaml can name any server. That one gets the
-    // account in use, never every login on this machine.
+    // A server Shorebird does not host gets the account in use, never every
+    // login on this machine.
     final environment = shorebirdEnv.hostedEnvironment;
     if (environment == null) return null;
     for (final (:path, :email) in accounts) {

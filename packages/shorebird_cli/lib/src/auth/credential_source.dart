@@ -2,6 +2,7 @@ import 'package:http/http.dart' as http;
 import 'package:mason_logger/mason_logger.dart';
 import 'package:shorebird_cli/src/http_client/retrying_client.dart';
 import 'package:shorebird_cli/src/logging/logging.dart';
+import 'package:shorebird_cli/src/same_origin.dart';
 import 'package:shorebird_cli/src/third_party/flutter_tools/lib/flutter_tools.dart';
 
 /// How long before its expiry an access token is refreshed (or, for OIDC,
@@ -204,16 +205,10 @@ class _AuthorizingClient extends http.BaseClient {
   final http.Client _httpClient;
   final List<Uri> _trustedUris;
 
-  /// Whether [url] is on the origin (scheme, host and port) of one of
-  /// [_trustedUris], the only places the user's credentials may go.
-  /// `Uri.parse` lowercases the scheme and host and fills in default ports,
-  /// so differently spelled URLs for one origin compare equal.
-  bool _isTrusted(Uri url) => _trustedUris.any(
-    (trusted) =>
-        url.scheme == trusted.scheme &&
-        url.host == trusted.host &&
-        url.port == trusted.port,
-  );
+  /// Whether [url] is on the origin of one of [_trustedUris], the only places
+  /// the user's credentials may go.
+  bool _isTrusted(Uri url) =>
+      _trustedUris.any((trusted) => isSameOrigin(url, trusted));
 
   @override
   Future<http.StreamedResponse> send(http.BaseRequest request) async {

@@ -10,6 +10,7 @@ import 'package:shorebird_cli/src/cache.dart';
 import 'package:shorebird_cli/src/config/shorebird_yaml.dart';
 import 'package:shorebird_cli/src/json_output.dart';
 import 'package:shorebird_cli/src/platform.dart';
+import 'package:shorebird_cli/src/same_origin.dart';
 import 'package:shorebird_cli/src/shorebird_cli_command_runner.dart';
 import 'package:shorebird_code_push_client/shorebird_code_push_client.dart';
 
@@ -73,9 +74,8 @@ const devConsoleUrl = 'https://console-dev.shorebird.dev';
 /// tokens it accepts, and the web console that manages it.
 ///
 /// The one place these are paired, so that whichever way the CLI is pointed
-/// at a server (`--dev`, `SHOREBIRD_HOSTED_URL`, or `base_url` in
-/// shorebird.yaml) its auth service and console follow from it, and cannot
-/// drift from it.
+/// at a server (`--dev` or `SHOREBIRD_HOSTED_URL`) its auth service and
+/// console follow from it, and cannot drift from it.
 typedef ShorebirdEnvironment = ({
   String hostedUrl,
   String authServiceUrl,
@@ -464,17 +464,45 @@ class ShorebirdEnv {
   /// The base URL for the Shorebird code push server that overrides the default
   /// used by [CodePushClient]: the `SHOREBIRD_HOSTED_URL` environment
   /// variable when it is set, otherwise [devHostedUrl] with `--dev` (see
-  /// [isDevMode]), otherwise the `base_url` in shorebird.yaml. If none is
-  /// provided, [CodePushClient] will use its default.
+  /// [isDevMode]). If neither is given, [CodePushClient] will use its default.
+  ///
+  /// Never the `base_url` in the checked-in shorebird.yaml: that is the server
+  /// the updater asks for patches, and the CLI sends the user's credentials to
+  /// this one, so only the user chooses it.
   Uri? get hostedUri {
-    try {
-      final baseUrl =
-          _environmentOverride('SHOREBIRD_HOSTED_URL') ??
-          (isDevMode ? devHostedUrl : getShorebirdYaml()?.baseUrl);
-      return baseUrl == null ? null : Uri.tryParse(baseUrl);
-    } on Exception {
+    final url =
+        _environmentOverride('SHOREBIRD_HOSTED_URL') ??
+        (isDevMode ? devHostedUrl : null);
+    return url == null ? null : Uri.tryParse(url);
+  }
+
+  /// Says that the checked-in shorebird.yaml points the updater at another
+  /// server (`base_url`) than the one the CLI talks to, or null when it names
+  /// the same one or none. Throws when shorebird.yaml cannot be read.
+  String? get updaterServerNotice {
+    final baseUrl = getShorebirdYaml()?.baseUrl;
+    if (baseUrl == null || baseUrl.isEmpty) return null;
+    final updaterUri = Uri.tryParse(baseUrl);
+    if (updaterUri == null) return null;
+    final cliUri = hostedUri ?? Uri.parse(productionEnvironment.hostedUrl);
+
+    String pathOf(Uri uri) => uri.path.replaceFirst(RegExp(r'/+$'), '');
+    if (isSameOrigin(updaterUri, cliUri) &&
+        pathOf(updaterUri) == pathOf(cliUri)) {
       return null;
     }
+
+    // Without what a URL can carry a secret in, as this ends up in CI logs.
+    String display(Uri uri) =>
+        '${Uri(
+          scheme: uri.scheme,
+          host: uri.host,
+          port: uri.hasPort ? uri.port : null,
+          path: uri.path,
+        )}';
+    return 'The updater in your app will use ${display(updaterUri)} (base_url '
+        'in shorebird.yaml); the CLI talks to ${display(cliUri)} (set '
+        'SHOREBIRD_HOSTED_URL to change it).';
   }
 
   /// Whether the CLI can prompt the user (`confirm`, `chooseOne`, `prompt`).

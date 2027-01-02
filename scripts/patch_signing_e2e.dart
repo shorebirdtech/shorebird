@@ -234,6 +234,7 @@ Future<bool> checkUnsignedRefused(
     'shorebird',
     ['patch', platform, '--release-version=1.0.0+1', ...patchArgs],
     workingDirectory: app.path,
+    environment: shorebirdEnvironment,
     runInShell: Platform.isWindows,
   );
   timings.add('patch_unsigned ${stopwatch.elapsed.inSeconds}s');

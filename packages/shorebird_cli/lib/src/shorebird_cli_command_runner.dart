@@ -523,13 +523,19 @@ class ShorebirdCliCommandRunner extends CompletionCommandRunner<int> {
           ..detail('$stackTrace');
         exitCode = ExitCode.software.code;
       }
-      // After the command's own output and any error, so the notice is the
-      // last thing read. In --json mode it goes to stderr with the rest of
-      // the human output, as it does for a command that reserves stdout.
-      if (_reservesStdout(topLevelResults)) {
-        await runWithStdoutOnStderr(() async => serverNotices.printAll());
-      } else {
+      // After the command's own output and any error, so the notices are the
+      // last thing read. In --json mode they go to stderr with the rest of
+      // the human output, as they do for a command that reserves stdout.
+      void printNotices() {
+        final updaterServerNotice = _updaterServerNotice(topLevelResults);
+        if (updaterServerNotice != null) logger.info(updaterServerNotice);
         serverNotices.printAll();
+      }
+
+      if (_reservesStdout(topLevelResults)) {
+        await runWithStdoutOnStderr(() async => printNotices());
+      } else {
+        printNotices();
       }
       // Every --json run leaves exactly one envelope on stdout. A command
       // that succeeded without writing one (it has no JSON output, or it only
@@ -611,6 +617,27 @@ ${currentRunLogFile.absolute.path}
     if (const ListEquality<String>().equals(typed, canonical)) return null;
     return '`$executableName ${typed.join(' ')}` is an alias of '
         '`$executableName ${canonical.join(' ')}`.';
+  }
+
+  /// [ShorebirdEnv.updaterServerNotice], for a command that does more than
+  /// show help and does not have to stay quiet (see
+  /// [ShorebirdCommand.runsUpkeep]). Null when shorebird.yaml cannot be read:
+  /// a command that needs it has said so.
+  String? _updaterServerNotice(ArgResults topLevelResults) {
+    if (_commandOf(topLevelResults) is! ShorebirdCommand ||
+        _onlyShowsHelp(topLevelResults) ||
+        !_runsUpkeep(topLevelResults)) {
+      return null;
+    }
+    try {
+      return shorebirdEnv.updaterServerNotice;
+      // Some malformed YAML throws an Error, and nothing here should change
+      // the outcome of the command the user ran.
+      // ignore: avoid_catches_without_on_clauses
+    } catch (error) {
+      logger.detail('Unable to read base_url from shorebird.yaml.\n$error');
+      return null;
+    }
   }
 
   /// Whether [topLevelResults] only asks for help: `--help` anywhere, or a
