@@ -24,8 +24,8 @@ comma, which is what the canonical form has to escape.
 
 `dex/annotated.dex` is built from `src/Annotated.java`, passing d8 every class
 javac writes (`*.class`), with javac 17 and d8 from build-tools 36.0.0. It
-carries annotations on a class, a field, a method and a parameter, with every
-kind of element value Java source can give one, plus static field initial
-values, an interface, a try/catch and a string outside ASCII.
+carries annotations on a class, a field, a method and a parameter, with string,
+int, boolean, class, enum, annotation and array elements, plus static field
+initial values, an interface, a try/catch and a string outside ASCII.
 
 The other fixtures predate this file and their provenance is not recorded.

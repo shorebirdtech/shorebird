@@ -169,7 +169,7 @@ void main() {
         anonymous = named(r'LAnnotated$1;');
       });
 
-      test('resolves every kind of annotation element', () {
+      test('resolves each kind of annotation element', () {
         final annotation = annotated.annotations!.classAnnotations.single;
         expect(annotation.visibility, runtime);
         expect(annotation.typeDescriptor, 'LEverything;');

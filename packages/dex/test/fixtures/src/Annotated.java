@@ -1,5 +1,5 @@
 // Fixture source. Exercises annotations on a class, field, method and
-// parameter, every kind of annotation element, static field initial values,
+// parameter, several kinds of annotation element, static field initial values,
 // an interface, a try/catch and strings outside ASCII.
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
