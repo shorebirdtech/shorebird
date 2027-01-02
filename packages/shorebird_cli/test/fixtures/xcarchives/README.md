@@ -10,12 +10,13 @@ Files:
 - changed_assets_car.xcarchive.zip was made with the same code as base.xcarchive.zip, with a changed asset catalog.
 
 To keep the repo small, the contents of the largest entries were then replaced
-with stand-ins. Every entry keeps its name, and two fixtures' copies of an entry
-match or differ just as they did when built. Mach-O files keep their headers,
-load commands and code signature, with each section zeroed after a digest of
-what it held; fonts, licenses and ICU data are a line of text. `Runner` and
-`Assets.car` are as built.
+with stand-ins. Every entry keeps its name. `App`, `Flutter` and the dSYMs keep
+their Mach-O headers, load commands and code signature, with section contents
+replaced by a digest and zeros (dSYMs keep their source paths); fonts, licenses
+and ICU data are a line of text. The app's `Runner` binary and `Assets.car` are
+as built. Two fixtures' copies of an entry match or differ just as they did when
+built.
 
 Shrink a new fixture the same way before committing it, since every CLI install
-downloads this folder. The script that did it is in the description of the pull
+checks out this folder. The script that did it is in the description of the pull
 request that added this paragraph.
