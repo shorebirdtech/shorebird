@@ -253,7 +253,7 @@ Waiting for your authorization (the code expires in $expiry)...''';
 
       expect(result, equals(ExitCode.tempFail.code));
       verify(
-        () => logger.info('Check your network connection and try again.'),
+        () => logger.info(any(that: contains('shorebird logout --all'))),
       ).called(1);
       verifyNever(() => auth.login(prompt: any(named: 'prompt')));
     });

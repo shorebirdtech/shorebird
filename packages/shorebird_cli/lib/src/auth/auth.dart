@@ -835,16 +835,29 @@ class Auth {
   /// This process keeps the account it started with.
   void switchAccount(String email, {String? folder}) {
     final account = _accounts.find(email)!;
-    if (folder == null) {
-      _accounts.setActive(account.email!, path: account.path);
-    } else {
-      _accounts.setFolderChoice(folder, account.email);
-    }
+    _changeChoices(
+      () => folder == null
+          ? _accounts.setActive(account.email!, path: account.path)
+          : _accounts.setFolderChoice(folder, account.email),
+    );
   }
 
   /// Forgets the account chosen for [folder] itself.
   void forgetFolderChoice(String folder) =>
-      _accounts.setFolderChoice(folder, null);
+      _changeChoices(() => _accounts.setFolderChoice(folder, null));
+
+  static void _changeChoices(void Function() change) {
+    try {
+      change();
+    } on FileSystemException catch (error) {
+      throw CommandError(
+        message:
+            'Could not save which account to use: ${error.message} '
+            '(${error.path}).',
+        exitCode: ExitCode.ioError,
+      );
+    }
+  }
 
   /// Revokes [refreshToken] through the auth service's RFC 7009
   /// revocation endpoint. Returns whether the server confirmed it, or true
@@ -991,33 +1004,47 @@ class Auth {
     for (final (:path, :email) in _accounts.accounts) {
       if (email != null) continue;
       final file = File(path);
+      final login = _readLogin(file);
+      if (login == null) continue;
+      var held = login.credentials;
+      // Whether the file still holds this login. Another process may have
+      // refreshed it, or stored someone else's, meanwhile.
+      bool isUnchanged() {
+        final now = _readLogin(file);
+        return now != null &&
+            now.email == null &&
+            now.credentials.accessToken == held.accessToken;
+      }
+
       void store(oauth2.Credentials credentials, {String? email}) {
-        // Not over a login stored since.
-        if (_readLogin(file) case (credentials: _, email: null)) {
+        if (!isUnchanged()) return;
+        try {
           _replaceFile(path, _encodeLogin(credentials, email: email));
+          held = credentials;
+        } on FileSystemException catch (error) {
+          logger.detail('Could not save the login in $path: $error');
         }
       }
 
       final client = oauth2.Client(
-        _readLogin(file)!.credentials,
+        held,
         identifier: shorebird_oauth.shorebirdCliClientId,
         httpClient: _httpClient,
         onCredentialsRefreshed: store,
       );
-      bool rejected;
       try {
         final user = await _buildCodePushClient(
           httpClient: client,
           hostedUri: shorebirdEnv.hostedUri,
         ).getCurrentUser();
-        rejected = user == null;
+        // Null for any 404, such as from a wrong SHOREBIRD_HOSTED_URL, so
+        // it does not say that the login no longer works.
         if (user != null) store(client.credentials, email: user.email);
       } on Exception catch (error) {
         logger.detail('Could not fetch whose login is in $path: $error');
-        rejected = await _isRejected(client);
-      }
-      if (rejected && dropRejected && _readLogin(file)?.email == null) {
-        file.deleteSync();
+        if (dropRejected && await _isRejected(client) && isUnchanged()) {
+          file.deleteSync();
+        }
       }
       if (file.existsSync() && _readLogin(file)?.email == null) {
         allNamed = false;
@@ -1302,6 +1329,9 @@ class Auth {
         );
       }
     } on FormatException catch (error) {
+      logger.detail('Could not read $legacyCredentialsFilePath: $error');
+    } on FileSystemException catch (error) {
+      // Such as a file that is not text.
       logger.detail('Could not read $legacyCredentialsFilePath: $error');
     }
     return null;

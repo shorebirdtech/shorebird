@@ -50,6 +50,8 @@ void main() {
     late List<String> output;
     late String loginAs;
     late Exception? apiError;
+    late bool apiFindsNoUser;
+    late void Function() duringApiCall;
 
     setUpAll(() {
       registerFallbackValue(Uri());
@@ -84,7 +86,9 @@ void main() {
                     (httpClient! as oauth2.Client).credentials.accessToken;
                 final client = MockCodePushClient();
                 when(client.getCurrentUser).thenAnswer((_) async {
+                  duringApiCall();
                   if (apiError case final error?) throw error;
+                  if (apiFindsNoUser) return null;
                   return PrivateUser(
                     id: 1,
                     email: token.split(' ').last,
@@ -175,6 +179,8 @@ void main() {
       folder = makeFolder('home');
       environment = {};
       apiError = null;
+      apiFindsNoUser = false;
+      duringApiCall = () {};
       output = [];
       httpClient = MockHttpClient();
       when(
@@ -344,6 +350,44 @@ void main() {
           equals(ExitCode.usage.code),
         );
         expect(said(), contains('Could not find out whose login'));
+      });
+
+      test('is left alone when another process stored a login there '
+          'meanwhile', () async {
+        for (final error in [null, const SocketException('no route')]) {
+          apiError = error;
+          answerRefreshWith(400, {'error': 'invalid_grant'});
+          primary.writeAsStringSync(credentialsFor(work).toJson());
+          final newer = oauth2.Credentials(
+            'at newer',
+            refreshToken: 'rt newer',
+            scopes: ['api'],
+          ).toJson();
+          duringApiCall = () => primary.writeAsStringSync(newer);
+          await inProcess(() => auth.nameStoredLogins(dropRejected: true));
+          expect(primary.readAsStringSync(), equals(newer));
+        }
+      });
+
+      test('is kept when the API finds no user', () async {
+        apiFindsNoUser = true;
+        loginAs = personal;
+        expect(await shorebird(['login']), equals(ExitCode.tempFail.code));
+        expect(primary.existsSync(), isTrue);
+      });
+
+      test('is not refreshed when its email cannot be saved', () async {
+        // Where the file to replace it with would go.
+        Directory('${primary.path}.$pid.tmp').createSync();
+        await shorebird(['account', 'list']);
+        verifyNever(
+          () => httpClient.post(
+            any(),
+            headers: any(named: 'headers'),
+            body: any(named: 'body'),
+          ),
+        );
+        expect(primary.readAsStringSync(), contains('rt $work'));
       });
 
       test('is kept when it still refreshes', () async {
@@ -788,10 +832,21 @@ void main() {
       expect(said(), contains('chosen for folders on this machine could not'));
       expect(await used(), equals(work));
 
-      index.deleteSync();
-      Directory(index.path).createSync();
+      Process.runSync('chmod', ['000', index.path]);
       expect(await shorebird(['account', 'list']), equals(0));
       expect(said(), contains('Could not read your Shorebird accounts'));
+      for (final args in [
+        [work],
+        [work, '--local'],
+        ['--local', '--unset'],
+      ]) {
+        await expectLater(
+          shorebird(['account', 'switch', ...args]),
+          throwsA(isA<CommandError>()),
+        );
+      }
+      expect(await shorebird(['logout', work]), equals(0));
+      expect(said(), contains('Could not forget the choices made for $work'));
     }, testOn: '!windows');
 
     test('logout --all revokes a login stored while it runs, and a legacy '
@@ -835,7 +890,7 @@ void main() {
 
     test('logout --all removes logins that cannot be read', () async {
       for (final name in ['credentials-v2.json', 'credentials.json']) {
-        File(p.join(config.path, name)).writeAsStringSync('{');
+        File(p.join(config.path, name)).writeAsBytesSync([0xff, 0xfe]);
       }
       expect(await shorebird(['logout', '--all']), equals(0));
       expect(said(), contains('You are already logged out.'));

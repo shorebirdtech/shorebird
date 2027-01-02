@@ -63,8 +63,11 @@ class LoginCommand extends ShorebirdCommand {
     // CLI stored, logging in to that account again would store it twice.
     if (!await auth.nameStoredLogins(dropRejected: true)) {
       logger
-        ..err('Could not check the login already on this machine.')
-        ..info('Check your network connection and try again.');
+        ..err('Could not find out whose login is already on this machine.')
+        ..info(
+          'Check your network connection and try again, or run '
+          '${lightCyan.wrap('shorebird logout --all')} to remove it.',
+        );
       return ExitCode.tempFail.code;
     }
 
