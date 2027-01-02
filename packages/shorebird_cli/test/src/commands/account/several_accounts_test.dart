@@ -53,6 +53,7 @@ void main() {
     late Exception? apiError;
     late bool apiFindsNoUser;
     late void Function() duringApiCall;
+    late List<Uri?> apisAsked;
 
     setUpAll(() {
       registerFallbackValue(Uri());
@@ -87,6 +88,7 @@ void main() {
                     (httpClient! as oauth2.Client).credentials.accessToken;
                 final client = MockCodePushClient();
                 when(client.getCurrentUser).thenAnswer((_) async {
+                  apisAsked.add(hostedUri);
                   duringApiCall();
                   if (apiError case final error?) throw error;
                   if (apiFindsNoUser) return null;
@@ -182,6 +184,7 @@ void main() {
       apiError = null;
       apiFindsNoUser = false;
       duringApiCall = () {};
+      apisAsked = [];
       output = [];
       httpClient = MockHttpClient();
       when(
@@ -416,6 +419,70 @@ void main() {
         expect(await shorebird(['account', 'list']), equals(0));
         expect(legacy.existsSync(), isFalse);
         expect(await used(), equals(work));
+      });
+
+      group('in a project with a server of its own', () {
+        final projectServer = Uri.parse('https://api.example.com');
+
+        setUp(() {
+          when(() => shorebirdEnv.hostedUri).thenReturn(projectServer);
+          when(() => shorebirdEnv.hostedEnvironment).thenReturn(null);
+        });
+
+        for (final args in [
+          ['account'],
+          ['account', 'list'],
+          ['account', 'switch', work],
+          ['logout', work],
+        ]) {
+          test('is named by Shorebird for ${args.join(' ')}', () async {
+            expect(await shorebird(args), equals(0));
+            expect(apisAsked, equals([Uri.parse('https://api.shorebird.dev')]));
+          });
+        }
+
+        test('is named by Shorebird, and does not stop a login', () async {
+          await logIn(personal);
+          expect(
+            apisAsked,
+            // The second is the new login.
+            equals([Uri.parse('https://api.shorebird.dev'), projectServer]),
+          );
+          await shorebird(['account', 'list']);
+          expect(output, equals([work, '$personal  (active)']));
+        });
+      });
+
+      test('is asked about at the dev API when the dev auth service issued '
+          'it', () async {
+        when(
+          () => shorebirdEnv.authServiceUri,
+        ).thenReturn(Uri.parse(devAuthServiceUrl));
+        File(
+          p.join(config.path, 'credentials-v2-auth-dev.shorebird.dev.json'),
+        ).writeAsStringSync(
+          oauth2.Credentials('at $work', scopes: ['api']).toJson(),
+        );
+        await shorebird(['account', 'list']);
+        expect(apisAsked, equals([Uri.parse(devHostedUrl)]));
+      });
+
+      test('is asked about nowhere when another auth service issued '
+          'it', () async {
+        when(
+          () => shorebirdEnv.authServiceUri,
+        ).thenReturn(Uri.parse('https://auth.example.com'));
+        File(
+          p.join(config.path, 'credentials-v2-auth.example.com.json'),
+        ).writeAsStringSync(
+          oauth2.Credentials('at $work', scopes: ['api']).toJson(),
+        );
+        await shorebird(['account', 'list']);
+        expect(said(), contains(unknownAccount));
+        expect(apisAsked, isEmpty);
+        loginAs = personal;
+        expect(await shorebird(['login']), equals(ExitCode.tempFail.code));
+        expect(apisAsked, isEmpty);
       });
 
       test('stops a login while nobody can say whose it is', () async {

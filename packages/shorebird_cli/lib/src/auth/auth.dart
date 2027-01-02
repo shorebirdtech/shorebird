@@ -975,12 +975,9 @@ class Auth {
 
     final String email;
     try {
-      final user = await _buildCodePushClient(
-        httpClient: await _currentClient(),
-        hostedUri: shorebirdEnv.hostedUri,
-      ).getCurrentUser();
-      if (user == null) return null;
-      email = user.email;
+      final fetched = await _fetchEmailOf(await _currentClient());
+      if (fetched == null) return null;
+      email = fetched;
     } on Exception catch (error) {
       logger.detail('Could not fetch the current user: $error');
       return null;
@@ -1002,6 +999,35 @@ class Auth {
       }
     }
     return email;
+  }
+
+  /// The email of the user whose login [client] sends, or null when the API
+  /// knows no such user or there is none to ask.
+  ///
+  /// Asks the API paired with the auth service that issued the login, at its
+  /// fixed address, rather than [ShorebirdEnv.hostedUri]: that can be a
+  /// project's own server, and a login is not the project's.
+  Future<String?> _fetchEmailOf(oauth2.Client client) async {
+    final authServiceKey = _authServiceKey(_authServiceUri);
+    final environment = shorebirdEnvironments
+        .where(
+          (environment) =>
+              _authServiceKey(Uri.parse(environment.authServiceUrl)) ==
+              authServiceKey,
+        )
+        .firstOrNull;
+    if (environment == null) {
+      logger.detail(
+        'Not asking whose login this is: $_authServiceUri is not a Shorebird '
+        'auth service.',
+      );
+      return null;
+    }
+    final user = await _buildCodePushClient(
+      httpClient: client,
+      hostedUri: Uri.parse(environment.hostedUrl),
+    ).getCurrentUser();
+    return user?.email;
   }
 
   /// Learns whose each login stored without an email is and stores it, as
@@ -1044,13 +1070,9 @@ class Auth {
         onCredentialsRefreshed: store,
       );
       try {
-        final user = await _buildCodePushClient(
-          httpClient: client,
-          hostedUri: shorebirdEnv.hostedUri,
-        ).getCurrentUser();
-        // Null for any 404, such as from a wrong SHOREBIRD_HOSTED_URL, so
-        // it does not say that the login no longer works.
-        if (user != null) store(client.credentials, email: user.email);
+        // Null does not say that the login no longer works.
+        final email = await _fetchEmailOf(client);
+        if (email != null) store(client.credentials, email: email);
       } on Exception catch (error) {
         logger.detail('Could not fetch whose login is in $path: $error');
         if (dropRejected && await _isRejected(client) && isUnchanged()) {
