@@ -7,3 +7,14 @@ Files:
 - changed_kotlin.aab was built from the same code as base.aab with only Kotlin changes (i.e., no asset or Dart changes)
 - changed_asset.aab was built from the same code as base.aab with only asset changes (i.e., no Dart or Java/Kotlin changes)
 - changed_dart_and_asset.aab was built from the same code as base.aab with only Dart and asset changes (i.e., no Java/Kotlin changes)
+- base_dex_test.aab, changed_dex_path_only.aab and changed_dex_method_added.aab differ only in classes.dex: in its source paths, and by an added method.
+
+To keep the repo small, the contents of the largest entries were then replaced
+with stand-ins. Every entry keeps its name, and two fixtures' copies of an entry
+match or differ just as they did when built. `classes.dex` is one of the small
+DEX files in `packages/dex/test/fixtures/dex`; the native libraries, fonts and
+licenses are a line of text.
+
+Shrink a new fixture the same way before committing it, since every CLI install
+downloads this folder. The script that did it is in the description of the pull
+request that added this paragraph.

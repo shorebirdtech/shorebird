@@ -6,3 +6,16 @@ Files:
 - Runner.changed_asset.xcarchive was made with same code as Runner.base.xcarchive, delta a change to a json asset file.
 - Runner.changed_dart.xcarchive was made with same code as Runner.base.xcarchive, delta a change to lib/main.dart.
 - Runner.changed_swift.xcarchive was made with same code as Runner.base.xcarchive, delta a change to ios/Runner/AppDelegate.swift.
+- base_changed_uuid.xcarchive.zip is base.xcarchive.zip with a different Mach-O UUID in Runner.
+- changed_assets_car.xcarchive.zip was made with the same code as base.xcarchive.zip, with a changed asset catalog.
+
+To keep the repo small, the contents of the largest entries were then replaced
+with stand-ins. Every entry keeps its name, and two fixtures' copies of an entry
+match or differ just as they did when built. Mach-O files keep their headers,
+load commands and code signature, with each section zeroed after a digest of
+what it held; fonts, licenses and ICU data are a line of text. `Runner` and
+`Assets.car` are as built.
+
+Shrink a new fixture the same way before committing it, since every CLI install
+downloads this folder. The script that did it is in the description of the pull
+request that added this paragraph.

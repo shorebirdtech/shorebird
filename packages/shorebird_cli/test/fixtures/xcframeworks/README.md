@@ -5,3 +5,13 @@ Files:
 - base.xcframework.zip is meant to represent an xcframework uploaded as part of a release.
 - changed_asset.xcframework.zip is meant to represent an xcframework generated with a changed asset file.
 - changed_dart.xcframework.zip is meant to represent an xcframework generated with a changed dart file.
+
+To keep the repo small, the contents of the largest entries were then replaced
+with stand-ins. Every entry keeps its name, and two fixtures' copies of an entry
+match or differ just as they did when built. Mach-O files keep their headers,
+load commands and code signature, with each section zeroed after a digest of
+what it held; fonts and licenses are a line of text.
+
+Shrink a new fixture the same way before committing it, since every CLI install
+downloads this folder. The script that did it is in the description of the pull
+request that added this paragraph.

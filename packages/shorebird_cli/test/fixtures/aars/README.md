@@ -7,3 +7,12 @@ Files:
 - changed_dart.aar was built from the same code as base.aar with only Dart changes (i.e., no asset changes)
 - changed_asset.aar was built from the same code as base.aar with only asset changes (i.e., no Dart changes)
 - changed_dart_and_asset.aar was built from the same code as base.aar with both Dart and asset changes
+
+To keep the repo small, the contents of the largest entries were then replaced
+with stand-ins. Every entry keeps its name, and two fixtures' copies of an entry
+match or differ just as they did when built. The native libraries, fonts and
+licenses are a line of text.
+
+Shrink a new fixture the same way before committing it, since every CLI install
+downloads this folder. The script that did it is in the description of the pull
+request that added this paragraph.
