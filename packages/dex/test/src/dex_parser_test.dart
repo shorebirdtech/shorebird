@@ -1,4 +1,4 @@
-// cspell:words Lcom Ljava Uleb
+// cspell:words Lcom Ldalvik Ljava MUTF Uleb
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -134,13 +134,139 @@ void main() {
         expect(code.canonicalBytecode, isNotEmpty);
       });
 
-      test('parses annotations and staticValues', () {
+      test('has null annotations and staticValues when a class has none', () {
         final dex = parser.parse(baseDexBytes);
-        // Our test fixtures don't have annotations or static values.
         for (final classDef in dex.classDefs) {
           expect(classDef.annotations, isNull);
           expect(classDef.staticValues, isNull);
         }
+      });
+    });
+
+    group('annotations and static values', () {
+      const runtime = 1;
+      const system = 2;
+
+      late DexClassDef annotated;
+      late DexClassDef anonymous;
+
+      DexAnnotation tag(String value, {int visibility = runtime}) =>
+          DexAnnotation(
+            visibility: visibility,
+            typeDescriptor: 'LTag;',
+            elements: {'value': DexEncodedString(value)},
+          );
+
+      setUp(() {
+        final dex = parser.parse(
+          File(
+            p.join('test', 'fixtures', 'dex', 'annotated.dex'),
+          ).readAsBytesSync(),
+        );
+        DexClassDef named(String name) =>
+            dex.classDefs.singleWhere((c) => c.className == name);
+        annotated = named('LAnnotated;');
+        anonymous = named(r'LAnnotated$1;');
+      });
+
+      test('resolves each kind of annotation element', () {
+        final annotation = annotated.annotations!.classAnnotations.single;
+        expect(annotation.visibility, runtime);
+        expect(annotation.typeDescriptor, 'LEverything;');
+
+        final elements = annotation.elements;
+        expect(elements, hasLength(7));
+        expect(elements['text'], const DexEncodedString('class'));
+        expect(
+          elements['number'],
+          const DexEncodedPrimitive(typeTag: 0x04, value: -5),
+        );
+        expect(elements['flag'], const DexEncodedBoolean(value: true));
+        expect(elements['type'], const DexEncodedType('Ljava/lang/Runnable;'));
+        final choice = (elements['choice']! as DexEncodedEnum).field;
+        expect(choice.className, 'Ljava/lang/annotation/ElementType;');
+        expect(choice.fieldName, 'FIELD');
+        // A nested annotation stores no visibility of its own.
+        expect(
+          elements['nested'],
+          DexEncodedAnnotation(tag('inner', visibility: 0)),
+        );
+        expect(
+          elements['numbers'],
+          const DexEncodedArray([
+            DexEncodedPrimitive(typeTag: 0x04, value: 1),
+            DexEncodedPrimitive(typeTag: 0x04, value: 300),
+            DexEncodedPrimitive(typeTag: 0x04, value: -70000),
+          ]),
+        );
+      });
+
+      test('keys member annotations by the member they are on', () {
+        final annotations = annotated.annotations!;
+        expect(annotations.fieldAnnotations, {
+          'LAnnotated;.field:I': [tag('on field')],
+        });
+        expect(annotations.methodAnnotations, {
+          'LAnnotated;.run()': [tag('on method')],
+        });
+        expect(annotations.parameterAnnotations, {
+          'LAnnotated;.parameters(I,Ljava/lang/String;)': [
+            <DexAnnotation>[],
+            [tag('on parameter')],
+          ],
+        });
+      });
+
+      test('resolves method references and nulls', () {
+        final annotations = {
+          for (final a in anonymous.annotations!.classAnnotations)
+            a.typeDescriptor: a,
+        };
+        final enclosing = annotations['Ldalvik/annotation/EnclosingMethod;']!;
+        expect(enclosing.visibility, system);
+        final method =
+            (enclosing.elements['value']! as DexEncodedMethodRef).method;
+        expect(method.className, 'LAnnotated;');
+        expect(method.methodName, 'enclosing');
+
+        final inner = annotations['Ldalvik/annotation/InnerClass;']!;
+        expect(inner.elements['name'], const DexEncodedNull());
+      });
+
+      test('reads the initial value of each static field', () {
+        final names = [
+          for (final f in annotated.classData!.staticFields) f.field.fieldName,
+        ];
+        expect(Map.fromIterables(names, annotated.staticValues!), const {
+          'ABSENT': DexEncodedNull(),
+          'BOOLEAN': DexEncodedBoolean(value: true),
+          'BYTE': DexEncodedPrimitive(typeTag: 0x00, value: 7),
+          'CHAR': DexEncodedPrimitive(typeTag: 0x03, value: 0x41),
+          // A float or double is kept as the bytes stored for it: the high
+          // ones, with trailing zero bytes dropped. -2.5 is 0xC004 followed by
+          // six zero bytes, and 1.5f is 0x3FC0 followed by two.
+          'DOUBLE': DexEncodedPrimitive(typeTag: 0x11, value: 0xC004 - 0x10000),
+          'FLOAT': DexEncodedPrimitive(typeTag: 0x10, value: 0x3FC0),
+          'INT': DexEncodedPrimitive(typeTag: 0x04, value: -70000),
+          'LONG': DexEncodedPrimitive(typeTag: 0x06, value: 1 << 40),
+          'SHORT': DexEncodedPrimitive(typeTag: 0x02, value: -300),
+          // Two- and three-byte MUTF-8 sequences.
+          'STRING': DexEncodedString('caf\u00e9 \u20ac5'),
+        });
+      });
+
+      test('resolves interfaces', () {
+        expect(annotated.interfaces, ['Ljava/lang/Runnable;']);
+      });
+
+      test('resolves the exception type a catch handler names', () {
+        final caught = annotated.classData!.virtualMethods.singleWhere(
+          (m) => m.method.methodName == 'caught',
+        );
+        expect(
+          caught.code!.canonicalTryCatch,
+          contains('T:Ljava/lang/NumberFormatException;,'),
+        );
       });
     });
 

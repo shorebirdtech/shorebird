@@ -1,4 +1,5 @@
 // cspell:words Lcom Ljava LGreeter LFoo LPayloads
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -807,6 +808,69 @@ void main() {
         expect(result.isSafe, isTrue);
         expect(result.safeDifferences, isNotEmpty);
       });
+    });
+
+    group('annotation and static value comparison', () {
+      // Parses annotated.dex with the bytes of [from], which it holds once,
+      // overwritten by [to]. Each character stands for one byte.
+      DexFile parseWithBytes(String from, String to) {
+        final bytes = File(
+          p.join(dexFixturesPath, 'annotated.dex'),
+        ).readAsBytesSync();
+        final text = latin1.decode(bytes);
+        final at = text.indexOf(from);
+        expect(at, isNonNegative);
+        expect(text.indexOf(from, at + 1), -1);
+        expect(to, hasLength(from.length));
+        return parser.parse(bytes..setAll(at, latin1.encode(to)));
+      }
+
+      test('equal annotations and static values are no difference', () {
+        final result = differ.diff(
+          parseDexFixture('annotated.dex'),
+          parseDexFixture('annotated.dex'),
+        );
+        expect(result.differences, isEmpty);
+      });
+
+      for (final (where, from, to) in [
+        ('a nested annotation', 'inner', 'outer'),
+        ('a field annotation', 'on field', 'on yield'),
+        ('a method annotation', 'on method', 'on mother'),
+        ('a parameter annotation', 'on parameter', 'on perimeter'),
+      ]) {
+        test('a changed value in $where is breaking', () {
+          final result = differ.diff(
+            parseDexFixture('annotated.dex'),
+            parseWithBytes(from, to),
+          );
+          expect(
+            result.differences.single.kind,
+            DexDifferenceKind.annotationsChanged,
+          );
+          expect(result.isSafe, isFalse);
+        });
+      }
+
+      // The static values start with ABSENT, BOOLEAN and BYTE: 1e is null, 3f
+      // is true (1f is false), and 00 07 is the byte 7.
+      for (final (kind, from, to) in [
+        ('string', 'caf\u00c3\u00a9 \u00e2\u0082\u00ac5', 'decaf 1234'),
+        ('boolean', '\x1e\x3f\x00\x07', '\x1e\x1f\x00\x07'),
+        ('number', '\x1e\x3f\x00\x07', '\x1e\x3f\x00\x08'),
+      ]) {
+        test('a changed static $kind is breaking', () {
+          final result = differ.diff(
+            parseDexFixture('annotated.dex'),
+            parseWithBytes(from, to),
+          );
+          expect(
+            result.differences.single.kind,
+            DexDifferenceKind.staticValuesChanged,
+          );
+          expect(result.isSafe, isFalse);
+        });
+      }
     });
 
     group('describe', () {
